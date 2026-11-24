@@ -47,6 +47,7 @@ Here is an example `rspamd.json5` file:
 - **host**: The hostname or IP address of the Rspamd daemon. Defaults to `localhost`.
 - **port**: The port number of the Rspamd daemon. Defaults to `11333`.
 - **timeout**: Positive scan request timeout in seconds, including connection, upload and response. Defaults to `30`.
+- **onFailure**: Action when Rspamd is unavailable or cannot return a usable scan. Defaults to `defer`; `continue` records the failure and continues without a Rspamd verdict, while `reject` returns a permanent `550`.
 - **spfScanEnabled**: Enable SPF scanning. Defaults to `true`.
 - **dkimScanEnabled**: Enable DKIM scanning. Defaults to `true`.
 - **dmarcScanEnabled**: Enable DMARC scanning. Defaults to `true`.
@@ -71,10 +72,12 @@ webhooks and proxy DATA forwarding, and removes the buffered message. Enable it
 only when intentional loss of matching mail is acceptable.
 
 Scanner connection errors, timeouts, HTTP failures and malformed or missing
-scores return a temporary SMTP `451`; they are never treated as clean mail.
-Programmatic scan methods throw `UncheckedIOException` for those failures
-(file-read failures can also throw `IOException`). A failed scan clears the
-previous result.
+scores follow `onFailure`; the default temporary SMTP `451` is fail-closed.
+Use `continue` only when Rspamd is optional for that mail flow: Robin records
+the failed scan in its scanner results and audit log and proceeds without
+treating the message as clean. Programmatic scan methods throw
+`UncheckedIOException` for scan failures (file-read failures can also throw
+`IOException`). A failed scan clears the previous result.
 
 ### Authenticated scanning and required DKIM signing
 
@@ -93,7 +96,8 @@ false and set `requireDkimSigning: true`. Configure Rspamd to sign authenticated
 mail using its provisioned `local.d/dkim/<domain>.<selector>.key` files, not
 unauthenticated/local-IP trust. Missing signing output, a disabled scanner, or an
 unavailable key prevents authenticated outbound acceptance with a temporary
-failure. A sender-supplied DKIM header is not fresh signing proof.
+failure, regardless of `onFailure: "continue"`. A sender-supplied DKIM header
+is not fresh signing proof.
 
 Returned DKIM, authentication-result, and spam headers are applied to the actual
 message source before mailbox/relay delivery. Header changes preserve existing

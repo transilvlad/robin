@@ -187,6 +187,20 @@ class SmtpMetricsTest {
     }
 
     @Test
+    void testIncrementEmailScannerCounters() {
+        // Act
+        SmtpMetrics.incrementEmailScannerRejection();
+        SmtpMetrics.incrementEmailScannerDeferral();
+        SmtpMetrics.incrementEmailScannerDeferral();
+        SmtpMetrics.incrementEmailScannerFailure();
+
+        // Assert
+        assertEquals(1.0, testRegistry.find("robin.email.scanner.rejection").counter().count(), 0.001);
+        assertEquals(2.0, testRegistry.find("robin.email.scanner.deferral").counter().count(), 0.001);
+        assertEquals(1.0, testRegistry.find("robin.email.scanner.failure").counter().count(), 0.001);
+    }
+
+    @Test
     void testAllSecurityCounters() {
         // Act
         SmtpMetrics.incrementEmailRblRejection();

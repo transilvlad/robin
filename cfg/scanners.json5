@@ -1,0 +1,6 @@
+{
+  // External scanners run after Rspamd and ClamAV, before delivery.
+  enabled: false,
+  stages: [],
+  policies: []
+}

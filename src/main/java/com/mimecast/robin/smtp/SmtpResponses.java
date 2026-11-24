@@ -202,6 +202,16 @@ public final class SmtpResponses {
     public static final String SPAM_FOUND_550 = "541 5.7.1 Spam detected [%s]";
 
     /**
+     * 550 Message rejected by external scanner policy.
+     */
+    public static final String SCANNER_REJECTED_550 = "550 5.7.1 Message rejected by scanner policy [%s]";
+
+    /**
+     * 451 Message deferred by external scanner policy.
+     */
+    public static final String SCANNER_DEFERRED_451 = "451 4.7.1 Message deferred by scanner policy [%s]";
+
+    /**
      * 550 Domain not served here.
      */
     public static final String UNKNOWN_DOMAIN_550 = "550 5.1.2 Domain not served here [%s]";

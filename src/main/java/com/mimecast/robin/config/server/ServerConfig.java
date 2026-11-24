@@ -48,6 +48,14 @@ public class ServerConfig extends ConfigFoundation {
      */
     private final Object externalConfigLoadLock = new Object();
 
+    /**
+     * Parsed scanner configuration, reused while the underlying scanners map is the same instance.
+     */
+    private record ScannerSnapshot(Map<?, ?> source, ScannerConfig config) {
+    }
+
+    private volatile ScannerSnapshot scannerSnapshot;
+
     static {
         CONFIG_FILENAMES.put("webhooks", "webhooks.json5");
         CONFIG_FILENAMES.put("storage", "storage.json5");
@@ -61,6 +69,7 @@ public class ServerConfig extends ConfigFoundation {
         CONFIG_FILENAMES.put("vault", "vault.json5");
         CONFIG_FILENAMES.put("clamav", "clamav.json5");
         CONFIG_FILENAMES.put("rspamd", "rspamd.json5");
+        CONFIG_FILENAMES.put("scanners", "scanners.json5");
         CONFIG_FILENAMES.put("blocklist", "blocklist.json5");
         CONFIG_FILENAMES.put("whitelist", "whitelist.json5");
         CONFIG_FILENAMES.put("geoip", "geoip.json5");
@@ -566,6 +575,24 @@ public class ServerConfig extends ConfigFoundation {
             return new RspamdConfig(getMapProperty("rspamd"));
         }
         return new RspamdConfig(new HashMap<>());
+    }
+
+    /**
+     * Gets external scanner stages and policies.
+     *
+     * @return Scanner configuration.
+     */
+    public ScannerConfig getScanners() {
+        loadExternalIfAbsent("scanners", Map.class);
+        Map source = getMapProperty("scanners");
+        ScannerSnapshot cached = scannerSnapshot;
+        if (cached != null && cached.source() == source) {
+            return cached.config();
+        }
+        // Validation is strict, so parse once per loaded map rather than once per message.
+        ScannerConfig parsed = new ScannerConfig(source);
+        scannerSnapshot = new ScannerSnapshot(source, parsed);
+        return parsed;
     }
 
     /**

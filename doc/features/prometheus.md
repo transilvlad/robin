@@ -131,6 +131,9 @@ Robin exposes the following custom SMTP and storage metrics:
 - `robin_email_rbl_rejection` - Number of connections rejected due to RBL (Realtime Blackhole List) listings
 - `robin_email_virus_rejection` - Number of emails rejected due to virus detection (ClamAV)
 - `robin_email_spam_rejection` - Number of emails rejected due to spam or phishing detection (Rspamd)
+- `robin_email_scanner_rejection` - Number of emails rejected by external scanner policy
+- `robin_email_scanner_deferral` - Number of emails deferred by external scanner policy
+- `robin_email_scanner_failure` - Number of external scanner stages that produced no usable result
 
 ### Exception Metrics
 - `robin_email_receipt_exception` - Tagged by `exception_type`, tracks exceptions during email receipt processing

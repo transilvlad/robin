@@ -63,6 +63,7 @@ public class RspamdClient {
     private String envelopeFrom;
     private List<String> envelopeRecipients = List.of();
     private String authenticatedUser;
+    private String queueId;
     private String settingsId;
 
     private Map<String, Object> lastScanResult;
@@ -236,6 +237,9 @@ public class RspamdClient {
             }
             if (authenticatedUser != null && !authenticatedUser.isBlank()) {
                 requestBuilder.header("User", authenticatedUser);
+            }
+            if (queueId != null) {
+                requestBuilder.header("Queue-Id", queueId);
             }
             if (settingsId != null && !settingsId.isBlank()) {
                 requestBuilder.header("Settings-ID", settingsId);
@@ -511,6 +515,20 @@ public class RspamdClient {
         if (!file.isFile() || !file.canRead()) {
             throw new IOException("File cannot be read: " + file.getPath());
         }
+    }
+
+    /**
+     * Supplies Robin's generated envelope identifier, never the MIME Message-ID.
+     *
+     * @param value Stable identifier reused for scans of the same envelope.
+     * @return This client.
+     */
+    public RspamdClient setQueueId(String value) {
+        if (value == null || !value.matches("[A-Za-z0-9._:@-]{1,128}")) {
+            throw new IllegalArgumentException("Invalid Rspamd queue identifier");
+        }
+        queueId = value;
+        return this;
     }
 
     /**

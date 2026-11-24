@@ -304,22 +304,36 @@ public class LocalStorageClient implements StorageClient {
     }
 
     private boolean runStorageProcessors() {
-        for (Callable<StorageProcessor> storageProcessor : Factories.getStorageProcessors()) {
-            try {
-                StorageProcessor processor = storageProcessor.call();
-                if (!processor.process(connection, parser)) {
+        MessageEnvelope received = getCurrentEnvelope();
+        // Processors may rewrite and release the message; later ones can still read it as received.
+        MessageSource original = received != null && received.getMessageSource() != null
+                ? received.getMessageSource().acquire() : null;
+        if (original != null) {
+            received.setReceivedMessageSource(original);
+        }
+        try {
+            for (Callable<StorageProcessor> storageProcessor : Factories.getStorageProcessors()) {
+                try {
+                    StorageProcessor processor = storageProcessor.call();
+                    if (!processor.process(connection, parser)) {
+                        return false;
+                    }
+                    MessageEnvelope envelope = getCurrentEnvelope();
+                    if (envelope != null && envelope.isBlackholed()) {
+                        return true;
+                    }
+                } catch (Exception e) {
+                    log.error("Storage processor error: {}", e.getMessage());
                     return false;
                 }
-                MessageEnvelope envelope = getCurrentEnvelope();
-                if (envelope != null && envelope.isBlackholed()) {
-                    return true;
-                }
-            } catch (Exception e) {
-                log.error("Storage processor error: {}", e.getMessage());
-                return false;
+            }
+            return true;
+        } finally {
+            if (original != null) {
+                received.setReceivedMessageSource(null);
+                original.release();
             }
         }
-        return true;
     }
 
     private void discard(MessageEnvelope envelope) throws IOException {

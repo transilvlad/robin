@@ -22,7 +22,13 @@ Here is an example `clamav.json5` file:
     // Action to take when a virus is found
     // "reject" - Reject the email with a 5xx error
     // "discard" - Accept the email and discard it
-    onVirus: "reject"
+    onVirus: "reject",
+
+    // Action to take if ClamAV is unavailable or a scan fails
+    // "continue" - Continue without a ClamAV verdict
+    // "defer" - Temporarily reject the message (default)
+    // "reject" - Permanently reject the message
+    onFailure: "defer"
 }
 ```
 
@@ -36,13 +42,16 @@ Here is an example `clamav.json5` file:
 - **onVirus**: The action to take when a virus is found.
   - `reject`: Reject the email with a `550` virus-detection error. This is the default.
   - `discard`: Accept the email but silently discard it, stopping further storage, mailbox delivery, bots, relay, RAW webhooks and proxy DATA forwarding and removing the buffered message.
+- **onFailure**: The action when ClamAV is unavailable or cannot complete a scan. Defaults to `defer`; `continue` records the failure and continues without a ClamAV verdict, while `reject` returns a permanent `550`.
 
 Scanner unavailability, timeouts and invalid, truncated or error responses
-return a temporary SMTP `451`, not a clean scan or a permanent virus rejection.
-An unsupported `onVirus` action also fails rather than delivering infected mail.
-Programmatic scan methods throw `UncheckedIOException` for scan failures;
-file-read failures can also throw `IOException`. Failed and clean scans clear
-previous virus findings.
+follow `onFailure`; the default temporary SMTP `451` is fail-closed. Use
+`continue` only when ClamAV is optional for that mail flow: Robin records the
+failed scan in its scanner results and audit log and proceeds without treating
+the message as virus-free. An unsupported `onVirus` action still fails rather
+than delivering infected mail. Programmatic scan methods throw
+`UncheckedIOException` for scan failures; file-read failures can also throw
+`IOException`. Failed and clean scans clear previous virus findings.
 
 Programmatic Usage
 ------------------

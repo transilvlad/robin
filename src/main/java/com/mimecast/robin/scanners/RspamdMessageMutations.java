@@ -11,9 +11,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Applies trusted scanner header changes without reserializing signed MIME bodies.
@@ -52,6 +54,24 @@ public final class RspamdMessageMutations {
      */
     public static boolean apply(MessageEnvelope envelope, Map<String, Object> result,
                                 List<String[]> prepend, Removal removal) throws IOException {
+        return apply(envelope, result, prepend, removal, false);
+    }
+
+    /**
+     * Applies scanner and trusted headers, optionally rewriting the header block even when no
+     * headers are being added so that untrusted headers can still be removed.
+     *
+     * @param envelope              Envelope whose message is rewritten.
+     * @param result                Scanner result; may be empty.
+     * @param prepend               Name and value pairs to prepend, in order.
+     * @param removal               Selects existing headers to remove before prepending.
+     * @param rewriteWhenEmpty      Whether to inspect and rewrite headers when no additions exist.
+     * @return Whether a fresh DKIM signature was added.
+     * @throws IOException When the message cannot be read or a change is not valid.
+     */
+    public static boolean apply(MessageEnvelope envelope, Map<String, Object> result,
+                                List<String[]> prepend, Removal removal, boolean rewriteWhenEmpty)
+            throws IOException {
         Map<?, ?> milter = result.get("milter") instanceof Map<?, ?> value ? value : Map.of();
         for (String unsupported : List.of("change_from", "add_rcpt", "del_rcpt")) {
             if (milter.containsKey(unsupported)) {
@@ -84,7 +104,7 @@ public final class RspamdMessageMutations {
             // Order i keeps them in the given order at the top of the header block.
             add(own, prepend.get(i)[0], Map.of("value", prepend.get(i)[1], "order", i));
         }
-        if (additions.isEmpty() && removals.isEmpty() && own.isEmpty()) {
+        if (additions.isEmpty() && removals.isEmpty() && own.isEmpty() && !rewriteWhenEmpty) {
             return false;
         }
         boolean signed = additions.stream().anyMatch(header ->
@@ -107,13 +127,82 @@ public final class RspamdMessageMutations {
                 return removal.test(header.name(), text.substring(text.indexOf(':') + 1).replaceAll("\\r?\\n$", "").trim());
             });
             insert(headers, own);
+            return true;
         });
         return signed;
     }
 
+    /**
+     * Removes untrusted external scanner headers and prepends the scanner's authorized values,
+     * without invalidating existing message signatures.
+     *
+     * @param envelope Envelope whose message is rewritten.
+     * @param strip    Lower-case header names to remove even when no value replaces them.
+     * @param headers  Name and value pairs to prepend; their names are also removed first.
+     * @throws IOException When a change would affect a signed header or the rewrite fails.
+     */
+    public static void applyExternalHeaders(MessageEnvelope envelope, Set<String> strip, List<String[]> headers)
+            throws IOException {
+        Set<String> added = new HashSet<>();
+        List<Addition> own = new ArrayList<>();
+        for (int i = 0; i < headers.size(); i++) {
+            String name = headers.get(i)[0];
+            String value = headers.get(i)[1];
+            added.add(name.toLowerCase(Locale.ROOT));
+            // The protocol allows empty and space-only values, which Rspamd additions reject.
+            if (value.matches(" *")) {
+                validateName(name);
+                own.add(new Addition(name, value, i));
+            } else {
+                add(own, name, Map.of("value", value, "order", i));
+            }
+        }
+        Set<String> removed = new HashSet<>(added);
+        strip.forEach(name -> removed.add(name.toLowerCase(Locale.ROOT)));
+        if (removed.isEmpty()) {
+            return;
+        }
+        rewrite(envelope, existing -> {
+            // Stripping an absent header changes nothing, so only present or added names are protected.
+            Set<String> touched = new HashSet<>(added);
+            existing.stream().map(Header::name).filter(removed::contains).forEach(touched::add);
+            if (touched.isEmpty()) {
+                return false;
+            }
+            protectSignedHeaders(existing, touched);
+            existing.removeIf(header -> removed.contains(header.name()));
+            insert(existing, own);
+            return true;
+        });
+    }
+
+    private static void protectSignedHeaders(List<Header> headers, Set<String> names) throws IOException {
+        for (Header header : headers) {
+            if (!header.name().equals("dkim-signature") && !header.name().equals("arc-message-signature")) {
+                continue;
+            }
+            String value = new String(header.raw(), StandardCharsets.ISO_8859_1);
+            value = value.substring(value.indexOf(':') + 1);
+            for (String tag : value.split(";")) {
+                String[] pair = tag.split("=", 2);
+                if (pair.length != 2 || !pair[0].trim().equalsIgnoreCase("h")) {
+                    continue;
+                }
+                for (String name : pair[1].split(":")) {
+                    if (names.contains(name.trim().toLowerCase(Locale.ROOT))) {
+                        throw new IOException("External scanner header would invalidate a message signature");
+                    }
+                }
+            }
+        }
+    }
+
     @FunctionalInterface
     private interface HeaderEdit {
-        void apply(List<Header> headers) throws IOException;
+        /**
+         * @return Whether the headers changed; false leaves the current message source in place.
+         */
+        boolean apply(List<Header> headers) throws IOException;
     }
 
     private static void insert(List<Header> headers, List<Addition> additions) {
@@ -135,7 +224,9 @@ public final class RspamdMessageMutations {
             try (LineInputStream input = new LineInputStream(envelope.openMessageStream(), 8192);
                  var output = Files.newOutputStream(rewritten)) {
                 List<Header> headers = readHeaders(input);
-                edit.apply(headers);
+                if (!edit.apply(headers)) {
+                    return;
+                }
                 for (Header header : headers) {
                     output.write(header.raw());
                 }

@@ -16,10 +16,13 @@
  *
  * <p>Default processor chain (in execution order):
  * <ol>
- *     <li>{@link com.mimecast.robin.storage.AVStorageProcessor} - ClamAV virus scanning</li>
  *     <li>{@link com.mimecast.robin.storage.SpamStorageProcessor} - Rspamd spam/phishing detection</li>
- *     <li>{@link com.mimecast.robin.storage.DovecotStorageProcessor} - Delivery via Dovecot LDA or LMTP backend (configurable)</li>
+ *     <li>{@link com.mimecast.robin.storage.AVStorageProcessor} - ClamAV virus scanning</li>
+ *     <li>{@link com.mimecast.robin.storage.ScannerStorageProcessor} - External scanner chains</li>
  *     <li>{@link com.mimecast.robin.storage.LocalStorageProcessor} - Write to disk storage</li>
+ *     <li>{@link com.mimecast.robin.storage.RocksDbStorageProcessor} - RocksDB storage</li>
+ *     <li>{@link com.mimecast.robin.storage.DovecotStorageProcessor} - Dovecot LDA or LMTP delivery</li>
+ *     <li>{@link com.mimecast.robin.storage.StalwartStorageProcessor} - Stalwart delivery</li>
  * </ol>
  *
  * <p>DovecotStorageProcessor supports two mailbox delivery backends:

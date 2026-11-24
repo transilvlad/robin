@@ -13,8 +13,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -80,11 +81,62 @@ class RspamdPolicyTest {
         assertTrue(connection.getOutput().contains("541 5.7.1"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"continue,true,none", "defer,false,451", "reject,false,550"})
+    void appliesConfiguredFailureActionWhenRspamdIsUnavailable(String action, boolean expected, String smtpCode)
+            throws Exception {
+        Config.getServer().getRspamd().getMap().put("onFailure", action);
+        scanner.shutdown();
+
+        assertEquals(expected, new SpamStorageProcessor().process(connection, null));
+        if (!smtpCode.equals("none")) {
+            assertTrue(connection.getOutput().startsWith(smtpCode));
+            assertTrue(connection.isSmtpResponseSent());
+        }
+        Map<?, ?> result = envelope.getScanResults().getFirst();
+        assertEquals("failed", result.get("state"));
+        assertEquals(action.equals("continue") ? "none" : action, result.get("action"));
+        assertEquals("scan_failure", ((Map<?, ?>) result.get("error")).get("code"));
+    }
+
+    @Test
+    void failOpenRemovesForgedRobinAuthenticationResultsEvenWhenTraceHeadersAreDisabled() throws Exception {
+        connection.getSession().setDirection(EmailDirection.INBOUND);
+        Config.getServer().getRspamd().getMap().put("onFailure", "continue");
+        Config.getServer().getMap().put("traceHeaders",
+                Map.of("authenticationResults", false, "spam", false));
+        String authservId = Config.getServer().getHostname();
+        envelope.setBytes(("Authentication-Results: " + authservId + "; spf=pass smtp.mailfrom=forged@example.com\r\n"
+                + "Authentication-Results: other.example; dkim=pass\r\nSubject: sample\r\n\r\nbody\r\n")
+                .getBytes(StandardCharsets.US_ASCII));
+        scanner.shutdown();
+
+        assertTrue(new SpamStorageProcessor().process(connection, null));
+
+        String message = new String(envelope.readMessageBytes(), StandardCharsets.US_ASCII);
+        assertFalse(message.contains(authservId + "; spf=pass"), message);
+        assertFalse(message.contains("forged@example.com"), message);
+        assertTrue(message.contains("Authentication-Results: other.example; dkim=pass"), message);
+    }
+
+    @Test
+    void requiredSigningCannotFailOpenWhenRspamdIsUnavailable() throws Exception {
+        Config.getServer().getRspamd().getMap().put("onFailure", "continue");
+        Config.getServer().getRspamd().getMap().put("requireDkimSigning", true);
+        scanner.shutdown();
+
+        assertFalse(new SpamStorageProcessor().process(connection, null));
+        assertTrue(connection.getOutput().startsWith("451"));
+        assertEquals("defer", envelope.getScanResults().getFirst().get("action"));
+    }
+
     @Test
     void requiredSigningMustHaveFreshRspamdOutputAndAppliesActualWireSignature() throws Exception {
         Config.getServer().getRspamd().getMap().put("requireDkimSigning", true);
         respond(0, "no action", Map.of());
-        assertThrows(IOException.class, () -> new SpamStorageProcessor().process(connection, null));
+        assertFalse(new SpamStorageProcessor().process(connection, null));
+        assertTrue(connection.getOutput().startsWith("451"));
+        connection.resetSmtpResponseSent();
 
         respond(0, "no action", Map.of("milter", Map.of("add_headers",
                 Map.of("DKIM-Signature", Map.of("value", "v=1; d=example.com; b=synthetic", "order", 0)))));
@@ -96,7 +148,8 @@ class RspamdPolicyTest {
     void requiredSigningCannotBeBypassedByDisablingScannerAndUnauthenticatedUserIsNotForwarded() throws Exception {
         Config.getServer().getRspamd().getMap().put("requireDkimSigning", true);
         Config.getServer().getRspamd().getMap().put("enabled", false);
-        assertThrows(IOException.class, () -> new SpamStorageProcessor().process(connection, null));
+        assertFalse(new SpamStorageProcessor().process(connection, null));
+        assertTrue(connection.getOutput().startsWith("451"));
         connection.getSession().setAuth(false);
         Config.getServer().getRspamd().getMap().put("enabled", true);
         respond(0, "no action", Map.of());

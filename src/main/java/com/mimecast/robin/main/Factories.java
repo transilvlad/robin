@@ -102,6 +102,7 @@ public class Factories {
     private static final List<Callable<StorageProcessor>> storageProcessors = new ArrayList<>(List.of(
             SpamStorageProcessor::new,
             AVStorageProcessor::new,
+            ScannerStorageProcessor::new,
             LocalStorageProcessor::new,
             RocksDbStorageProcessor::new,
             DovecotStorageProcessor::new,

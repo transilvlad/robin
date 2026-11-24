@@ -25,6 +25,9 @@ public final class SmtpMetrics {
     private static volatile Counter emailRblRejectionCounter;
     private static volatile Counter emailVirusRejectionCounter;
     private static volatile Counter emailSpamRejectionCounter;
+    private static volatile Counter emailScannerRejectionCounter;
+    private static volatile Counter emailScannerDeferralCounter;
+    private static volatile Counter emailScannerFailureCounter;
     private static volatile Counter dosRateLimitRejectionCounter;
     private static volatile Counter dosConnectionLimitRejectionCounter;
     private static volatile Counter dosTarpitCounter;
@@ -104,6 +107,30 @@ public final class SmtpMetrics {
      */
     public static void incrementEmailSpamRejection() {
         incrementCounter(() -> emailSpamRejectionCounter, "email spam rejection counter");
+    }
+
+    /**
+     * Increment the email external scanner rejection counter.
+     * <p>Called when an enforced external scanner policy rejects an email.
+     */
+    public static void incrementEmailScannerRejection() {
+        incrementCounter(() -> emailScannerRejectionCounter, "email scanner rejection counter");
+    }
+
+    /**
+     * Increment the email external scanner deferral counter.
+     * <p>Called when an enforced external scanner policy defers an email.
+     */
+    public static void incrementEmailScannerDeferral() {
+        incrementCounter(() -> emailScannerDeferralCounter, "email scanner deferral counter");
+    }
+
+    /**
+     * Increment the email external scanner failure counter.
+     * <p>Called when an external scanner stage produces no usable result.
+     */
+    public static void incrementEmailScannerFailure() {
+        incrementCounter(() -> emailScannerFailureCounter, "email scanner failure counter");
     }
 
     /**
@@ -401,6 +428,18 @@ public final class SmtpMetrics {
                 .description("Number of emails rejected due to spam or phishing detection")
                 .register(registry);
 
+        emailScannerRejectionCounter = Counter.builder("robin.email.scanner.rejection")
+                .description("Number of emails rejected by external scanner policy")
+                .register(registry);
+
+        emailScannerDeferralCounter = Counter.builder("robin.email.scanner.deferral")
+                .description("Number of emails deferred by external scanner policy")
+                .register(registry);
+
+        emailScannerFailureCounter = Counter.builder("robin.email.scanner.failure")
+                .description("Number of external scanner stages without a usable result")
+                .register(registry);
+
         dosRateLimitRejectionCounter = Counter.builder("robin.dos.ratelimit.rejection")
                 .description("Number of connections rejected due to rate limiting")
                 .register(registry);
@@ -459,6 +498,9 @@ public final class SmtpMetrics {
         emailRblRejectionCounter = null;
         emailVirusRejectionCounter = null;
         emailSpamRejectionCounter = null;
+        emailScannerRejectionCounter = null;
+        emailScannerDeferralCounter = null;
+        emailScannerFailureCounter = null;
         dosRateLimitRejectionCounter = null;
         dosConnectionLimitRejectionCounter = null;
         dosTarpitCounter = null;

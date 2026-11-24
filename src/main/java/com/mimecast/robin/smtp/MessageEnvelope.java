@@ -63,6 +63,8 @@ public class MessageEnvelope implements Serializable, Cloneable {
     private transient InputStream stream = null;
     private transient HeaderFraming headerFraming;
     private transient PendingReceipt pendingReceipt;
+    // Message as received, held while storage processors may rewrite the canonical source.
+    private transient MessageSource receivedMessageSource;
     // Used for serialisation.
     private byte[] bytes = null;
 
@@ -618,6 +620,28 @@ public class MessageEnvelope implements Serializable, Cloneable {
     }
 
     /**
+     * Gets the message as received, before storage processors rewrote it.
+     * <p>Falls back to the canonical source outside storage processing or when nothing was held.
+     *
+     * @return MessageSource or null.
+     */
+    public MessageSource getReceivedMessageSource() {
+        return receivedMessageSource != null ? receivedMessageSource : messageSource;
+    }
+
+    /**
+     * Sets the message as received for the duration of storage processing.
+     * <p>The caller owns the reference and releases it after clearing this value.
+     *
+     * @param receivedMessageSource Acquired source, or null to clear.
+     * @return Self.
+     */
+    public MessageEnvelope setReceivedMessageSource(MessageSource receivedMessageSource) {
+        this.receivedMessageSource = receivedMessageSource;
+        return this;
+    }
+
+    /**
      * Opens a fresh input stream for the message contents.
      *
      * @return InputStream instance.
@@ -1155,6 +1179,7 @@ public class MessageEnvelope implements Serializable, Cloneable {
             MessageEnvelope cloned = (MessageEnvelope) super.clone();
             cloned.headerFraming = null;
             cloned.pendingReceipt = null;
+            cloned.receivedMessageSource = null;
 
             // Deep copy mutable collections.
             cloned.rcpts = this.rcpts == null ? new ArrayList<>() : new ArrayList<>(this.rcpts);

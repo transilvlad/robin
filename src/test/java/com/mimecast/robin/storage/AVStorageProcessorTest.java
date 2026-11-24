@@ -17,7 +17,6 @@ import org.junit.jupiter.api.parallel.Isolated;
 
 import javax.naming.ConfigurationException;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -155,10 +154,43 @@ class AVStorageProcessorTest {
             var envelope = new MessageEnvelope().setBytes(TEST_EMAIL_CONTENT.getBytes(StandardCharsets.US_ASCII));
             connection.getSession().addEnvelope(envelope);
             try (EmailParser parser = new EmailParser(envelope.openMessageStream()).parse()) {
-                assertThrows(UncheckedIOException.class, () -> new AVStorageProcessor().process(connection, parser));
+                assertFalse(new AVStorageProcessor().process(connection, parser));
+            }
+            assertTrue(connection.isSmtpResponseSent());
+            assertTrue(connection.getOutput().startsWith("451"));
+            assertEquals("failed", envelope.getScanResults().getFirst().get("state"));
+            assertEquals("scan_failure",
+                    ((Map<?, ?>) envelope.getScanResults().getFirst().get("error")).get("code"));
+        } finally {
+            config.clear();
+            config.putAll(original);
+            server.stop();
+        }
+    }
+
+    @Test
+    void configuredClamavFailOpenRecordsFailureAndContinues() throws Exception {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            port = socket.getLocalPort();
+        }
+        ClamAVMockServer server = new ClamAVMockServer(port);
+        assertTrue(server.start());
+        Map<String, Object> config = Config.getServer().getClamAV().getMap();
+        Map<String, Object> original = new HashMap<>(config);
+        try {
+            config.putAll(Map.of("enabled", true, "host", "localhost", "port", port,
+                    "onFailure", "continue", "scanAttachments", false));
+            server.setScanResponse("INSTREAM size limit exceeded. ERROR\0");
+            var connection = new ConnectionMock(new StringBuilder());
+            var envelope = new MessageEnvelope().setBytes(TEST_EMAIL_CONTENT.getBytes(StandardCharsets.US_ASCII));
+            connection.getSession().addEnvelope(envelope);
+            try (EmailParser parser = new EmailParser(envelope.openMessageStream()).parse()) {
+                assertTrue(new AVStorageProcessor().process(connection, parser));
             }
             assertFalse(connection.isSmtpResponseSent());
-            assertTrue(envelope.getScanResults().isEmpty());
+            assertEquals("none", envelope.getScanResults().getFirst().get("action"));
+            assertEquals("failed", envelope.getScanResults().getFirst().get("state"));
         } finally {
             config.clear();
             config.putAll(original);

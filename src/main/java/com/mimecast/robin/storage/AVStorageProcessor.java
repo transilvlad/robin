@@ -15,6 +15,7 @@ import org.apache.logging.log4j.Logger;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -32,7 +33,7 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
      *
      * @param connection  Connection instance.
      * @param emailParser EmailParser instance.
-     * @return True if the email is clean, false if a virus is found.
+     * @return True if processing may continue, including when a configured failure policy bypasses ClamAV.
      * @throws IOException If an I/O error occurs during processing.
      */
     @Override
@@ -40,6 +41,7 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
         BasicConfig clamAVConfig = Config.getServer().getClamAV();
 
         if (clamAVConfig.getBooleanProperty("enabled")) {
+            String onFailure = ScannerFailurePolicy.validate(clamAVConfig.getStringProperty("onFailure", "defer"));
             ClamAVClient clamAVClient = new ClamAVClient(
                     clamAVConfig.getStringProperty("host", "localhost"),
                     Math.toIntExact(clamAVConfig.getLongProperty("port", 3310L)),
@@ -47,42 +49,47 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
             );
 
             var envelope = connection.getSession().getEnvelopes().getLast();
-            // Scan the entire email with ClamAV, streaming to avoid buffering it in memory.
-            try (InputStream messageStream = envelope.openMessageStream()) {
-                if (messageStream == null) {
-                    throw new IOException("No message source available for antivirus scanning");
+            try {
+                // Scan the entire email with ClamAV, streaming to avoid buffering it in memory.
+                try (InputStream messageStream = envelope.openMessageStream()) {
+                    if (messageStream == null) {
+                        throw new IOException("No message source available for antivirus scanning");
+                    }
+                    if (!isClean(clamAVClient, messageStream, "RAW", clamAVConfig, connection)) {
+                        return false;
+                    }
                 }
-                if (!isClean(clamAVClient, messageStream, "RAW", clamAVConfig, connection)) {
-                    return false;
+                if (envelope.isBlackholed()) {
+                    return true;
                 }
-            }
-            if (envelope.isBlackholed()) {
-                return true;
-            }
 
-            // Scan each non-text part with ClamAV for improved results if enabled.
-            // Unframed parts (preamble/epilogue content) are scanned too: RFC 2046 readers ignore
-            // them, but a lenient mail client may still render an attachment smuggled there.
-            if (clamAVConfig.getBooleanProperty("scanAttachments")) {
-                List<MimePart> scanned = new ArrayList<>(emailParser.getParts());
-                scanned.addAll(emailParser.getUnframedParts());
-                for (MimePart part : scanned) {
-                    if (part instanceof FileMimePart) {
-                        String partInfo = part.getHeader("content-type") != null ?
-                                part.getHeader("content-type").getValue().replaceAll("\\s+", " ") :
-                                "unknown attachment";
-                        if (emailParser.getUnframedParts().contains(part)) {
-                            partInfo = "unframed " + partInfo;
-                        }
+                // Scan each non-text part with ClamAV for improved results if enabled.
+                // Unframed parts (preamble/epilogue content) are scanned too: RFC 2046 readers ignore
+                // them, but a lenient mail client may still render an attachment smuggled there.
+                if (clamAVConfig.getBooleanProperty("scanAttachments")) {
+                    List<MimePart> scanned = new ArrayList<>(emailParser.getParts());
+                    scanned.addAll(emailParser.getUnframedParts());
+                    for (MimePart part : scanned) {
+                        if (part instanceof FileMimePart) {
+                            String partInfo = part.getHeader("content-type") != null ?
+                                    part.getHeader("content-type").getValue().replaceAll("\\s+", " ") :
+                                    "unknown attachment";
+                            if (emailParser.getUnframedParts().contains(part)) {
+                                partInfo = "unframed " + partInfo;
+                            }
 
-                        if (!isClean(clamAVClient, ((FileMimePart) part).getFile(), partInfo, clamAVConfig, connection)) {
-                            return false;
-                        }
-                        if (envelope.isBlackholed()) {
-                            return true;
+                            if (!isClean(clamAVClient, ((FileMimePart) part).getFile(), partInfo, clamAVConfig, connection)) {
+                                return false;
+                            }
+                            if (envelope.isBlackholed()) {
+                                return true;
+                            }
                         }
                     }
                 }
+            } catch (UncheckedIOException failure) {
+                return ScannerFailurePolicy.apply(connection, envelope, "clamav",
+                        onFailure, failure);
             }
         }
 

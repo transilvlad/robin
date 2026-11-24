@@ -1,0 +1,184 @@
+# External Scanners
+
+Robin runs Rspamd and ClamAV before the ordered HTTP scanner chain, and runs all
+three before SMTP acceptance and delivery. A rejection, deferral or discard by
+an earlier scanner stops the chain, so external scanners are not called. The
+scanner interface is vendor-neutral; scanners supply assessments, while Robin
+controls disclosure, escalation and delivery actions.
+
+Configure `scanners.json5` beside `server.json5`, or supply a `scanners` object
+inside the server configuration. Scanning is disabled by default. Rspamd and
+ClamAV run first and have independent failure policies; external stages can
+override their policy's failure behavior individually.
+
+```json5
+{
+  enabled: true,
+  stages: [
+    {
+      id: "basic",
+      url: "https://basic-scanner.example.net",
+      token: "{$secret:BASIC_SCANNER_TOKEN}",
+      timeoutSeconds: 10,
+      maxMessageBytes: 10485760,
+      maxResponseBytes: 65536
+    },
+    {
+      id: "advanced",
+      url: "https://advanced-scanner.example.net/api",
+      token: "{$secret:ADVANCED_SCANNER_TOKEN}",
+      timeoutSeconds: 30
+    }
+  ],
+  policies: [
+    {
+      id: "inbound-standard",
+      direction: "inbound",
+      recipientDomains: ["example.org"],
+      mode: "enforce",
+      onFailure: "defer",
+      onInconclusive: "defer",
+      actions: {
+        none: "none",
+        tag: "tag",
+        reject: "reject",
+        defer: "defer"
+      },
+      allowedHeaders: ["X-Scanner-Result"],
+      stages: [
+        {stage: "basic", continueOn: ["no_finding"]},
+        {
+          stage: "advanced",
+          profile: "standard",
+          sharePreviousResults: true,
+          onFailure: "defer",
+          onInconclusive: "continue"
+        }
+      ]
+    }
+  ]
+}
+```
+
+## Transport and limits
+
+Each stage posts to `/v1/scan` beneath its configured URL prefix using the
+[scanner protocol](scanner-protocol.md), `mode: "inline"` and a fresh UUIDv4.
+TLS certificate and hostname verification are mandatory. Configure the JVM
+trust store for private certificate authorities; credentials use the existing
+secret-reference mechanism. URLs must use HTTPS without user information,
+query strings or fragments. Redirects and automatic HTTP retries are disabled.
+Failures defer by default; the sender can retry the SMTP transaction. No scanner
+state is recovered after acceptance because all decisions are made before it.
+
+`timeoutSeconds` bounds the complete HTTP call, including reading the response
+body (default 30, range 1–300). The stage timeouts in one policy's chain must
+total at most 300 seconds, or the configuration is refused. Each recipient group
+runs its own chain, so keep the number of policies matched by one transaction
+small enough to stay below the SMTP sender's DATA reply timeout (RFC 5321
+suggests 10 minutes).
+`maxMessageBytes` bounds original MIME bytes (default 10 MiB, maximum 100 MiB).
+`maxResponseBytes` bounds the decoded HTTP response (default 64 KiB, maximum
+1 MiB). A message over the limit counts as a failure and is never sent truncated.
+The message is Base64-encoded while it is streamed from storage, so request size
+grows by about a third but memory use does not grow with message size. Each stage
+reads the stored message as received, before Rspamd or scanner changes to the
+delivery copy. Robin's receipt header may already be present.
+
+Only HTTP 200 with a valid terminal response is accepted. Pending states,
+malformed or duplicate JSON fields, unknown fields or enum values, expired
+responses, mismatched request IDs, invalid UTF-8 and transport failures do not
+produce a clean verdict.
+
+## Policies and escalation
+
+Policies are evaluated in array order; the first policy matching direction and
+recipient domain wins for each envelope recipient. Domains are lowercase exact
+matches, or `*` for any domain; direction is `inbound`, `outbound` or `both`
+(default). Recipients with no matching policy are not scanned. Add a final
+catch-all policy when every recipient must be covered.
+
+Recipients sharing a policy are grouped into one request. Different policies
+receive separate requests and separate prior-stage histories. Restricting the
+envelope recipients does not redact the MIME: only configure scanners authorized
+to receive the complete message. Policy scope is the policy's `id`.
+
+Stages run in configured order. `continueOn` defaults to `["no_finding"]` and
+can contain `no_finding`, `suspicious` or `malicious`. A reject or defer action
+stops that group's chain regardless of `continueOn`. Each stage can optionally
+set `onFailure` and `onInconclusive`; when omitted, it inherits the policy-level
+setting. This allows a stage to override the policy's failure behavior.
+`continue` records the failure or
+inconclusive result and proceeds; it never converts that result to clean.
+Failure actions accept `continue`, `defer` (the default) or `reject`. Results
+from earlier stages are disclosed only when the receiving step sets
+`sharePreviousResults: true`.
+
+Set `required: true` on a stage that must run even when an earlier non-terminal
+finding would otherwise stop the chain. In enforce mode, earlier `reject` or
+`defer` actions still end the SMTP transaction; otherwise the required stage is
+run and its own failure policy determines whether delivery can continue.
+
+Recommendations `none`, `tag`, `reject` and `defer` map to the same Robin action
+by default. `actions` can explicitly override any recommendation to one of those
+four actions. The inline processor has no hold or quarantine store, so an
+unmapped `hold` or `quarantine` recommendation is handled as a failure. Map them
+in `actions` (for example to `defer`) to choose another outcome. An inconclusive
+result always uses `onInconclusive` and ignores its recommendation.
+
+`mode: "observe"` runs and records the same chain and proposed decisions but
+never changes message headers or SMTP delivery. `mode: "enforce"` is the default.
+Per-stage records, request IDs, recipient groups, policies, failures and applied
+policy actions are stored with the envelope's existing scan results. The
+structured SMTP `message_outcome` audit record includes a bounded summary of
+those scanner results alongside Robin's final SMTP outcome and status. This
+keeps scanner failures visible even when the scanner itself is unavailable.
+Robin Admin's Logs view can find the record by session UID, message ID, scanner
+stage or request ID. The summary contains no MIME, credentials, recipient
+addresses or scanner-provided reason text.
+
+## SMTP decisions and headers
+
+Rspamd and ClamAV also support `onFailure` with `continue`, `defer` or `reject`
+in their respective configuration files. Both default to `defer`, preserving
+fail-closed behavior while making an outage a temporary SMTP failure. Choose
+`continue` only when that scanner is optional for the affected mail flow.
+Rspamd's `requireDkimSigning` requirement always defers authenticated outbound
+mail if a fresh signature cannot be produced, even when Rspamd's general
+`onFailure` is `continue`. ClamAV's `onFailure` is separate from `onVirus`,
+which controls a positive virus detection.
+
+All recipient groups are assessed before an SMTP decision. Any enforced reject
+returns `550 5.7.1`; otherwise any enforced defer returns `451 4.7.1`. Both
+replies end with the session ID, like Robin's other scanner replies, and are
+counted in the `robin_email_scanner_rejection` and `robin_email_scanner_deferral`
+metrics. Stages without a usable result are counted in
+`robin_email_scanner_failure`. These scans never discard, bounce or change the
+envelope. SMTP has a single DATA reply for all recipients, so the strictest group
+decision applies to the whole transaction.
+
+Tagging requires both a `tag` action and an explicit `allowedHeaders` entry.
+Only names in the `X-Scanner-` namespace can be allowed; authentication, sender,
+subject and routing headers cannot be forged by a scanner. Values must satisfy
+the protocol's single-line printable ASCII bounds. Other suggested headers remain
+recorded but are not applied.
+
+Whenever a message is delivered and an enforced policy matched any recipient,
+Robin removes every existing header named in those policies' `allowedHeaders`,
+whatever the verdict. A sender therefore cannot supply a header that looks like a
+scanner verdict. Observe-only policies never strip headers. Removal applies to the
+single delivered copy, so recipients of other policies or unscanned recipients
+in the same transaction receive the stripped copy too.
+
+No header changes are made until every group permits delivery. If groups propose
+different tag headers (including an unscanned or observe-only group), Robin
+delivers the message without any scanner tags, so one recipient's policy result
+is never shown to another. Deferring instead would repeat on every retry. Add a
+catch-all policy when tags must always be applied.
+
+If tagging or stripping would add, modify or remove a header named in a DKIM or
+ARC message signature, Robin defers to keep that signature valid. Stripping a
+name that is not present changes nothing and never defers.
+
+Asynchronous submission, durable hold/quarantine, release controls and
+post-acceptance scanning are not enabled by this implementation.

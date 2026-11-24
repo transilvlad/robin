@@ -15,6 +15,7 @@ import org.apache.logging.log4j.Logger;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -45,7 +46,7 @@ public class SpamStorageProcessor extends AbstractStorageProcessor {
      *
      * @param connection  Connection instance.
      * @param emailParser EmailParser instance.
-     * @return True if the email is not spam, false if spam is detected.
+     * @return True if processing may continue, including when a configured failure policy bypasses Rspamd.
      * @throws IOException If an I/O error occurs during processing.
      */
     @Override
@@ -53,8 +54,11 @@ public class SpamStorageProcessor extends AbstractStorageProcessor {
         RspamdConfig rspamdConfig = Config.getServer().getRspamd();
         boolean signingRequired = rspamdConfig.isDkimSigningRequired()
                 && connection.getSession().isAuth() && connection.getSession().isOutbound();
+        String onFailure = rspamdConfig.isEnabled() ? rspamdConfig.getOnFailure() : "defer";
         if (signingRequired && !rspamdConfig.isEnabled()) {
-            throw new IOException("Required Rspamd DKIM signer is disabled");
+            var envelope = connection.getSession().getEnvelopes().getLast();
+            return ScannerFailurePolicy.apply(connection, envelope, "rspamd", "defer",
+                    new IOException("Required Rspamd DKIM signer is disabled"));
         }
         if (rspamdConfig.isEnabled()) {
             var envelope = connection.getSession().getEnvelopes().getLast();
@@ -74,14 +78,26 @@ public class SpamStorageProcessor extends AbstractStorageProcessor {
                             envelope.getMail(),
                             envelope.getRcpt())
                     .setRecipients(envelope.getRcpts())
+                    .setQueueId(envelope.getMessageId())
                     .setAuthenticatedUser(session.isAuth() ? session.getUsername() : null)
                     .setSettingsId(session.isOutbound() ? rspamdConfig.getOutboundSettingsId() : rspamdConfig.getInboundSettingsId());
 
             // Scan the email and retrieve the score.
             // Stream file-backed messages from disk; in-memory messages are posted directly.
-            Map<String, Object> scanResult = envelope.hasMaterializedFile()
-                    ? rspamdClient.scanFile(new File(envelope.getFile()))
-                    : rspamdClient.scanBytes(envelope.readMessageBytes());
+            Map<String, Object> scanResult;
+            try {
+                scanResult = envelope.hasMaterializedFile()
+                        ? rspamdClient.scanFile(new File(envelope.getFile()))
+                        : rspamdClient.scanBytes(envelope.readMessageBytes());
+            } catch (UncheckedIOException failure) {
+                if (!signingRequired && onFailure.equals("continue") && session.isInbound()) {
+                    List<String[]> trace = traceHeaders(connection, envelope, null);
+                    RspamdMessageMutations.apply(envelope, Map.of(), trace,
+                            traceRemoval(trace, true), true);
+                }
+                return ScannerFailurePolicy.apply(connection, envelope, "rspamd",
+                        signingRequired ? "defer" : onFailure, failure);
+            }
             double score = rspamdClient.getScore();
 
             // Save scan results to envelope
@@ -119,9 +135,10 @@ public class SpamStorageProcessor extends AbstractStorageProcessor {
                 throw new IOException("Unsupported Rspamd action");
             }
             List<String[]> trace = traceHeaders(connection, envelope, scanResult);
-            boolean signed = RspamdMessageMutations.apply(envelope, scanResult, trace, traceRemoval(trace));
+            boolean signed = RspamdMessageMutations.apply(envelope, scanResult, trace, traceRemoval(trace, false));
             if (signingRequired && !signed) {
-                throw new IOException("Required Rspamd DKIM signature is missing");
+                return ScannerFailurePolicy.apply(connection, envelope, "rspamd", "defer",
+                        new IOException("Required Rspamd DKIM signature is missing"));
             }
             if (!action.isEmpty()) {
                 return true;
@@ -159,7 +176,7 @@ public class SpamStorageProcessor extends AbstractStorageProcessor {
             var envelope = connection.getSession().getEnvelopes().getLast();
             List<String[]> trace = traceHeaders(connection, envelope, null);
             if (!trace.isEmpty() && !envelope.isBlackholed() && envelope.hasMessageSource()) {
-                RspamdMessageMutations.apply(envelope, Map.of(), trace, traceRemoval(trace));
+                RspamdMessageMutations.apply(envelope, Map.of(), trace, traceRemoval(trace, false));
             }
         }
 
@@ -197,11 +214,11 @@ public class SpamStorageProcessor extends AbstractStorageProcessor {
      * @param trace Headers Robin adds.
      * @return Removal predicate.
      */
-    private static RspamdMessageMutations.Removal traceRemoval(List<String[]> trace) {
+    private static RspamdMessageMutations.Removal traceRemoval(List<String[]> trace, boolean stripOwnedAuthResults) {
         boolean results = trace.stream().anyMatch(header -> header[0].equals(AUTHENTICATION_RESULTS));
         boolean spam = trace.stream().anyMatch(header -> header[0].equals("X-Spam-Status"));
         String authservId = Config.getServer().getHostname();
-        return (name, value) -> results && name.equalsIgnoreCase(AUTHENTICATION_RESULTS)
+        return (name, value) -> (results || stripOwnedAuthResults) && name.equalsIgnoreCase(AUTHENTICATION_RESULTS)
                 && AuthenticationHeaders.claims(value, authservId)
                 || spam && SPAM_HEADERS.contains(name.toLowerCase(Locale.ROOT));
     }

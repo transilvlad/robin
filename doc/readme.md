@@ -43,6 +43,7 @@ New to Robin? Start here:
 - [Virus Scanning (ClamAV)](features/clamav.md)
 - [Spam Scoring (Rspamd)](features/rspamd.md)
 - [Scanner Results](features/scanners.md)
+- [External Scanners](features/external-scanners.md) - Ordered stages and recipient-scoped policy
 - [HTTP API Endpoints](features/endpoints.md)
 - [Prometheus Metrics](features/prometheus.md)
 - [Secret Management](features/secrets.md)
@@ -88,6 +89,7 @@ Robin includes several standalone, reusable libraries:
 
 **Extending Robin**:
 - [Plugin Development](developer/plugin-development.md) - Creating plugins
+- [Scanner Protocol](features/scanner-protocol.md) - HTTP contract for message scanners
 
 ## Documentation Organization
 

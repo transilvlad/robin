@@ -138,7 +138,9 @@ public class Config {
      */
     public static void initServer(String path) throws IOException {
         serverPath = path;
-        server = new ServerConfig(path);
+        ServerConfig initialServer = new ServerConfig(path);
+        initialServer.getScanners();
+        server = initialServer;
         snapshotLoadedAtEpochMillis = System.currentTimeMillis();
         restartRequired = false;
         if (!scheduledFutures.containsKey("server")) {
@@ -148,6 +150,7 @@ public class Config {
                             try {
                                 ServerConfig nextServer = new ServerConfig(path);
                                 nextServer.loadExternalConfigurations();
+                                nextServer.getScanners();
                                 synchronized (Config.class) {
                                     server = nextServer;
                                     snapshotLoadedAtEpochMillis = System.currentTimeMillis();
@@ -212,6 +215,7 @@ public class Config {
             }
             ServerConfig nextServer = new ServerConfig(serverPath);
             nextServer.loadExternalConfigurations();
+            nextServer.getScanners();
             properties = nextProperties;
             server = nextServer;
             snapshotLoadedAtEpochMillis = System.currentTimeMillis();
@@ -222,7 +226,7 @@ public class Config {
             result.put("reloaded", List.of("properties", "server"));
             result.put("failed", List.of());
             return result;
-        } catch (IOException e) {
+        } catch (IOException | IllegalArgumentException e) {
             throw new IllegalStateException("Configuration could not be loaded; prior snapshot retained", e);
         }
     }

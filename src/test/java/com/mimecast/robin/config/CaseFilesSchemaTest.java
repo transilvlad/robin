@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -76,7 +77,7 @@ class CaseFilesSchemaTest {
     }
 
     /**
-     * Minimal JSON schema validator for the keywords used by case.schema.json.
+     * Minimal validator for the JSON Schema keywords used by these tests.
      */
     @SuppressWarnings("unchecked")
     static final class SchemaValidator {
@@ -109,9 +110,26 @@ class CaseFilesSchemaTest {
                 errors.add(path + ": " + value + " is not one of " + schema.get("enum"));
             }
 
-            if (value instanceof String string && schema.containsKey("minLength")
-                    && string.length() < ((Number) schema.get("minLength")).intValue()) {
-                errors.add(path + ": shorter than minLength " + schema.get("minLength"));
+            if (value instanceof String string) {
+                int length = string.codePointCount(0, string.length());
+                if (schema.containsKey("minLength") && length < ((Number) schema.get("minLength")).intValue()) {
+                    errors.add(path + ": shorter than minLength " + schema.get("minLength"));
+                }
+                if (schema.containsKey("maxLength") && length > ((Number) schema.get("maxLength")).intValue()) {
+                    errors.add(path + ": longer than maxLength " + schema.get("maxLength"));
+                }
+                if (schema.containsKey("pattern") && !Pattern.compile((String) schema.get("pattern")).matcher(string).find()) {
+                    errors.add(path + ": does not match pattern " + schema.get("pattern"));
+                }
+            }
+
+            if (value instanceof Number number) {
+                if (schema.containsKey("minimum") && number.doubleValue() < ((Number) schema.get("minimum")).doubleValue()) {
+                    errors.add(path + ": less than minimum " + schema.get("minimum"));
+                }
+                if (schema.containsKey("maximum") && number.doubleValue() > ((Number) schema.get("maximum")).doubleValue()) {
+                    errors.add(path + ": greater than maximum " + schema.get("maximum"));
+                }
             }
 
             if (value instanceof List<?> list) {

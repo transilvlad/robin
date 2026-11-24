@@ -472,4 +472,19 @@ class RspamdClientTest {
 
         return response.toString();
     }
+    @Test
+    void sendsQueueIdHeader() throws Exception {
+        mockWebServer.enqueue(new MockResponse().setBody(createScanResponse(false, 0)));
+        client.setQueueId("robin-generated-123")
+                .setEmailDirection(com.mimecast.robin.smtp.session.EmailDirection.OUTBOUND)
+                .setAuthenticatedUser("employee@tenant.test")
+                .scanBytes(("Message-ID: <attacker-controlled@external.test>\r\n"
+                        + "User: forged@external.test\r\n\r\nBody").getBytes(StandardCharsets.UTF_8));
+        RecordedRequest request = mockWebServer.takeRequest();
+        assertEquals("robin-generated-123", request.getHeader("Queue-Id"));
+        assertEquals("employee@tenant.test", request.getHeader("User"));
+        assertEquals("outbound", request.getHeader("MTA-Tag"));
+        assertThrows(IllegalArgumentException.class, () -> client.setQueueId("bad\r\nUser: forged"));
+    }
+
 }

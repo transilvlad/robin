@@ -3,13 +3,17 @@ package com.mimecast.robin.scanners;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -83,6 +87,63 @@ class RspamdMessageMutationsTest {
             assertTrue(header.contains("Authentication-Results: upstream.example; dkim=pass\r\n"), header);
             assertFalse(header.contains("score=-100"), header);
             assertArrayEquals(body, Arrays.copyOfRange(updated, updated.length - body.length, updated.length));
+        } finally {
+            envelope.getMessageSource().release();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"DKIM-Signature,false", "DKIM-Signature,true",
+            "ARC-Message-Signature,false", "ARC-Message-Signature,true"})
+    void refusesSignedHeaderChanges(String signature, boolean present) throws Exception {
+        String message = signature + ": v=1; h=from:\r\n\tX-Scanner-Result; b=synthetic\r\n"
+                + "From: a@example.com\r\n" + (present ? "X-Scanner-Result: old\r\n" : "") + "\r\nbody";
+        MessageEnvelope envelope = envelope(message.getBytes(StandardCharsets.US_ASCII));
+        try {
+            assertThrows(IOException.class, () -> RspamdMessageMutations.applyExternalHeaders(envelope, Set.of(),
+                    List.<String[]>of(new String[]{"x-scanner-result", "new"})));
+            if (present) {
+                assertThrows(IOException.class, () -> RspamdMessageMutations.applyExternalHeaders(envelope,
+                        Set.of("x-scanner-result"), List.of()));
+            }
+            assertEquals(message, new String(envelope.readMessageBytes(), StandardCharsets.US_ASCII));
+        } finally {
+            envelope.getMessageSource().release();
+        }
+    }
+
+    @Test
+    void addsUnsignedHeaders() throws Exception {
+        String message = "DKIM-Signature: v=1; h=from:subject; b=synthetic\r\n"
+                + "From: a@example.com\r\nSubject: test\r\nX-Scanner-Result: old\r\n\r\nbody";
+        MessageEnvelope envelope = envelope(message.getBytes(StandardCharsets.US_ASCII));
+        try {
+            RspamdMessageMutations.applyExternalHeaders(envelope, Set.of(),
+                    List.<String[]>of(new String[]{"x-scanner-result", "new"}));
+            String changed = new String(envelope.readMessageBytes(), StandardCharsets.US_ASCII);
+            assertTrue(changed.startsWith("x-scanner-result: new\r\n"));
+            assertTrue(changed.contains("DKIM-Signature: v=1; h=from:subject; b=synthetic\r\n"));
+            assertFalse(changed.contains("X-Scanner-Result: old"));
+            assertTrue(changed.endsWith("\r\n\r\nbody"));
+        } finally {
+            envelope.getMessageSource().release();
+        }
+    }
+
+    @Test
+    void stripsOnlyPresentHeaders() throws Exception {
+        String message = "DKIM-Signature: v=1; h=from:x-scanner-other; b=synthetic\r\n"
+                + "From: a@example.com\r\nX-Scanner-Result: forged\r\n\r\nbody";
+        MessageEnvelope envelope = envelope(message.getBytes(StandardCharsets.US_ASCII));
+        try {
+            var original = envelope.getMessageSource();
+            // Absent names, including an oversigned one, need no rewrite and keep the signature valid.
+            RspamdMessageMutations.applyExternalHeaders(envelope, Set.of("x-scanner-other", "x-scanner-score"),
+                    List.of());
+            assertSame(original, envelope.getMessageSource());
+            RspamdMessageMutations.applyExternalHeaders(envelope, Set.of("x-scanner-result"), List.of());
+            assertEquals("DKIM-Signature: v=1; h=from:x-scanner-other; b=synthetic\r\nFrom: a@example.com\r\n\r\nbody",
+                    new String(envelope.readMessageBytes(), StandardCharsets.US_ASCII));
         } finally {
             envelope.getMessageSource().release();
         }

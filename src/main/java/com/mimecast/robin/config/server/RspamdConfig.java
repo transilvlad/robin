@@ -60,6 +60,19 @@ public class RspamdConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets the SMTP action to take when Rspamd cannot complete a scan.
+     *
+     * @return {@code continue}, {@code defer} or {@code reject}; defaults to {@code defer}.
+     */
+    public String getOnFailure() {
+        String action = getStringProperty("onFailure", "defer");
+        return switch (action) {
+            case "continue", "defer", "reject" -> action;
+            default -> throw new IllegalArgumentException("Rspamd onFailure must be continue, defer or reject");
+        };
+    }
+
+    /**
      * Checks if SPF scanning is enabled.
      *
      * @return true if SPF scanning is enabled, false otherwise.
