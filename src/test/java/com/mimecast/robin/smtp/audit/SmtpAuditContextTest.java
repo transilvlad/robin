@@ -20,6 +20,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -142,6 +143,55 @@ class SmtpAuditContextTest {
             assertTrue(connectionRecord.startsWith("event=connection_outcome "));
             assertTrue(connectionRecord.contains("remote_ip=192.0.2.1"));
             assertTrue(connectionRecord.contains("termination_reason=quit"));
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void messageOutcome_includesBoundedScannerResultAndFinalMailDisposition() {
+        Logger logger = (Logger) LogManager.getLogger("com.mimecast.robin.audit");
+        CapturingAppender appender = new CapturingAppender();
+        Level previousLevel = logger.getLevel();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.INFO);
+        try {
+            MessageEnvelope envelope = new MessageEnvelope()
+                    .setMail("sender@example.com")
+                    .addRcpt("recipient@example.net")
+                    .addScanResult(Map.of(
+                            "scanner", "sentinel",
+                            "request_id", "8ca09f1a-11c1-4f3e-bfc8-34164db1df09",
+                            "policy", "local",
+                            "mode", "enforce",
+                            "state", "failed",
+                            "error", Map.of("code", "scan_failure", "type", "IOException"),
+                            "action", "none"));
+            SmtpAuditContext context = new SmtpAuditContext("smtp");
+
+            context.recordResponse("250 accepted".getBytes(StandardCharsets.US_ASCII));
+            context.recordMessage(new Session(), envelope, "data", "accepted", true, 100, 5);
+
+            String messageRecord = appender.messages().getFirst();
+            assertTrue(messageRecord.contains("outcome=accepted"));
+            assertTrue(messageRecord.contains("smtp_status=250"));
+            assertTrue(messageRecord.contains("scanner_results=["));
+            assertTrue(messageRecord.contains("\"scanner\":\"sentinel\""));
+            assertTrue(messageRecord.contains("\"state\":\"failed\""));
+            assertTrue(messageRecord.contains("\"code\":\"scan_failure\""));
+            assertTrue(messageRecord.contains("\"action\":\"none\""));
+            assertFalse(messageRecord.contains("sender@example.com"));
+            assertFalse(messageRecord.contains("recipient@example.net"));
+
+            context.recordResponse("451 4.7.1 deferred".getBytes(StandardCharsets.US_ASCII));
+            context.recordMessage(new Session(), envelope, "data", "accepted", false, 100, 5);
+            String deferredRecord = appender.messages().get(1);
+            assertTrue(deferredRecord.contains("outcome=temp_rejected"));
+            assertTrue(deferredRecord.contains("smtp_status=451"));
+            assertTrue(deferredRecord.contains("\"state\":\"failed\""));
         } finally {
             logger.removeAppender(appender);
             logger.setLevel(previousLevel);

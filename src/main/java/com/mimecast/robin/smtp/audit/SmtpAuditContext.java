@@ -1,5 +1,6 @@
 package com.mimecast.robin.smtp.audit;
 
+import com.google.gson.Gson;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 import com.mimecast.robin.smtp.session.Session;
@@ -7,8 +8,12 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -18,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class SmtpAuditContext {
     private static final Logger AUDIT_LOG = LogManager.getLogger("com.mimecast.robin.audit");
+    private static final Gson GSON = new Gson();
 
     private final long connectionStartedNanos = System.nanoTime();
     private final String listener;
@@ -98,7 +104,8 @@ public final class SmtpAuditContext {
 
         AUDIT_LOG.info(
                 "event=message_outcome session_uid={} direction={} protocol={} outcome={} smtp_status={} "
-                        + "message_id={} sender_domain={} recipient_domains={} recipient_count={} bytes={} duration_ms={}",
+                        + "message_id={} sender_domain={} recipient_domains={} recipient_count={} bytes={} duration_ms={} "
+                        + "scanner_results={}",
                 value(session.getUID()),
                 session.isOutbound() ? "outbound" : "inbound",
                 value(protocol),
@@ -109,7 +116,8 @@ public final class SmtpAuditContext {
                 envelope == null ? "" : recipientDomains(envelope),
                 envelope == null ? 0 : envelope.getRcpts().size(),
                 Math.max(0, bytes),
-                Math.max(0, durationMillis));
+                Math.max(0, durationMillis),
+                scannerResults(envelope));
     }
 
     /**
@@ -226,6 +234,47 @@ public final class SmtpAuditContext {
 
     private String statusValue() {
         return lastSmtpStatus == 0 ? "" : Integer.toString(lastSmtpStatus);
+    }
+
+    private static String scannerResults(MessageEnvelope envelope) {
+        if (envelope == null || envelope.getScanResults().isEmpty()) {
+            return "[]";
+        }
+        List<Map<String, Object>> summaries = new ArrayList<>();
+        for (var result : envelope.getScanResults()) {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            copy(result, summary, "scanner", "request_id", "policy", "mode", "state", "action");
+            Object resultValue = result.get("result");
+            if (resultValue instanceof Map<?, ?> details) {
+                copy(details, summary, "verdict", "recommendation");
+            } else {
+                copy(result, summary, "verdict", "recommendation", "score", "infected");
+            }
+            Object errorValue = result.get("error");
+            if (errorValue instanceof Map<?, ?> error) {
+                Map<String, Object> failure = new LinkedHashMap<>();
+                copy(error, failure, "code", "type");
+                if (!failure.isEmpty()) {
+                    summary.put("error", failure);
+                }
+            }
+            if (!summary.isEmpty()) {
+                summaries.add(summary);
+            }
+        }
+        return GSON.toJson(summaries);
+    }
+
+    private static void copy(
+            Map<?, ?> source,
+            Map<String, Object> target,
+            String... keys) {
+        for (String key : keys) {
+            Object value = source.get(key);
+            if (value instanceof String || value instanceof Number || value instanceof Boolean) {
+                target.put(key, value);
+            }
+        }
     }
 
     private static String recipientDomains(MessageEnvelope envelope) {
