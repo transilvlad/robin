@@ -28,6 +28,30 @@ public final class ExternalScannerClient {
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build();
 
     /**
+     * Indicates an HTTP response other than the protocol's success status.
+     */
+    public static final class HttpStatusException extends IOException {
+        private final int statusCode;
+
+        /**
+         * Creates an exception for a scanner HTTP response other than 200.
+         *
+         * @param statusCode HTTP response status.
+         */
+        public HttpStatusException(int statusCode) {
+            super("Scanner returned HTTP " + statusCode);
+            this.statusCode = statusCode;
+        }
+
+        /**
+         * @return HTTP response status.
+         */
+        public int getStatusCode() {
+            return statusCode;
+        }
+    }
+
+    /**
      * Sends a scan request to a configured stage.
      */
     @FunctionalInterface
@@ -76,7 +100,7 @@ public final class ExternalScannerClient {
                 .build();
         try (Response response = client.newCall(post).execute()) {
             if (response.code() != 200) {
-                throw new IOException("Scanner returned HTTP " + response.code());
+                throw new HttpStatusException(response.code());
             }
             ResponseBody body = response.body();
             MediaType type = body == null ? null : body.contentType();

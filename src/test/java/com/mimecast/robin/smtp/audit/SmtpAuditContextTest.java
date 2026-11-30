@@ -163,12 +163,14 @@ class SmtpAuditContextTest {
                     .setMail("sender@example.com")
                     .addRcpt("recipient@example.net")
                     .addScanResult(Map.of(
-                            "scanner", "sentinel",
+                            "scanner", "external-check",
                             "request_id", "8ca09f1a-11c1-4f3e-bfc8-34164db1df09",
                             "policy", "local",
                             "mode", "enforce",
                             "state", "failed",
-                            "error", Map.of("code", "scan_failure", "type", "IOException"),
+                            "handling", "continued_without_verdict",
+                            "error", Map.of("code", "scanner_overloaded", "type", "HttpStatusException",
+                                    "http_status", 429),
                             "action", "none"));
             SmtpAuditContext context = new SmtpAuditContext("smtp");
 
@@ -179,9 +181,11 @@ class SmtpAuditContextTest {
             assertTrue(messageRecord.contains("outcome=accepted"));
             assertTrue(messageRecord.contains("smtp_status=250"));
             assertTrue(messageRecord.contains("scanner_results=["));
-            assertTrue(messageRecord.contains("\"scanner\":\"sentinel\""));
+            assertTrue(messageRecord.contains("\"scanner\":\"external-check\""));
             assertTrue(messageRecord.contains("\"state\":\"failed\""));
-            assertTrue(messageRecord.contains("\"code\":\"scan_failure\""));
+            assertTrue(messageRecord.contains("\"code\":\"scanner_overloaded\""));
+            assertTrue(messageRecord.contains("\"http_status\":429"));
+            assertTrue(messageRecord.contains("\"handling\":\"continued_without_verdict\""));
             assertTrue(messageRecord.contains("\"action\":\"none\""));
             assertFalse(messageRecord.contains("sender@example.com"));
             assertFalse(messageRecord.contains("recipient@example.net"));

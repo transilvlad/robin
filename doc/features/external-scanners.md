@@ -11,6 +11,23 @@ inside the server configuration. Scanning is disabled by default. Rspamd and
 ClamAV run first and have independent failure policies; external stages can
 override their policy's failure behavior individually.
 
+## Provider boundary
+
+The default suite has no external scanner dependency. Any service implementing
+[Robin's scanner protocol](scanner-protocol.md) can be configured; other APIs
+need an adapter maintained with that provider's integration. Robin owns the
+delivery policy, not the provider's detection logic or investigation UI.
+
+Keep provider-specific containers, credentials, certificates and setup scripts
+with the provider. Select their Compose overlay explicitly rather than adding
+mounts to the automatically loaded suite override. Use a local, ignored overlay
+for deployment-specific configuration. Preserve existing JVM trust roots and
+`JAVA_TOOL_OPTIONS` when adding a private scanner CA. Never disable TLS
+verification to connect a scanner.
+
+The [scanner conformance tests](../testing/external-scanners.md) exercise a
+fictional HTTPS provider without an external scanning service.
+
 ```json5
 {
   enabled: true,
@@ -135,7 +152,12 @@ those scanner results alongside Robin's final SMTP outcome and status. This
 keeps scanner failures visible even when the scanner itself is unavailable.
 Robin Admin's Logs view can find the record by session UID, message ID, scanner
 stage or request ID. The summary contains no MIME, credentials, recipient
-addresses or scanner-provided reason text.
+addresses or scanner-provided reason text. A stage whose failure policy
+continues delivery is explicitly marked `handling=continued_without_verdict`;
+HTTP 429 overload responses are identified separately with their numeric status.
+In observe mode, results that could not produce a verdict are marked
+`observe_only_without_verdict`. SMTP 250 remains the final acceptance status,
+not evidence that every scanner returned a verdict.
 
 ## SMTP decisions and headers
 

@@ -19,15 +19,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManagerFactory;
-import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
 import java.net.URI;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.KeyStore;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -49,31 +44,9 @@ class ExternalScannerClientTest {
 
     @BeforeAll
     static void certificates() throws Exception {
-        String executable = System.getProperty("os.name").startsWith("Windows") ? "keytool.exe" : "keytool";
-        Path keytool = Path.of(System.getProperty("java.home"), "bin", executable);
-        Path storePath = dir.resolve("scanner.p12");
-        Path output = dir.resolve("keytool.log");
-        Process process = new ProcessBuilder(keytool.toString(), "-genkeypair", "-alias", "scanner",
-                "-keyalg", "RSA", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost", "-validity", "2",
-                "-storetype", "PKCS12", "-keystore", storePath.toString(), "-storepass", "test-only-password")
-                .redirectErrorStream(true).redirectOutput(output.toFile()).start();
-        if (!process.waitFor(30, TimeUnit.SECONDS)) {
-            process.destroyForcibly();
-            fail("Certificate generation timed out");
-        }
-        assertEquals(0, process.exitValue(), Files.readString(output));
-        KeyStore store = KeyStore.getInstance("PKCS12");
-        try (var input = Files.newInputStream(storePath)) {
-            store.load(input, "test-only-password".toCharArray());
-        }
-        KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        keys.init(store, "test-only-password".toCharArray());
-        TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        trust.init(store);
-        tls = SSLContext.getInstance("TLS");
-        tls.init(keys.getKeyManagers(), trust.getTrustManagers(), null);
-        trustedClient = new OkHttpClient.Builder().sslSocketFactory(tls.getSocketFactory(),
-                (X509TrustManager) trust.getTrustManagers()[0]).build();
+        ScannerFixture.Tls fixtureTls = ScannerFixture.certificates(dir);
+        tls = fixtureTls.context();
+        trustedClient = fixtureTls.client();
     }
 
     @BeforeEach
@@ -119,6 +92,15 @@ class ExternalScannerClientTest {
                 .setHeader("Location", server.url("/credential-leak").toString());
         assertThrows(IOException.class, this::scan);
         assertEquals(1, server.getRequestCount());
+    }
+
+    @Test
+    void reportsOverloadStatusWithoutIncludingResponseBody() {
+        responder = ignored -> response("sensitive upstream response").setResponseCode(429);
+        ExternalScannerClient.HttpStatusException failure = assertThrows(
+                ExternalScannerClient.HttpStatusException.class, this::scan);
+        assertEquals(429, failure.getStatusCode());
+        assertFalse(failure.getMessage().contains("sensitive upstream response"));
     }
 
     @ParameterizedTest

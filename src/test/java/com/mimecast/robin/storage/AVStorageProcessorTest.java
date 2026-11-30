@@ -191,6 +191,7 @@ class AVStorageProcessorTest {
             assertFalse(connection.isSmtpResponseSent());
             assertEquals("none", envelope.getScanResults().getFirst().get("action"));
             assertEquals("failed", envelope.getScanResults().getFirst().get("state"));
+            assertEquals("continued_without_verdict", envelope.getScanResults().getFirst().get("handling"));
         } finally {
             config.clear();
             config.putAll(original);

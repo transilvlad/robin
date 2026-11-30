@@ -206,7 +206,7 @@ public final class ScannerStorageProcessor extends AbstractStorageProcessor {
             } catch (IOException e) {
                 record.remove("result");
                 record.put("state", "failed");
-                record.put("error", Map.of("code", "scan_failure", "type", e.getClass().getSimpleName()));
+                record.put("error", failure(e));
                 history.remove("result");
                 history.addProperty("state", "failed");
                 verdict = "failed";
@@ -214,9 +214,13 @@ public final class ScannerStorageProcessor extends AbstractStorageProcessor {
                 continueChain = onFailure.equals("continue");
                 SmtpMetrics.incrementEmailScannerFailure();
                 log.warn("External scanner {} could not produce a usable result for policy {} ({})",
-                        stage.id(), policy.id(), e.getClass().getSimpleName());
+                        stage.id(), policy.id(), failureType(e));
             }
             record.put("action", policy.observe() ? "none" : action);
+            String handling = handling(policy.observe(), verdict, action);
+            if (handling != null) {
+                record.put("handling", handling);
+            }
             envelope.addScanResult(record);
             log.info("External scanner {} policy {} verdict {} action {} mode {}", stage.id(), policy.id(),
                     verdict, record.get("action"), policy.observe() ? "observe" : "enforce");
@@ -232,6 +236,39 @@ public final class ScannerStorageProcessor extends AbstractStorageProcessor {
             }
         }
         return new Outcome(policy.observe() ? "none" : finalAction, List.copyOf(headers));
+    }
+
+    private static Map<String, Object> failure(IOException error) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("code", error instanceof ExternalScannerClient.HttpStatusException http
+                && http.getStatusCode() == 429 ? "scanner_overloaded"
+                : error instanceof ExternalScannerClient.HttpStatusException ? "scanner_http_status" : "scan_failure");
+        details.put("type", failureType(error));
+        if (error instanceof ExternalScannerClient.HttpStatusException http) {
+            details.put("http_status", http.getStatusCode());
+        }
+        return details;
+    }
+
+    private static String handling(boolean observe, String verdict, String action) {
+        if (observe) {
+            return verdict.equals("failed") || verdict.equals("inconclusive")
+                    ? "observe_only_without_verdict" : "observe_only";
+        }
+        if (verdict.equals("failed")) {
+            return action.equals("none") ? "continued_without_verdict"
+                    : action.equals("defer") ? "deferred" : "rejected";
+        }
+        if (verdict.equals("inconclusive")) {
+            return action.equals("none") ? "continued_inconclusive"
+                    : action.equals("defer") ? "deferred" : "rejected";
+        }
+        return null;
+    }
+
+    private static String failureType(IOException error) {
+        return error instanceof ExternalScannerClient.HttpStatusException ? "HttpStatusException"
+                : error.getClass().getSimpleName();
     }
 
     private static ScanRequest request(String id, MessageEnvelope envelope, List<String> recipients,

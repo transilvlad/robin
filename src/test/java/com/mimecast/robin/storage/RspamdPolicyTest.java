@@ -97,6 +97,8 @@ class RspamdPolicyTest {
         assertEquals("failed", result.get("state"));
         assertEquals(action.equals("continue") ? "none" : action, result.get("action"));
         assertEquals("scan_failure", ((Map<?, ?>) result.get("error")).get("code"));
+        assertEquals(action.equals("continue") ? "continued_without_verdict"
+                : action.equals("defer") ? "deferred" : "rejected", result.get("handling"));
     }
 
     @Test

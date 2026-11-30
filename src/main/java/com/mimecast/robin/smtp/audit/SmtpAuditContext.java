@@ -254,10 +254,12 @@ public final class SmtpAuditContext {
             if (errorValue instanceof Map<?, ?> error) {
                 Map<String, Object> failure = new LinkedHashMap<>();
                 copy(error, failure, "code", "type");
+                copy(error, failure, "http_status");
                 if (!failure.isEmpty()) {
                     summary.put("error", failure);
                 }
             }
+            copy(result, summary, "handling");
             if (!summary.isEmpty()) {
                 summaries.add(summary);
             }

@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.mimecast.robin.config.ConfigLoader;
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.scanners.ExternalScannerClient;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
 import com.mimecast.robin.smtp.session.EmailDirection;
@@ -143,6 +144,21 @@ class ScannerStorageProcessorTest {
         assertEquals(List.of("first", "second"), stages);
         assertEquals("none", envelope.getScanResults().getFirst().get("action"));
         assertEquals("failed", envelope.getScanResults().getFirst().get("state"));
+    }
+
+    @Test
+    void overloadContinuesWithExplicitBypassAndHttpStatus() throws Exception {
+        configure(List.of(policy("standard", "*", Map.of("onFailure", "continue"))));
+        assertTrue(processor((stage, request) -> {
+            throw new ExternalScannerClient.HttpStatusException(429);
+        }).process(connection, null));
+        Map<?, ?> result = envelope.getScanResults().getFirst();
+        assertEquals("failed", result.get("state"));
+        assertEquals("none", result.get("action"));
+        assertEquals("continued_without_verdict", result.get("handling"));
+        Map<?, ?> error = (Map<?, ?>) result.get("error");
+        assertEquals("scanner_overloaded", error.get("code"));
+        assertEquals(429, error.get("http_status"));
     }
 
     @Test
