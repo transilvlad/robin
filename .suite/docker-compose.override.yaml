@@ -14,11 +14,14 @@ services:
       - DB_USER=robin_admin
       - ROBIN_API_AUTH=${ROBIN_API_AUTH:?Set one unique Basic API credential shared only with Robin}
       - POSTGRES_ADMIN_DSN=postgresql://robin_monitor:${MONITOR_DB_PASSWORD:?Set a unique PostgreSQL monitoring password}@postgres-backend:5432/robin
+      - 'FLEET_SERVICES_BOOTSTRAP_JSON=[{"serviceId":"robin1","serviceType":"robin","name":"Robin Main","description":"Robin MTA logs via the suite agent.","logAgentId":"suite-admin-agent"}]'
     volumes:
       - ./etc/rspamd/local.d:/mnt/rspamd/local.d
       - ../store/rspamd:/mnt/rspamd/store
       - ../log/robin:/mnt/logs/robin:ro
 
   suite-admin-agent:
+    environment:
+      - ROBIN_AGENT_ROBIN_LOG_DIR=/logs/robin
     volumes:
       - ../log:/logs:ro
