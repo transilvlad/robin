@@ -190,20 +190,20 @@ sum_imap_mailboxes() {
 
 sum_local_storage_mailboxes() {
     local container_id="$1"
-    local total=0
-    local email username domain count
+    local total
 
-    while IFS=, read -r email _; do
-        username="${email%@*}"
-        domain="${email#*@}"
-        count="$(docker exec "$container_id" sh -lc "find '${LOCAL_STORAGE_ROOT}/${domain}/${username}/${LOCAL_STORAGE_INBOUND_FOLDER}' -type f 2>/dev/null | wc -l" | tr -d '[:space:]' || true)"
-        if [[ -z "$count" ]]; then
-            count=0
-        fi
-        total=$((total + count))
-    done < <(csv_rows "$BENCHMARK_USERS_CSV")
+    # Robin's image has no shell, so count from a throwaway container that shares its volumes.
+    total="$(csv_rows "$BENCHMARK_USERS_CSV" | cut -d, -f1 \
+        | docker run --rm -i --network none --read-only --volumes-from "${container_id}:ro" "$STORAGE_COUNT_IMAGE" sh -c '
+            total=0
+            while read -r email; do
+                count=$(find "$1/${email#*@}/${email%@*}/$2" -type f 2>/dev/null | wc -l)
+                total=$((total + count))
+            done
+            echo "$total"' count "$LOCAL_STORAGE_ROOT" "$LOCAL_STORAGE_INBOUND_FOLDER" \
+        | tr -d '[:space:]' || true)"
 
-    echo "$total"
+    echo "${total:-0}"
 }
 
 sum_rocksdb_storage_mailboxes() {
@@ -399,6 +399,7 @@ STALWART_SERVICE=""
 ROBIN_SERVICE="robin"
 LOCAL_STORAGE_ROOT="/usr/local/robin/store/robin"
 LOCAL_STORAGE_INBOUND_FOLDER="new"
+STORAGE_COUNT_IMAGE="alpine:3.23"
 ROCKSDB_API_PORT=28090
 ROCKSDB_INBOX_FOLDER="Inbox"
 

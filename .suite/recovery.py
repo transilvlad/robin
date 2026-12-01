@@ -67,7 +67,7 @@ def deployment_inputs(suite, config, unresolved, records):
         path = suite / name
         if path.exists():
             add(path)
-    for pattern in (".env", "*.sh", "docker-compose*.yaml", "docker-compose*.yml", ".Dockerfile"):
+    for pattern in (".env", "*.sh", "docker-compose*.yaml", "docker-compose*.yml"):
         for path in suite.glob(pattern):
             add(path, file_only=True)
     for record in records:

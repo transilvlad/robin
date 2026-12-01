@@ -85,14 +85,8 @@ services:
         condition: service_healthy
     ports:
       - "2525:25"      # SMTP
-      - "28080:8080"   # Health endpoint
-      - "28090:8090"   # Service endpoint
-    healthcheck:
-      test: ["CMD", "nc", "-z", "localhost", "25"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
+      - "28080:8080"   # Service (external 28080 matches suite)
+      - "28090:8090"   # API (external 28090 matches suite)
 
 networks:
   robin-stalwart-net:

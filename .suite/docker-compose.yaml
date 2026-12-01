@@ -196,11 +196,6 @@ services:
       suite:
         aliases:
           - mta-backend
-    healthcheck:
-      test: ["CMD", "nc", "-z", "localhost", "25"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
 
   # Roundcube webmail for user access.
   suite-roundcube:

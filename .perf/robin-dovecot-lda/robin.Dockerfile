@@ -1,5 +1,5 @@
 # Dockerfile for Robin MTA + Dovecot LDA Testing
-# Starts from official Dovecot image and adds Java 21 + Robin for LDA integration testing
+# Uses Ubuntu with Java 21 and Dovecot 2.4 for LDA integration testing
 # Uses supervisor to run both services in a single container
 
 # ============================================================================
@@ -28,11 +28,10 @@ RUN --mount=type=cache,target=/root/.m2,id=robin-m2 \
 # ============================================================================
 FROM ubuntu:24.04 AS production
 
-# Install Java 21, supervisor, curl, and gnupg first
+# Install Java 21, supervisor, and curl and gnupg for the Dovecot repository key
 RUN apt-get update && apt-get install -y \
     openjdk-21-jre-headless \
     supervisor \
-    netcat-openbsd \
     curl \
     gnupg \
     && rm -rf /var/lib/apt/lists/*
@@ -82,6 +81,10 @@ RUN if [ "$INCLUDE_CFG" = "true" ]; then \
 
 # Expose all service ports
 EXPOSE 25 465 587 110 143 993 4190 8080 8090
+
+# Both daemons must be available; this combined image includes a shell and doveadm.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s --retries=3 \
+    CMD ["/bin/sh", "-ec", "/usr/bin/java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xms8m -Xmx16m -XX:-UsePerfData -cp '/usr/local/robin/robin.jar:/usr/local/robin/lib/*' com.mimecast.robin.Main --health /usr/local/robin/cfg/ && doveadm who >/dev/null 2>&1"]
 
 # Run supervisord to manage both services
 CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf", "-n"]

@@ -131,11 +131,6 @@ services:
     networks:
       integration:
         aliases: [sink-backend, mx.sink.test]
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 25 && wget -q -O - http://localhost:8090/health | grep -q UP"]
-      interval: 5s
-      timeout: 5s
-      retries: 24
 
   # Records HTTP requests (webhooks, callbacks) and replays them to cases; see http-sink/http_sink.py.
   integration-http-sink:
@@ -184,11 +179,6 @@ services:
         # mx.robin.test is the MX for example.com in the test DNS, so mail to local users sent
         # by MX (delivery status notifications) comes back to Robin as it would in production.
         aliases: [mta-backend, mx.robin.test]
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 25 && wget -q -O - http://localhost:8090/health | grep -q UP"]
-      interval: 5s
-      timeout: 5s
-      retries: 24
 
   integration-tests:
     profiles: [test]

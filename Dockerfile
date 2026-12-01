@@ -1,10 +1,9 @@
-# Optimized Dockerfile for standalone Robin MTA
-# Uses same stage naming as robin-dovecot for potential build cache sharing
-# Build stage name 'robin-build' matches .Dockerfile
+# Standalone Robin MTA image.
+# The robin-build stage is shared verbatim with .perf/robin-dovecot-lda/robin.Dockerfile for build cache reuse.
 
 # ============================================================================
 # STAGE: robin-build
-# Maven build stage (shared name with robin-dovecot for cache reuse)
+# Maven build stage
 # ============================================================================
 FROM maven:3.9.9-amazoncorretto-21-debian AS robin-build
 
@@ -34,9 +33,11 @@ RUN mkdir -p /runtime/cfg && \
 
 # ============================================================================
 # STAGE: production
-# Standalone Robin MTA without Dovecot
+# Distroless Java runtime: no shell or package manager, so use exec forms only.
+# Pinned multi-arch index of gcr.io/distroless/java21-debian13 (Temurin 21.0.13.1); bump deliberately.
+# Runs as root so the SMTP listeners can bind ports 25, 465 and 587.
 # ============================================================================
-FROM amazoncorretto:21-alpine AS production
+FROM gcr.io/distroless/java21-debian13@sha256:e5ddc8b22604bf842e43e0e3cc6694da4c3440714749121f024e2ee1d1808539 AS production
 
 # Copy Robin artifacts from build stage
 COPY --from=robin-build /usr/src/robin/target/classes/lib /usr/local/robin/lib
@@ -46,8 +47,15 @@ COPY --from=robin-config /runtime/ /usr/local/robin/
 # Expose SMTP and API ports
 EXPOSE 25 465 587 8080 8090
 
-# Run Robin MTA
-CMD java -server -Xms256m -Xmx1024m \
-    -Dlog4j.configurationFile=/usr/local/robin/cfg/log4j2.xml \
-    -cp "/usr/local/robin/robin.jar:/usr/local/robin/lib/*" \
-    com.mimecast.robin.Main --server /usr/local/robin/cfg/
+# Built-in health check: exits 0 only when /health on the API port reports UP (see doc/user/server.md).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s --retries=3 \
+    CMD ["/usr/bin/java", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-Xms8m", "-Xmx16m", "-XX:-UsePerfData", \
+         "-cp", "/usr/local/robin/robin.jar:/usr/local/robin/lib/*", \
+         "com.mimecast.robin.Main", "--health", "/usr/local/robin/cfg/"]
+
+# Run Robin MTA; override CMD to pass a different mode or configuration directory.
+ENTRYPOINT ["/usr/bin/java", "-server", "-Xms256m", "-Xmx1024m", \
+            "-Dlog4j.configurationFile=/usr/local/robin/cfg/log4j2.xml", \
+            "-cp", "/usr/local/robin/robin.jar:/usr/local/robin/lib/*", \
+            "com.mimecast.robin.Main"]
+CMD ["--server", "/usr/local/robin/cfg/"]

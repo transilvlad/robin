@@ -8,6 +8,8 @@ Configuration
 -------------
 Server core configuration lives in `server.json5`.
 
+### TLS
+
 TLS material is validated before listeners start. If STARTTLS or SMTPS is enabled,
 an unreadable/invalid keystore or PEM configuration causes startup to fail rather
 than continuing without working TLS. To use PEM, configure both `pemCert` (a chain
@@ -90,18 +92,44 @@ Error response:
 {"status":"ERROR", "message":"Failed to reload configuration: <error details>"}
 ```
 
-Server health check
--------------------
-Robin provides a Java health command for deployments without an HTTP client:
+Container health check
+----------------------
+The Robin image ships its own Docker `HEALTHCHECK`, so compose files and other deployments don't need to define one. The equivalent command is:
 
-```
-java ... com.mimecast.robin.Main --health [configDir]
+```bash
+/usr/bin/java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC \
+  -Xms8m -Xmx16m -XX:-UsePerfData \
+  -cp "/usr/local/robin/robin.jar:/usr/local/robin/lib/*" \
+  com.mimecast.robin.Main --health /usr/local/robin/cfg/
 ```
 
 `--health` reads only `api.port` (default 8090) from `<configDir>/server.json5` (default `/usr/local/robin/cfg/`),
 requests `http://127.0.0.1:<port>/health` and exits 0 only on HTTP 200 with status `UP`.
 It skips logging, option parsing and secret resolution, so it starts quickly and doesn't need the server's secrets.
 See [Health status](../features/endpoints.md#health-status) for what `UP` means.
+
+The image checks every 30 seconds, every 2 seconds during a 60-second start period, with a 5-second timeout and
+3 retries. To change the timings, override the `healthcheck` keys in compose without changing `test`:
+
+```yaml
+services:
+  robin:
+    healthcheck:
+      interval: 10s
+```
+
+Each check starts a separate JVM with a 16 MiB maximum Java heap; native memory adds to its total process memory.
+The check inherits the container's
+environment, including `JAVA_TOOL_OPTIONS`; flags there, such as a profiling agent or `-XX:StartFlightRecording`,
+also run on every check.
+
+The standalone image is based on distroless Java (`gcr.io/distroless/java21-debian13`, pinned by digest) and has
+no shell. Use `docker logs` for console output and `docker compose cp <service>:/var/log/robin <dir>` for log
+files instead of `docker exec ... sh`.
+
+The combined benchmark image uses Ubuntu with Java and Dovecot. Its health
+check requires both Robin's HTTP health check and a successful `doveadm who`,
+so an unavailable mailbox daemon cannot leave that container healthy.
 
 Configuration Store Sync (PostgreSQL)
 ------------------------------------
@@ -131,6 +159,7 @@ External files (auto‑loaded if present in same directory):
 - `vault.json5` HashiCorp Vault integration settings for secrets management.
 - `clamav.json5` ClamAV integration for virus scanning.
 - `rspamd.json5` Rspamd integration for spam/phishing detection.
+- `scanners.json5` External scanner stages and policies. See [External Scanners](../features/external-scanners.md).
 - See [Scan Results](../features/scanners.md) for aggregating and accessing scanner results.
 - `blocklist.json5` IP blocklist configuration.
 - `blackhole.json5` Blackhole mode configuration.
@@ -350,6 +379,8 @@ Below are concise examples for each auxiliary config file.
       ]
     }
 
+### Authentication
+
 `users.json5` – Static test users (ignored if `dovecot.auth` is true):
 
     {
@@ -367,6 +398,8 @@ Below are concise examples for each auxiliary config file.
         }
       ]
     }
+
+### Additional configuration files
 
 `scenarios.json5` – Conditional SMTP verb responses keyed by EHLO/LHLO value:
 

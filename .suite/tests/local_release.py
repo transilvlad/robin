@@ -263,8 +263,6 @@ SERVICES {
                         "MAIL_HOSTNAME": "localhost"},
         "networks": {"backend": {"aliases": ["mta-backend"]}},
         "depends_on": {"suite-postgres": {"condition": "service_healthy"}},
-        "healthcheck": {"test": ["CMD", "nc", "-z", "localhost", "25"],
-                        "interval": "2s", "timeout": "5s", "retries": 50},
     }
     fixture.config["services"]["mailbox"] = {
         "image": images["cyrus"], "init": True, "mem_limit": "768m", "cpus": 1,

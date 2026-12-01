@@ -48,11 +48,6 @@ services:
       robin-dovecot-lda-net:
         aliases:
           - lmtp-backend
-    healthcheck:
-      test: ["CMD", "nc", "-z", "localhost", "25"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
 
   postgres:
     image: postgres:latest

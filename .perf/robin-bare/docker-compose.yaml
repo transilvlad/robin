@@ -19,12 +19,6 @@ services:
       - "2525:25"
       - "28080:8080"
       - "28090:8090"
-    healthcheck:
-      test: ["CMD", "nc", "-z", "localhost", "25"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
 
 volumes:
   robin-store:

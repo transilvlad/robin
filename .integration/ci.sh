@@ -33,8 +33,9 @@ mkdir -p "$logs"
 for service in $("${compose[@]}" ps -a --services); do
     "${compose[@]}" logs --no-color "$service" > "$logs/$service.log" 2>&1
 done
-"${compose[@]}" exec -T integration-robin sh -c 'cat /var/log/robin/*.log' > "$logs/robin-files.log" 2>&1 || true
-"${compose[@]}" exec -T integration-sink sh -c 'cat /var/log/robin/*.log' > "$logs/sink-files.log" 2>&1 || true
+# Robin's image has no shell, so copy its log directories out instead of reading them in the container.
+"${compose[@]}" cp integration-robin:/var/log/robin "$logs/robin-files" > /dev/null 2>&1 || true
+"${compose[@]}" cp integration-sink:/var/log/robin "$logs/sink-files" > /dev/null 2>&1 || true
 
 "${compose[@]}" down -v --remove-orphans
 

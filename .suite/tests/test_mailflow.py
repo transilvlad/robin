@@ -132,8 +132,6 @@ INSERT INTO mail_sender_grants VALUES ('alice@example.test','alias@example.test'
             "depends_on": {"postgres": {"condition": "service_healthy"},
                            "rspamd": {"condition": "service_healthy"},
                            "clamav": {"condition": "service_healthy"}},
-            "healthcheck": {"test": ["CMD", "nc", "-z", "localhost", "25"],
-                            "interval": "2s", "timeout": "4s", "retries": 45},
         }
         fixture.config["services"]["probe"] = {
             "image": os.environ.get("ROBIN_TEST_PROBE_IMAGE", "python:3.13-slim"),
