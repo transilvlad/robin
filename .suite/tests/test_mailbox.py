@@ -21,7 +21,7 @@ def port(fixture, target):
 
 
 def certificate(root, serial):
-    run("docker", "run", "--rm", "--network", "none",
+    run("docker", "run", "--rm", "--network", "none", "--user", "0:0",
         "--mount", f"type=bind,src={root},dst=/out",
         "--entrypoint", "openssl", os.environ.get("ROBIN_TEST_DOVECOT_IMAGE", "dovecot/dovecot:latest"),
         "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",

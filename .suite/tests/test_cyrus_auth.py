@@ -18,6 +18,7 @@ class CyrusApiAuthDockerTest(unittest.TestCase):
         with DockerFixture() as fixture:
             for name in ("entrypoint.sh", "robin-auth.sh"):
                 shutil.copyfile(SUITE / "cyrus" / name, fixture.root / name)
+                (fixture.root / name).chmod(0o755)
             for name in ("imapd.conf", "cyrus.conf"):
                 shutil.copyfile(SUITE / "etc" / "cyrus" / name, fixture.root / name)
             credential = "fixture:" + fixture.password

@@ -63,6 +63,7 @@ GRANT SELECT ON users, aliases, auto_aliases TO robin_mailbox, robin_mta;
 
     def start(self, wait_timeout=120):
         self.validate_isolation()
+        self.prepare_secret_ownership()
         (self.root / "compose.json").write_text(json.dumps(self.config), encoding="utf-8")
         self.created = True
         try:
@@ -72,6 +73,31 @@ GRANT SELECT ON users, aliases, auto_aliases TO robin_mailbox, robin_mta;
             logs = run(*self.command, "logs", "--no-color", "--tail", "80")
             raise RuntimeError(f"Isolated fixture failed:\n{error.stderr}\n{logs}") from error
         return self
+
+    def prepare_secret_ownership(self):
+        # File-backed test secrets retain Linux host ownership. Match only the
+        # isolated files to the image's numeric worker identity, keeping mode 0600.
+        # Linux Docker acceptance runs as root so container-created files can
+        # also be removed at teardown. Windows bind mounts do not use these UIDs.
+        if os.name != "posix" or os.geteuid() != 0:
+            return
+        for definition in self.config["services"].values():
+            mounts = [mount for mount in definition.get("volumes", [])
+                      if isinstance(mount, str) and ":/run/secrets/" in mount]
+            if not mounts:
+                continue
+            identity = run("docker", "image", "inspect", "--format", "{{.Config.User}}",
+                           definition["image"]).strip()
+            parts = identity.split(":")
+            if not parts[0].isdigit() or int(parts[0]) == 0:
+                continue
+            uid = int(parts[0])
+            gid = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else -1
+            for mount in mounts:
+                source = Path(mount.split(":", 1)[0]).resolve()
+                if not source.is_relative_to(self.root.resolve()) or not source.is_file():
+                    raise ValueError("Secret ownership change outside a fixture file refused")
+                os.chown(source, uid, gid)
 
     def validate_isolation(self):
         if not self.project.startswith("robin-acceptance-"):

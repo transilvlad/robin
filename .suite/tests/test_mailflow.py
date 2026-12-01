@@ -228,6 +228,8 @@ INSERT INTO mail_sender_grants VALUES ('alice@example.test','alias@example.test'
                 ("etc/cyrus/cyrus.conf", "/etc/cyrus.conf")):
             file = fixture.root / Path(source).name
             shutil.copyfile(SUITE / source, file)
+            if file.suffix == ".sh":
+                file.chmod(0o755)
             volumes.append(f"{file}:{target}:ro")
         fixture.config["services"]["mailbox"] = {
             "image": os.environ.get("ROBIN_TEST_CYRUS_AUTH_IMAGE", "robin-suite-cyrus:local"),

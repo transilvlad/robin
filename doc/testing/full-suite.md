@@ -24,6 +24,15 @@ py -m unittest discover -s .suite\tests -p test_rspamd.py -v
 py -m unittest discover -s .suite\tests -p test_cyrus_auth.py -v
 ```
 
+On Linux/WSL, run the Docker acceptance commands as root (for example with
+`sudo -E`). Containers create worker-owned files in the disposable directories;
+the runner needs permission to prepare and remove those files. For file-backed
+fixture secrets, it matches the numeric image worker UID without widening the
+secret's mode. This applies only to generated fixture files after the isolation
+check, never to the running suite's secrets. Production Linux deployments must
+likewise provision file-backed secrets for their reviewed image's worker UID;
+Compose file mounts do not translate host ownership.
+
 Pre-pull reviewed `postgres:18-alpine`, `dovecot/dovecot:latest` and `alpine:3.23`
 fixture images, or set `ROBIN_TEST_POSTGRES_IMAGE` / `ROBIN_TEST_DOVECOT_IMAGE`
 to compatible reviewed image references. The mailbox check was exercised with
@@ -142,6 +151,25 @@ PING healthcheck does not claim production signature freshness.
 The Linux-root `test_operations.py` check uses installed host `logrotate` against
 private temporary files to verify 14 retained rotations with an open writer and
 non-root-owned log directory; it never installs a host policy or touches mail.
+
+### Container runtime checks
+
+`test_container_runtime.py` checks the shell-free storage-count helper and
+fixture secret isolation. Set `ROBIN_TEST_ROBIN_IMAGE` to exercise actual
+SMTP delivery into RocksDB in the standalone image, including its native
+library. Set `ROBIN_TEST_LDA_IMAGE` to exercise the combined image through
+SMTP, Dovecot LDA and IMAP, and verify that stopping Dovecot fails its health
+check. Mail-flow probes stay inside disposable internal networks.
+
+```bash
+sudo env ROBIN_SUITE_DOCKER_TEST=1 \
+  ROBIN_TEST_ROBIN_IMAGE=robin:candidate \
+  ROBIN_TEST_LDA_IMAGE=robin:lda-candidate \
+  python3 -m unittest discover -s .suite/tests -p test_container_runtime.py -v
+```
+
+Both image references must already exist locally. These checks do not run
+performance benchmarks or establish a throughput result.
 
 ## Suite Organization
 

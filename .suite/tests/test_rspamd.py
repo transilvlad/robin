@@ -239,6 +239,7 @@ class RspamdDockerTest(unittest.TestCase):
             for name in ("redis_auth.acl", "rspamd_redis.inc"):
                 (secrets / name).unlink()
             run(bash(), str(fixture.root / ".suite" / "init-secrets.sh"))
+            fixture.prepare_secret_ownership()
             try:
                 run(*fixture.command, "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "120")
             except subprocess.CalledProcessError as error:
