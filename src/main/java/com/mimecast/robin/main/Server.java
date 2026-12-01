@@ -147,6 +147,7 @@ public class Server extends Foundation {
                 listenerExecutor.submit(listener::listen);
             }
         }
+        HealthStatus.markStarted();
     }
 
     /**
@@ -326,6 +327,7 @@ public class Server extends Foundation {
     private static void registerShutdownHook() {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             log.info("Service is shutting down.");
+            HealthStatus.markStopping();
 
             // Shutdown all active listeners.
             for (SmtpListener listener : listeners) {

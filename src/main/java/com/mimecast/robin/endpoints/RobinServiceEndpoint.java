@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder;
 import com.mimecast.robin.bots.BotRetrySpool;
 import com.mimecast.robin.config.store.ConfigStoreSyncManager;
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.main.HealthStatus;
 import com.mimecast.robin.main.Server;
 import com.mimecast.robin.metrics.MetricsCron;
 import com.mimecast.robin.queue.RelayDequeue;
@@ -18,7 +19,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -101,8 +101,9 @@ public class RobinServiceEndpoint extends ServiceEndpoint {
     private String getListenersJson() {
         List<SmtpListener> listeners = Server.getListeners();
         return listeners.stream()
-                .map(listener -> String.format("{\"port\":%d,\"threadPool\":{\"core\":%d,\"max\":%d,\"size\":%d,\"largest\":%d,\"active\":%d,\"queue\":%d,\"taskCount\":%d,\"completed\":%d,\"keepAliveSeconds\":%d}}",
+                .map(listener -> String.format("{\"port\":%d,\"listening\":%b,\"threadPool\":{\"core\":%d,\"max\":%d,\"size\":%d,\"largest\":%d,\"active\":%d,\"queue\":%d,\"taskCount\":%d,\"completed\":%d,\"keepAliveSeconds\":%d}}",
                         listener.getPort(),
+                        listener.isListening(),
                         listener.getCorePoolSize(),
                         listener.getMaximumPoolSize(),
                         listener.getPoolSize(),
@@ -337,26 +338,27 @@ public class RobinServiceEndpoint extends ServiceEndpoint {
     /**
      * Handles requests for the application's health status with Robin-specific stats.
      * <p>Provides a JSON response with status, uptime, listeners, queue, scheduler, and metrics cron information.
+     * <p>The status and HTTP code match the public response; if the stats cannot be gathered, the status is still
+     * returned with a {@code detailError}.
      *
      * @param exchange The HTTP exchange object.
      * @throws IOException If an I/O error occurs.
      */
     @Override
     protected void handleHealth(HttpExchange exchange) throws IOException {
-        if (auth.isAuthenticated(exchange)) {
-            log.debug("Handling /health: method={}, uri={}, remote={}",
-                    exchange.getRequestMethod(), exchange.getRequestURI(), exchange.getRemoteAddress());
+        if (!auth.isAuthenticated(exchange)) {
+            super.handleHealth(exchange);
+            return;
+        }
+        log.debug("Handling /health: method={}, uri={}, remote={}",
+                exchange.getRequestMethod(), exchange.getRequestURI(), exchange.getRemoteAddress());
 
-            Duration uptime = Duration.ofMillis(System.currentTimeMillis() - startTime);
-            String uptimeString = String.format("%dd %dh %dm %ds",
-                    uptime.toDays(),
-                    uptime.toHoursPart(),
-                    uptime.toMinutesPart(),
-                    uptime.toSecondsPart());
-
-            // Final health JSON response.
-            String response = String.format("{\"status\":\"UP\", \"uptime\":\"%s\", \"listeners\":%s, \"queue\":%s, \"scheduler\":%s, \"metricsCron\":%s, \"botPool\":%s, \"botRetry\":%s, \"lmtpPool\":%s}",
-                    uptimeString,
+        HealthStatus.State state = HealthStatus.current();
+        String response;
+        try {
+            response = String.format("{\"status\":\"%s\",\"uptime\":\"%s\",\"listeners\":%s,\"queue\":%s,\"scheduler\":%s,\"metricsCron\":%s,\"botPool\":%s,\"botRetry\":%s,\"lmtpPool\":%s}",
+                    state,
+                    HealthStatus.uptime(),
                     getListenersJson(), // Listener stats.
                     getQueueJson(), // Queue stats and retry histogram.
                     getSchedulerJson(), // Scheduler config and cron stats.
@@ -365,11 +367,12 @@ public class RobinServiceEndpoint extends ServiceEndpoint {
                     BotRetrySpool.getStatsJson(), // Report bot endpoint retry stats.
                     getLmtpPoolJson() // LMTP connection pool stats.
             );
-
-            sendResponse(exchange, 200, "application/json; charset=utf-8", response);
-        } else {
-            super.handleHealth(exchange);
+        } catch (RuntimeException e) {
+            log.warn("Unable to gather health details: {}", e.getMessage());
+            response = String.format("{\"status\":\"%s\",\"uptime\":\"%s\",\"detailError\":\"%s\"}",
+                    state, HealthStatus.uptime(), e.getClass().getSimpleName());
         }
+        sendResponse(exchange, HealthStatus.httpCode(state), "application/json; charset=utf-8", response);
     }
 
     /**

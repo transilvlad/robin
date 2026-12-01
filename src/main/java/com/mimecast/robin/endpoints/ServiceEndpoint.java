@@ -1,6 +1,7 @@
 package com.mimecast.robin.endpoints;
 
 import com.mimecast.robin.config.server.EndpointConfig;
+import com.mimecast.robin.main.HealthStatus;
 import com.mimecast.robin.metrics.MetricsRegistry;
 import com.sun.net.httpserver.HttpExchange;
 import io.micrometer.core.instrument.Clock;
@@ -39,7 +40,6 @@ public class ServiceEndpoint extends HttpEndpoint {
     private PrometheusMeterRegistry prometheusRegistry;
     private GraphiteMeterRegistry graphiteRegistry;
     private JvmGcMetrics jvmGcMetrics;
-    protected final long startTime = System.currentTimeMillis();
 
     /**
      * Starts the embedded HTTP server for the service endpoint with endpoint configuration.
@@ -289,7 +289,7 @@ public class ServiceEndpoint extends HttpEndpoint {
 
     /**
      * Handles requests for the application's health status.
-     * <p>Provides a JSON response with the status and uptime.
+     * <p>Provides the public JSON response with the status and uptime: HTTP 200 when up, otherwise 503.
      *
      * @param exchange The HTTP exchange object.
      * @throws IOException If an I/O error occurs.
@@ -297,18 +297,9 @@ public class ServiceEndpoint extends HttpEndpoint {
     protected void handleHealth(HttpExchange exchange) throws IOException {
         log.debug("Handling /health: method={}, uri={}, remote={}",
                 exchange.getRequestMethod(), exchange.getRequestURI(), exchange.getRemoteAddress());
-        Duration uptime = Duration.ofMillis(System.currentTimeMillis() - startTime);
-        String uptimeString = String.format("%dd %dh %dm %ds",
-                uptime.toDays(),
-                uptime.toHoursPart(),
-                uptime.toMinutesPart(),
-                uptime.toSecondsPart());
-
-        // Final health JSON response.
-        String response = String.format("{\"status\":\"UP\", \"uptime\":\"%s\"}",
-                uptimeString);
-
-        sendResponse(exchange, 200, "application/json; charset=utf-8", response);
+        HealthStatus.State state = HealthStatus.current();
+        sendResponse(exchange, HealthStatus.httpCode(state), "application/json; charset=utf-8",
+                HealthStatus.json(state));
     }
 
 

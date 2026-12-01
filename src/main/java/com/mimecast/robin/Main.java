@@ -1,6 +1,7 @@
 package com.mimecast.robin;
 
 import com.mimecast.robin.main.ClientCLI;
+import com.mimecast.robin.main.HealthCheck;
 import com.mimecast.robin.main.ServerCLI;
 import com.mimecast.robin.mx.DaneMain;
 import com.mimecast.robin.mx.MtaStsMain;
@@ -53,6 +54,11 @@ public class Main {
      * @param args String array.
      */
     public static void main(String[] args) {
+        // Container health checks run often, so they skip logging and option parsing to start fast.
+        if (Arrays.asList(args).contains("--health")) {
+            System.exit(HealthCheck.run(Arrays.stream(args).filter(arg -> !arg.equals("--health"))
+                    .toArray(String[]::new)));
+        }
         new Main(args);
     }
 
@@ -121,6 +127,7 @@ public class Main {
         options.addOption(null, "server", false, "Run as server");
         options.addOption(null, "mtasts", false, "Run as MTA-STS client");
         options.addOption(null, "dane", false, "Run as DANE client");
+        options.addOption(null, "health", false, "Check a running server's health");  // Handled in main().
         return options;
     }
 

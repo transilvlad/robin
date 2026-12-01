@@ -90,6 +90,19 @@ Error response:
 {"status":"ERROR", "message":"Failed to reload configuration: <error details>"}
 ```
 
+Server health check
+-------------------
+Robin provides a Java health command for deployments without an HTTP client:
+
+```
+java ... com.mimecast.robin.Main --health [configDir]
+```
+
+`--health` reads only `api.port` (default 8090) from `<configDir>/server.json5` (default `/usr/local/robin/cfg/`),
+requests `http://127.0.0.1:<port>/health` and exits 0 only on HTTP 200 with status `UP`.
+It skips logging, option parsing and secret resolution, so it starts quickly and doesn't need the server's secrets.
+See [Health status](../features/endpoints.md#health-status) for what `UP` means.
+
 Configuration Store Sync (PostgreSQL)
 ------------------------------------
 If `cfg/config.json5` is enabled, Robin will sync `*.json5` files in the configuration directory from a PostgreSQL-backed JSON store on startup.

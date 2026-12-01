@@ -200,11 +200,11 @@ When using the base `ServiceEndpoint` directly, endpoints are available at:
 - **`/heapdump`** - Triggers a heap dump programmatically and saves it to a file. This is an advanced diagnostic tool for memory leak analysis.
     - **Content-Type**: `text/plain`
 
-- **/health** - Returns the application's health status (always available, no authentication required).
+- **/health** - Returns the application's health status (always available, no authentication required). HTTP 200 when `UP`, otherwise 503; see [Health status](#health-status).
     - **Content-Type**: `application/json; charset=utf-8`
     - **Example**:
         ```json
-        {"status":"UP", "uptime":"0d 0h 5m 32s"}
+        {"status":"UP","uptime":"0d 0h 5m 32s"}
         ```
 
 RobinMetricsEndpoint Reorganized Paths
@@ -262,75 +262,11 @@ When using Robin's `RobinMetricsEndpoint`, endpoints are reorganized into logica
 - **/** - Provides a simple discovery mechanism by listing all available endpoints.
     - **Content-Type**: `text/html; charset=utf-8`
 
-- **/health** - Returns the application's health status with Robin-specific statistics (always available, no authentication required).
+- **`/health`** - Returns the application's health status. HTTP 200 means `UP`, otherwise 503; see [Health status](#health-status). Callers that pass the endpoint's authentication, or every caller when authentication is off, also get listener, queue, scheduler, and pool statistics. If statistics cannot be gathered, the response still carries `status` and `uptime`, plus a `detailError` naming the failure.
     - **Content-Type**: `application/json; charset=utf-8`
-    - **Example**:
+    - **Public response example**:
         ```json
-        {"status":"UP", "uptime":"0d 0h 5m 32s", "listeners":[...], "queue":{...}, "scheduler":{...}, "metricsCron":{...}}
-        ```
-        ```
-        Heap dump created at: heapdump-1678886400000.hprof
-        ```
-
-- **`/health`** - Provides a health check of the application, including its status, uptime, SMTP listener details (with thread pool stats), and queue/scheduler information.
-    - **Content-Type**: `application/json; charset=utf-8`
-    - **Example**:
-        ```json
-        {
-          "status": "UP",
-          "uptime": "4d 2h 7m 5s",
-          "listeners": [
-            {
-              "port": 25,
-              "threadPool": {
-                "core": 2,
-                "max": 50,
-                "size": 8,
-                "largest": 10,
-                "active": 6,
-                "queue": 0,
-                "taskCount": 12345,
-                "completed": 12200,
-                "keepAliveSeconds": 60
-              }
-            },
-            {
-              "port": 587,
-              "threadPool": {
-                "core": 2,
-                "max": 50,
-                "size": 3,
-                "largest": 5,
-                "active": 2,
-                "queue": 0,
-                "taskCount": 2345,
-                "completed": 2300,
-                "keepAliveSeconds": 60
-              }
-            }
-          ],
-          "queue": {
-            "size": 7,
-            "retryHistogram": {
-              "0": 4,
-              "1": 2,
-              "2": 1
-            }
-          },
-          "scheduler": {
-            "config": {
-              "totalRetries": 10,
-              "firstWaitMinutes": 5,
-              "growthFactor": 2.00
-            },
-            "cron": {
-              "initialDelaySeconds": 10,
-              "periodSeconds": 30,
-              "lastExecutionEpochSeconds": 1697577600,
-              "nextExecutionEpochSeconds": 1697577630
-            }
-          }
-        }
+        {"status":"UP","uptime":"4d 2h 7m 5s"}
         ```
 
 API Endpoint
@@ -522,10 +458,10 @@ Endpoints
     curl "http://localhost:8090/logs?q=session"
     ```
 
-- **`GET /health`** — Simple health check endpoint.
+- **`GET /health`** — Simple health check endpoint; the built-in container health check uses it.
   - Response: `application/json; charset=utf-8`
-  - Returns: `{"status":"UP"}`
-  - This endpoint is always accessible without authentication
+  - Returns: `{"status":"UP","uptime":"0d 0h 5m 32s"}` with HTTP 200 when `UP`, otherwise 503; see [Health status](#health-status)
+  - This endpoint is always accessible without authentication and never includes statistics
 
 Examples
 --------
@@ -587,6 +523,22 @@ serviceEndpoint.
 
 The endpoint will expose all standard service endpoints (`/config`, `/config/reload`, `/metrics`, `/metrics/prometheus`, `/metrics/graphite`, `/system/env`, `/system/sysprops`, `/system/threads`, `/system/heapdump`, `/health`, etc.) on the specified port when using ServiceEndpoint directly.
 
+Health status
+-------------
+
+Both `/health` endpoints (service `:8080` and API `:8090`) report the same status, computed by `com.mimecast.robin.main.HealthStatus`:
+
+| Status | HTTP | Meaning |
+|--------|------|---------|
+| `STARTING` | 503 | Startup has not finished, or an SMTP listener has not bound yet. |
+| `UP` | 200 | Startup finished and every configured SMTP listener (`smtpPort`, `securePort`, `submissionPort`) is accepting connections. |
+| `DOWN` | 503 | An SMTP listener failed to bind (for example, the port is in use) or stopped accepting connections. |
+| `STOPPING` | 503 | The server is shutting down. |
+
+Dependencies such as the queue database, Rspamd or Dovecot do not affect the status, so an outage there does not mark Robin unhealthy and restart it while it can still accept and defer mail. The public body contains only `status` and `uptime`; uptime is measured from JVM start.
+
+The container image checks this status using its `--health` mode; see [Container health check](../user/server.md#container-health-check).
+
 Extending ServiceEndpoint
 -------------------------
 
@@ -594,22 +546,21 @@ To create a custom service endpoint with application-specific statistics, extend
 
 ```java
 import com.mimecast.robin.endpoints.ServiceEndpoint;
+import com.mimecast.robin.main.HealthStatus;
 import com.sun.net.httpserver.HttpExchange;
 
 import java.io.IOException;
-import java.time.Duration;
 
 public class CustomServiceEndpoint extends ServiceEndpoint {
     @Override
     protected void handleHealth(HttpExchange exchange) throws IOException {
-        // Call parent implementation or create custom response.
-        Duration uptime = Duration.ofMillis(System.currentTimeMillis() - startTime);
-        String customStats = ""; // Your custom JSON metrics here.
-        String response = String.format(
-                "{\"status\":\"UP\", \"uptime\":\"%s\", \"customData\":%s}",
-                uptime, customStats);
+        // Keep the shared status and HTTP code so every /health endpoint agrees.
+        HealthStatus.State state = HealthStatus.current();
+        String customStats = "{}"; // Your custom JSON metrics here.
+        String response = String.format("{\"status\":\"%s\",\"uptime\":\"%s\",\"customData\":%s}",
+                state, HealthStatus.uptime(), customStats);
 
-        sendResponse(exchange, 200, "application/json; charset=utf-8", response);
+        sendResponse(exchange, HealthStatus.httpCode(state), "application/json; charset=utf-8", response);
     }
 }
 ```
@@ -620,8 +571,7 @@ Protected Methods and Fields
 `ServiceEndpoint` provides the following protected members for extension:
 
 - `protected HttpServer server` - The underlying HTTP server instance for context creation.
-- `protected final long startTime` - Application start time in milliseconds.
-- `protected void handleHealth(HttpExchange exchange)` - Override to customize the `/health` endpoint.
+- `protected void handleHealth(HttpExchange exchange)` - Override to customize the `/health` endpoint. Use `HealthStatus` for the status, uptime and HTTP code.
 - `protected void createContexts()` - Override to customize the HTTP context creation.
 - `protected void sendResponse(HttpExchange exchange, int code, String contentType, String response)` - Send HTTP responses.
 - `protected void sendError(HttpExchange exchange, int code, String message)` - Send HTTP error responses.

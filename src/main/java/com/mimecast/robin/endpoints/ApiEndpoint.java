@@ -2,6 +2,7 @@ package com.mimecast.robin.endpoints;
 
 import com.mimecast.robin.config.server.EndpointConfig;
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.main.HealthStatus;
 import com.sun.net.httpserver.HttpExchange;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -97,8 +98,11 @@ public class ApiEndpoint extends HttpEndpoint {
         // RocksDB mailbox endpoint.
         this.server.createContext("/store-rocksdb", storeRocksDbHandler::handle);
 
-        // Liveness endpoint for API.
-        this.server.createContext("/health", exchange -> sendJson(exchange, 200, "{\"status\":\"UP\"}"));
+        // Health endpoint, shared with the service endpoint.
+        this.server.createContext("/health", exchange -> {
+            HealthStatus.State state = HealthStatus.current();
+            sendJson(exchange, HealthStatus.httpCode(state), HealthStatus.json(state));
+        });
 
         // Start the embedded server on a background thread.
         new Thread(this.server::start).start();

@@ -240,9 +240,10 @@ Response:
 `GET /health`
 
 Response:
-- `200`: `{"status":"UP"}`
+- `200`: `{"status":"UP","uptime":"4d 2h 7m 5s"}`
+- `503`: Same body with status `STARTING`, `DOWN` or `STOPPING`
 
-This endpoint is always accessible without authentication.
+This endpoint is always accessible without authentication. Both `/health` endpoints share one status; see [Health status](../features/endpoints.md#health-status).
 
 ## 6) Store API - Read operations
 
@@ -501,8 +502,9 @@ Response:
 
 Response:
 - `200`: `{"status":"UP","uptime":"4d 2h 7m 5s","listeners":[...],"queue":{...},"scheduler":{...}}`
+- `503`: Same body with status `STARTING`, `DOWN` or `STOPPING`
 
-This endpoint is always accessible without authentication and includes Robin-specific statistics.
+This endpoint is always accessible. Callers that pass the endpoint's authentication, or every caller when authentication is off, get Robin-specific statistics; others get only `status` and `uptime`.
 
 ## 13) Metrics endpoints
 
@@ -622,7 +624,7 @@ Success status codes:
 - `/client/send` => `200`
 - `/users/*` => `200`
 - `/store/*` => `200`
-- `/health` => `200`
+- `/health` => `200` (`503` while not `UP`)
 - `/config/reload` => `200`
 
 Retryable errors:

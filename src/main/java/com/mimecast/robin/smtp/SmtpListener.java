@@ -37,8 +37,14 @@ public class SmtpListener {
 
     /**
      * The underlying server socket that listens for incoming connections.
+     * <p>Volatile because health checks read it from other threads.
      */
-    private ServerSocket listener;
+    private volatile ServerSocket listener;
+
+    /**
+     * Set once {@link #listen()} has returned, whether binding failed or the socket closed.
+     */
+    private volatile boolean finished = false;
 
     /**
      * Thread pool for handling client connections.
@@ -110,6 +116,7 @@ public class SmtpListener {
             } catch (Exception e) {
                 log.info("Listener for port {} already closed.", port);
             }
+            finished = true;
         }
     }
 
@@ -298,6 +305,25 @@ public class SmtpListener {
      */
     public ServerSocket getListener() {
         return listener;
+    }
+
+    /**
+     * Checks if this listener is bound and accepting connections.
+     *
+     * @return True if the socket is bound, open and not shut down.
+     */
+    public boolean isListening() {
+        ServerSocket socket = listener;
+        return !serverShutdown && socket != null && socket.isBound() && !socket.isClosed();
+    }
+
+    /**
+     * Checks if this listener has not yet tried to bind.
+     *
+     * @return True until {@link #listen()} binds the socket or gives up.
+     */
+    public boolean isPending() {
+        return !finished && listener == null;
     }
 
     /**
