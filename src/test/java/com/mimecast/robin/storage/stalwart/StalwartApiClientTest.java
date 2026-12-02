@@ -204,6 +204,83 @@ class StalwartApiClientTest {
         }
     }
 
+    @Test
+    void deliverUsesConfiguredApiKeyAsBearerCredential() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) {
+                    if (!"Bearer API_test-key".equals(request.getHeader("Authorization"))) {
+                        return new MockResponse().setResponseCode(401);
+                    }
+
+                    String path = request.getPath();
+                    if ("GET".equals(request.getMethod()) && "/jmap/session".equals(path)) {
+                        return json("""
+                                {
+                                  "apiUrl": "/jmap/api",
+                                  "uploadUrl": "/jmap/upload/{accountId}"
+                                }
+                                """);
+                    }
+                    if ("POST".equals(request.getMethod()) && "/jmap/api".equals(path)) {
+                        String body = request.getBody().readUtf8();
+                        if (body.contains("\"Principal/query\"")) {
+                            return json("""
+                                    {
+                                      "methodResponses": [
+                                        ["Principal/query", {"ids": ["acc-1"]}, "principal-query"]
+                                      ]
+                                    }
+                                    """);
+                        }
+                        if (body.contains("\"Mailbox/query\"")) {
+                            return json("""
+                                    {
+                                      "methodResponses": [
+                                        ["Mailbox/query", {"ids": ["0"]}, "mailbox-query"]
+                                      ]
+                                    }
+                                    """);
+                        }
+                        if (body.contains("\"Email/import\"")) {
+                            return json("""
+                                    {
+                                      "methodResponses": [
+                                        ["Email/import", {"created": {"import-1": {"id": "msg-1"}}}, "email-import"]
+                                      ]
+                                    }
+                                    """);
+                        }
+                    }
+                    if ("POST".equals(request.getMethod()) && "/jmap/upload/acc-1".equals(path)) {
+                        return json("{\"blobId\":\"blob-1\"}");
+                    }
+                    return new MockResponse().setResponseCode(500);
+                }
+            });
+            server.start();
+
+            Map<String, Object> values = new HashMap<>();
+            values.put("enabled", true);
+            values.put("baseUrl", server.url("/").toString());
+            values.put("apiKey", " API_test-key ");
+            values.put("lookupCacheTtlSeconds", 60);
+            values.put("lookupCacheMaxEntries", 32);
+            values.put("maxConcurrentRequests", 4);
+            values.put("inboxMailboxId", "");
+            StalwartApiClient client = new StalwartApiClient(new StalwartConfig(values), false);
+
+            Map<String, String> failures = client.deliverToRecipients(
+                    "From: sender@example.com\r\nTo: user01@example.com\r\n\r\nBody\r\n"
+                            .getBytes(StandardCharsets.UTF_8),
+                    List.of("user01@example.com"));
+
+            assertTrue(failures.isEmpty());
+            assertEquals(5, server.getRequestCount());
+        }
+    }
+
     private static StalwartConfig config(String baseUrl, String password, String inboxMailboxId) {
         Map<String, Object> map = new HashMap<>();
         map.put("enabled", true);

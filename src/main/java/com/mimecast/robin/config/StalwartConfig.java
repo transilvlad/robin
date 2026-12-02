@@ -36,6 +36,13 @@ public class StalwartConfig extends BasicConfig {
         return getStringProperty("password", "");
     }
 
+    /**
+     * Returns the optional Stalwart Bearer API key; blank uses username/password authentication.
+     */
+    public String getApiKey() {
+        return getStringProperty("apiKey", "");
+    }
+
     public long getConnectTimeoutSeconds() {
         return getLongProperty("connectTimeoutSeconds", 10L);
     }

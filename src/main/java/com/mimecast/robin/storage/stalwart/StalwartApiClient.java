@@ -84,7 +84,9 @@ public class StalwartApiClient {
 
     StalwartApiClient(StalwartConfig config, boolean allowSelfSigned) {
         this.config = Objects.requireNonNull(config, "config");
-        this.authHeader = Credentials.basic(config.getUsername(), config.getPassword(), StandardCharsets.UTF_8);
+        this.authHeader = config.getApiKey() == null || config.getApiKey().isBlank()
+                ? Credentials.basic(config.getUsername(), config.getPassword(), StandardCharsets.UTF_8)
+                : "Bearer " + config.getApiKey().trim();
         this.requestLimiter = new Semaphore(Math.max(1, config.getMaxConcurrentRequests()));
         this.httpClient = buildClient(config, allowSelfSigned);
     }
@@ -350,11 +352,13 @@ public class StalwartApiClient {
         if (config.getBaseUrl() == null || config.getBaseUrl().isBlank()) {
             throw new IOException("Stalwart baseUrl is not configured");
         }
-        if (config.getUsername() == null || config.getUsername().isBlank()) {
-            throw new IOException("Stalwart username is not configured");
-        }
-        if (config.getPassword() == null || config.getPassword().isBlank()) {
-            throw new IOException("Stalwart password is not configured");
+        if (config.getApiKey() == null || config.getApiKey().isBlank()) {
+            if (config.getUsername() == null || config.getUsername().isBlank()) {
+                throw new IOException("Stalwart username is not configured");
+            }
+            if (config.getPassword() == null || config.getPassword().isBlank()) {
+                throw new IOException("Stalwart password is not configured");
+            }
         }
     }
 
@@ -457,6 +461,7 @@ public class StalwartApiClient {
             String baseUrl,
             String username,
             String password,
+            String apiKey,
             long connectTimeoutSeconds,
             long readTimeoutSeconds,
             long writeTimeoutSeconds,
@@ -472,6 +477,7 @@ public class StalwartApiClient {
                     config.getBaseUrl(),
                     config.getUsername(),
                     config.getPassword(),
+                    config.getApiKey(),
                     config.getConnectTimeoutSeconds(),
                     config.getReadTimeoutSeconds(),
                     config.getWriteTimeoutSeconds(),
