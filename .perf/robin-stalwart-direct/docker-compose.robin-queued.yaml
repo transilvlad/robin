@@ -44,7 +44,7 @@ services:
       retries: 10
 
   stalwart:
-    image: stalwartlabs/stalwart:latest
+    image: stalwartlabs/stalwart:v0.15.5
     user: "0:0"
     volumes:
       - ../robin-stalwart/stalwart/etc:/opt/stalwart/etc

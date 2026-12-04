@@ -1,2 +1,3 @@
+rdns_private_skip
 rcpt_to.in_host_list
 queue/lmtp

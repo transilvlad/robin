@@ -188,7 +188,7 @@ When authentication is configured:
 
 ## Connection Reuse and Multi-Envelope Support
 
-**Connection Reuse**: Proxy connections are now reused across multiple envelopes within the same session for significant performance improvements.
+**Connection Reuse**: Proxy connections are reused across multiple envelopes within the same session, avoiding repeated connection setup.
 
 ### How Connection Reuse Works
 
@@ -199,10 +199,9 @@ When authentication is configured:
 
 ### Benefits
 
-- **Performance**: 60-80% faster for multiple messages (eliminates connection overhead)
-- **Network Efficiency**: Fewer round trips (no repeated EHLO/STARTTLS/AUTH)
-- **Resource Efficient**: Single connection can proxy many messages
-- **Transparent**: Automatic reuse when same rule matches subsequent envelopes
+- Fewer setup round trips: EHLO, STARTTLS, and AUTH do not need to be repeated
+- A single connection can proxy multiple messages
+- Reuse is automatic when the same rule matches subsequent envelopes
 
 ### Connection Lifecycle
 
@@ -403,37 +402,6 @@ Warnings are logged for:
 4. **Trust**: Only proxy to trusted mail servers
 5. **Validation**: Storage processors still validate emails before proxying
 6. **Logging**: All proxy activity is logged for audit trails
-
-## Performance
-
-The proxy feature with connection reuse:
-- **Single message**: Identical performance to previous design
-- **Multiple messages**: 60-80% faster (no reconnection overhead)
-- **Network latency**: Significantly reduced (fewer round trips)
-- Streams email data efficiently without extra buffering
-- Multiple recipients share same connection
-- Does not impact non-proxied email performance
-
-### Performance Comparison
-
-#### Before (Per-Envelope Connections)
-```
-Message 1: Connect + EHLO + STARTTLS + AUTH + MAIL + RCPT + DATA + Close
-Message 2: Connect + EHLO + STARTTLS + AUTH + MAIL + RCPT + DATA + Close
-Message 3: Connect + EHLO + STARTTLS + AUTH + MAIL + RCPT + DATA + Close
-Total: 24 SMTP commands + 3 connection establishments
-```
-
-#### After (Connection Reuse)
-```
-Message 1: Connect + EHLO + STARTTLS + AUTH + MAIL + RCPT + DATA
-Message 2: MAIL + RCPT + DATA (reused connection!)
-Message 3: MAIL + RCPT + DATA (reused connection!)
-Session End: Close
-Total: 13 SMTP commands + 1 connection establishment
-```
-
-**Result**: ~46% fewer SMTP commands, ~67% fewer connections
 
 ## Troubleshooting
 

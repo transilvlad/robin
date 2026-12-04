@@ -60,6 +60,7 @@ New to Robin? Start here:
 ### 🧪 Testing
 
 - **[Full Suite Testing](testing/full-suite.md)** - Full suite integration testing
+- [Performance Testing](testing/perf-suite.md) - Run and interpret benchmarks
 - [SMTP Test Cases](testing/case-smtp.md) - Writing SMTP tests
 - [HTTP Assertions](testing/case-http.md) - External validation
 - [MIME Building](testing/mime.md) - Dynamic MIME construction in test cases

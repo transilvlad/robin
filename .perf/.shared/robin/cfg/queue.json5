@@ -4,9 +4,9 @@
   enabled: true,
   startDelaySeconds: 1,         // Start draining queued LMTP deliveries almost immediately.
   housekeepingIntervalSeconds: 1, // Release expired claims promptly during perf tests.
-  workerThreads: 24,            // Use pooled LMTP delivery with enough concurrency to outrun queue buildup.
-  maxInFlight: 24,              // Keep claimed work aligned with runnable worker capacity.
-  maxClaimBatch: 48,            // Claim in modest batches to avoid ballooning CLAIMED backlog.
+  workerThreads: 64,            // Match the 64-connection delivery ceiling used by the other MTAs.
+  maxInFlight: 64,              // Keep claimed work aligned with runnable worker capacity.
+  maxClaimBatch: 128,           // Claim in modest batches to avoid ballooning CLAIMED backlog.
 
   // Maximum number of messages to attempt to relay per cron tick.
   maxDequeuePerTick: 10,
@@ -33,6 +33,7 @@
     jdbcUrl: "jdbc:postgresql://postgres-backend:5432/robin",
     username: "robin",
     password: "robin",
-    tableName: "relay_queue"
+    tableName: "relay_queue",
+    maxPoolSize: 64             // Default 16 serializes concurrent SMTP enqueues behind queue workers.
   }
 }

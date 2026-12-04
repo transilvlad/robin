@@ -6,7 +6,9 @@ auth.dmarc.verify = "disable"
 auth.iprev.verify = "disable"
 auth.spf.verify.ehlo = "disable"
 auth.spf.verify.mail-from = "disable"
-authentication.fallback-admin.secret = "$6$robinperf$VB.gop5u3QbJSw0pS8yYEFTdlOgZaA7FLk9AZdxUo52M1R2LdJTNd.uFeCN.QscWPWUdfRzu.zONvD4BYJLxU0"
+# Prevent v0.15.5 first-start defaults from re-enabling SMTP rate limits.
+version.spam-filter = "0"
+authentication.fallback-admin.secret = "benchmark"
 authentication.fallback-admin.user = "admin"
 authentication.master.allow = false
 cache.dns.mx.size = 10485760
@@ -165,6 +167,8 @@ server.listener.smtp.socket.reuse-addr = true
 server.listener.smtp.socket.reuse-port = true
 session.auth.directories.0000 = "postgresql"
 session.auth.require = false
+# v0.15.5 defaults to 10 messages per session, then returns 452; LMTP and SMTP clients reuse sessions.
+session.data.limits.messages = 100000
 session.data.limits.received-headers = 50
 session.data.limits.size = 10485760
 session.data.max-message-size = 10485760
@@ -1481,6 +1485,7 @@ storage.blob = "rocksdb"
 storage.data = "rocksdb"
 storage.directory = "postgresql"
 storage.fts = "rocksdb"
+storage.search-index.email.enabled = false
 storage.lookup = "rocksdb"
 store.postgresql.database = "robin"
 store.postgresql.host = "postgres-backend"

@@ -14,7 +14,7 @@ showq     unix  n       -       n       -       -       showq
 # *** KEY CHANGE: Dovecot LDA delivery via pipe subprocess ***
 # (NOT LMTP like other performance tests)
 dovecot-lda unix  -       n       n       -       -       pipe
-  flags=DRhu user=vmail:vmail argv=/usr/lib/dovecot/dovecot-lda -f ${sender} -d ${recipient}
+  flags=DRhu user=vmail:vmail argv=/usr/lib/dovecot/dovecot-lda -o log_path=/dev/stderr -o info_log_path=/dev/stderr -o debug_log_path=/dev/stderr -f ${sender} -d ${recipient}
 
 # Cleanup daemon.
 cleanup   unix  n       -       n       -       0       cleanup

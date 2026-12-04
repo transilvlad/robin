@@ -1,0 +1,17 @@
+[
+  {"id":"stalwart-bare","directory":"stalwart-bare","compose":"docker-compose.yaml","backend":"imap","service":"stalwart","path":"local"},
+  {"id":"robin-bare","directory":"robin-bare","compose":"docker-compose.yaml","backend":"files","service":"robin","path":"inline"},
+  {"id":"robin-bare-rocksdb","directory":"robin-bare-rocksdb","compose":"docker-compose.yaml","backend":"rocksdb","service":"robin","path":"inline"},
+  {"id":"robin-stalwart-lmtp","directory":"robin-stalwart","compose":"docker-compose.robin.yaml","backend":"imap","service":"robin","path":"queued","robin_queue":true},
+  {"id":"robin-stalwart-direct-inline","directory":"robin-stalwart-direct","compose":"docker-compose.robin.yaml","backend":"imap","service":"robin","path":"inline"},
+  {"id":"robin-stalwart-direct-queued","directory":"robin-stalwart-direct","compose":"docker-compose.robin-queued.yaml","backend":"imap","service":"robin","path":"queued","robin_queue":true},
+  {"id":"robin-dovecot-lmtp-queued","directory":"robin-dovecot","compose":"docker-compose.robin.yaml","backend":"dovecot","service":"dovecot","path":"queued","robin_queue":true},
+  {"id":"robin-dovecot-lmtp-inline","directory":"robin-dovecot","compose":"docker-compose.robin-inline.yaml","backend":"dovecot","service":"dovecot","path":"inline"},
+  {"id":"robin-dovecot-lda-inline","directory":"robin-dovecot-lda","compose":"docker-compose.robin.yaml","backend":"dovecot","service":"robin-lda","path":"inline"},
+  {"id":"robin-dovecot-lda-queued","directory":"robin-dovecot-lda","compose":"docker-compose.robin-queued.yaml","backend":"dovecot","service":"robin-lda","path":"queued","robin_queue":true},
+  {"id":"haraka-dovecot-lmtp","directory":"robin-dovecot","compose":"docker-compose.haraka.yaml","backend":"dovecot","service":"dovecot","path":"inline"},
+  {"id":"haraka-dovecot-lda","directory":"robin-dovecot-lda","compose":"docker-compose.haraka.yaml","backend":"dovecot","service":"haraka-dovecot-lda","path":"inline"},
+  {"id":"postfix-dovecot-lmtp","directory":"robin-dovecot","compose":"docker-compose.postfix.yaml","backend":"dovecot","service":"dovecot","path":"queued"},
+  {"id":"postfix-dovecot-lda","directory":"robin-dovecot-lda","compose":"docker-compose.postfix.yaml","backend":"dovecot","service":"postfix-dovecot-lda","path":"queued"},
+  {"id":"postfix-stalwart-lmtp","directory":"robin-stalwart","compose":"docker-compose.postfix.yaml","backend":"imap","service":"stalwart","path":"queued"}
+]

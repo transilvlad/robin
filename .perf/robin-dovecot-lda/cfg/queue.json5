@@ -1,7 +1,7 @@
 {
   // Queue configuration for performance testing.
   // Tuned for aggressive dequeue processing under high load.
-  enabled: true,
+  enabled: false,
   startDelaySeconds: 1,
   housekeepingIntervalSeconds: 1,
   workerThreads: 32,

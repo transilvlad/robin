@@ -54,10 +54,10 @@ exports.hook_queue = function (next, connection) {
     const txn = connection?.transaction
     if (!txn) return next()
 
-    const recipients = txn.rcpt_to.map((rcpt) => rcpt.address()).filter(Boolean)
+    const recipients = txn.rcpt_to.map((rcpt) => rcpt.address).filter(Boolean)
     if (!recipients.length) return next(DENY, 'No recipients')
 
-    const sender = txn.mail_from?.address() || ''
+    const sender = txn.mail_from?.address || ''
     txn.message_stream.get_data(async (rawMessage) => {
         try {
             await this.run_with_slot(async () => {

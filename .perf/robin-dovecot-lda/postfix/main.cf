@@ -15,13 +15,15 @@ mydestination =
 local_recipient_maps =
 
 # PostgreSQL virtual lookups.
-virtual_mailbox_domains = pgsql:/etc/postfix/pgsql-virtual-mailbox-domains.cf
-virtual_mailbox_maps = pgsql:/etc/postfix/pgsql-virtual-mailbox-maps.cf
+virtual_mailbox_domains = proxy:pgsql:/etc/postfix/pgsql-virtual-mailbox-domains.cf
+virtual_mailbox_maps = proxy:pgsql:/etc/postfix/pgsql-virtual-mailbox-maps.cf
 virtual_alias_maps =
 
 # *** KEY CHANGE: Use pipe transport for Dovecot LDA subprocess delivery ***
 # (NOT LMTP like other performance tests)
 virtual_transport = dovecot-lda
+dovecot-lda_destination_concurrency_limit = 64
+dovecot-lda_destination_recipient_limit = 1
 
 # SASL authentication (disabled for performance testing).
 smtpd_sasl_auth_enable = no
@@ -66,8 +68,10 @@ content_filter =
 default_database_type = lmdb
 relay_domains =
 
-# Debugging.
-debug_peer_list = 127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+# Benchmark: no per-peer debug logging; do not throttle injection behind the queue manager.
+in_flow_delay = 0
+# Private benchmark clients have no PTR; Robin skips these lookups too.
+smtpd_peername_lookup = no
 smtp_sasl_mechanism_filter = scram,scram,scram,scram,scram,DIGEST-MD5,CRAM-MD5,ntlm,plain,login,anonymous
 
 # Logging.

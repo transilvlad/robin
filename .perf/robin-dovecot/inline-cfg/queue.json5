@@ -1,7 +1,7 @@
 {
   // Queue configuration for performance testing.
   // Tuned for aggressive dequeue processing under high load.
-  enabled: true,
+  enabled: false,
   startDelaySeconds: 1,         // Start draining queued LMTP deliveries almost immediately.
   housekeepingIntervalSeconds: 1, // Release expired claims promptly during perf tests.
   workerThreads: 32,            // Use pooled LMTP delivery with enough concurrency to outrun queue buildup.

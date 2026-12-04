@@ -3,7 +3,7 @@
 
 FROM node:20-bookworm-slim AS haraka-build
 
-RUN npm install -g Haraka
+RUN npm install -g Haraka@3.4.2
 
 FROM ubuntu:24.04
 

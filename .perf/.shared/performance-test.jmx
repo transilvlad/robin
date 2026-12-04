@@ -10,12 +10,12 @@
         <collectionProp name="Arguments.arguments">
           <elementProp name="SMTP_HOST" elementType="Argument">
             <stringProp name="Argument.name">SMTP_HOST</stringProp>
-            <stringProp name="Argument.value">127.0.0.1</stringProp>
+            <stringProp name="Argument.value">${__P(smtpHost,127.0.0.1)}</stringProp>
             <stringProp name="Argument.metadata">=</stringProp>
           </elementProp>
           <elementProp name="SMTP_PORT" elementType="Argument">
             <stringProp name="Argument.name">SMTP_PORT</stringProp>
-            <stringProp name="Argument.value">2525</stringProp>
+            <stringProp name="Argument.value">${__P(smtpPort,2525)}</stringProp>
             <stringProp name="Argument.metadata">=</stringProp>
           </elementProp>
           <elementProp name="WORKLOAD_CSV" elementType="Argument">
@@ -35,9 +35,9 @@
           <stringProp name="LoopController.loops">${__P(loops,1)}</stringProp>
         </elementProp>
         <stringProp name="ThreadGroup.num_threads">${__P(threads,200)}</stringProp>
-        <stringProp name="ThreadGroup.ramp_time">1</stringProp>
-        <boolProp name="ThreadGroup.scheduler">false</boolProp>
-        <stringProp name="ThreadGroup.duration"></stringProp>
+        <stringProp name="ThreadGroup.ramp_time">${__P(rampSeconds,1)}</stringProp>
+        <stringProp name="ThreadGroup.scheduler">${__P(scheduled,false)}</stringProp>
+        <stringProp name="ThreadGroup.duration">${__P(durationSeconds,300)}</stringProp>
         <stringProp name="ThreadGroup.delay"></stringProp>
         <boolProp name="ThreadGroup.same_user_on_next_iteration">true</boolProp>
       </ThreadGroup>
@@ -57,6 +57,8 @@
         <SmtpSampler guiclass="SmtpSamplerGui" testclass="SmtpSampler" testname="SMTP Sampler" enabled="true">
           <stringProp name="SMTPSampler.server">${SMTP_HOST}</stringProp>
           <stringProp name="SMTPSampler.serverPort">${SMTP_PORT}</stringProp>
+          <stringProp name="SMTPSampler.serverConnectionTimeout">${__P(connectTimeoutMs,10000)}</stringProp>
+          <stringProp name="SMTPSampler.serverTimeout">${__P(readTimeoutMs,60000)}</stringProp>
           <stringProp name="SMTPSampler.mailFrom">${MAIL_FROM}</stringProp>
           <stringProp name="SMTPSampler.replyTo"></stringProp>
           <stringProp name="SMTPSampler.receiverTo">${RCPT_TO}</stringProp>
@@ -65,7 +67,7 @@
           <stringProp name="SMTPSampler.subject">Performance Test</stringProp>
           <stringProp name="SMTPSampler.suppressSubject">false</stringProp>
           <stringProp name="SMTPSampler.include_timestamp">false</stringProp>
-          <stringProp name="SMTPSampler.message">Minimal test email for performance benchmarking.</stringProp>
+          <stringProp name="SMTPSampler.message">${__P(messageBody,Minimal test email for performance benchmarking.)}</stringProp>
           <stringProp name="SMTPSampler.plainBody">true</stringProp>
           <stringProp name="SMTPSampler.attachFile"></stringProp>
           <stringProp name="SMTPSampler.useSSL">false</stringProp>
@@ -85,7 +87,7 @@
           <stringProp name="SMTPSampler.messageSizeStatistics">false</stringProp>
         </SmtpSampler>
         <hashTree/>
-        <ResultCollector guiclass="SummaryReport" testclass="ResultCollector" testname="Summary Report" enabled="true">
+        <ResultCollector guiclass="SummaryReport" testclass="ResultCollector" testname="Summary Report" enabled="false">
           <boolProp name="ResultCollector.error_logging">false</boolProp>
           <objProp>
             <name>saveConfig</name>
@@ -122,7 +124,7 @@
           <stringProp name="filename">./results/robin-summary.csv</stringProp>
         </ResultCollector>
         <hashTree/>
-        <ResultCollector guiclass="ViewResultsFullVisualizer" testclass="ResultCollector" testname="View Results Tree" enabled="true">
+        <ResultCollector guiclass="ViewResultsFullVisualizer" testclass="ResultCollector" testname="View Results Tree" enabled="false">
           <boolProp name="ResultCollector.error_logging">false</boolProp>
           <objProp>
             <name>saveConfig</name>
@@ -159,7 +161,7 @@
           <stringProp name="filename"></stringProp>
         </ResultCollector>
         <hashTree/>
-        <ResultCollector guiclass="StatVisualizer" testclass="ResultCollector" testname="Aggregate Report" enabled="true">
+        <ResultCollector guiclass="StatVisualizer" testclass="ResultCollector" testname="Aggregate Report" enabled="false">
           <boolProp name="ResultCollector.error_logging">false</boolProp>
           <objProp>
             <name>saveConfig</name>

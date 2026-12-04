@@ -4,9 +4,9 @@
   enabled: true,
   startDelaySeconds: 1,
   housekeepingIntervalSeconds: 1,
-  workerThreads: 32,
-  maxInFlight: 32,
-  maxClaimBatch: 64,
+  workerThreads: 64,  // Match the 64-connection delivery ceiling used by the other MTAs.
+  maxInFlight: 64,
+  maxClaimBatch: 128,
 
   queueMapDB: {
     enabled: false
@@ -17,6 +17,7 @@
     jdbcUrl: "jdbc:postgresql://postgres-backend:5432/robin",
     username: "robin",
     password: "robin",
-    tableName: "relay_queue"
+    tableName: "relay_queue",
+    maxPoolSize: 64             // Default 16 serializes concurrent SMTP enqueues behind queue workers.
   }
 }

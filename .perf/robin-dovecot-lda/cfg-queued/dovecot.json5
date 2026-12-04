@@ -35,7 +35,7 @@
     ldaBinary: "/usr/lib/dovecot/dovecot-lda",
     inboxFolder: "INBOX",
     sentFolder: "Sent",
-    maxConcurrency: 32,
+    maxConcurrency: 64,
     ldaTimeoutSeconds: 30
   },
 

@@ -18,7 +18,7 @@
     connectionPoolTimeoutSeconds: 180,
     connectionIdleTimeoutSeconds: 270,
     connectionMaxLifetimeSeconds: 1800,
-    // Stalwart starts returning 452 after about 10 messages per LMTP session.
-    connectionMaxMessagesPerConnection: 10
+    // Matches the Dovecot stacks; Stalwart's 10-message session default is raised in config.toml.
+    connectionMaxMessagesPerConnection: 100
   }
 }

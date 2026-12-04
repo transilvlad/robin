@@ -15,8 +15,8 @@ mydestination =
 local_recipient_maps =
 
 # PostgreSQL virtual lookups.
-virtual_mailbox_domains = pgsql:/etc/postfix/pgsql-virtual-mailbox-domains.cf
-virtual_mailbox_maps = pgsql:/etc/postfix/pgsql-virtual-mailbox-maps.cf
+virtual_mailbox_domains = proxy:pgsql:/etc/postfix/pgsql-virtual-mailbox-domains.cf
+virtual_mailbox_maps = proxy:pgsql:/etc/postfix/pgsql-virtual-mailbox-maps.cf
 virtual_alias_maps =
 
 # LMTP delivery via TCP (container network).
@@ -57,7 +57,7 @@ header_size_limit = 4096000
 default_process_limit = 128
 smtpd_client_connection_count_limit = 128
 smtpd_client_connection_rate_limit = 0
-lmtp_destination_concurrency_limit = 16
+lmtp_destination_concurrency_limit = 64
 lmtp_connect_timeout = 30s
 lmtp_data_done_timeout = 600s
 qmgr_message_active_limit = 20000
@@ -76,8 +76,10 @@ content_filter =
 default_database_type = lmdb
 relay_domains =
 
-# Debugging.
-debug_peer_list = 127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+# Benchmark: no per-peer debug logging; do not throttle injection behind the queue manager.
+in_flow_delay = 0
+# Private benchmark clients have no PTR; Robin skips these lookups too.
+smtpd_peername_lookup = no
 smtp_sasl_mechanism_filter = scram,scram,scram,scram,scram,DIGEST-MD5,CRAM-MD5,ntlm,plain,login,anonymous
 
 # Logging.
