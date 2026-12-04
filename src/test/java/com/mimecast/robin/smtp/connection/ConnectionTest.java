@@ -5,6 +5,7 @@ import com.mimecast.robin.config.server.ScenarioConfig;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.ProxyEmailDelivery;
+import com.mimecast.robin.smtp.io.LineInputStream;
 import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import javax.naming.ConfigurationException;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -22,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConnectionTest {
@@ -45,11 +48,46 @@ class ConnectionTest {
         String body = "Subject: Dots\r\n\r\n.\r\n..\r\n.hidden\r\n...three\r\n . indented\r\nplain.\r\nbare\r.cr\r\n";
         ConnectionMock connection = getConnection(new StringBuilder());
 
-        connection.stream(new com.mimecast.robin.smtp.io.LineInputStream(
+        connection.stream(new LineInputStream(
                 new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))));
 
         assertEquals("Subject: Dots\r\n\r\n..\r\n...\r\n..hidden\r\n....three\r\n . indented\r\nplain.\r\nbare\r.cr\r\n\r\n",
                 connection.getOutput());
+    }
+
+    @Test
+    void streamBatchesDataWritesAndLeavesSocketOpen() throws Exception {
+        CapturingSocket socket = new CapturingSocket();
+        Connection connection = new Connection(new Session());
+        connection.socket = socket;
+        connection.buildStreams();
+        String header = "Subject: Dots\r\n\r\n";
+        String body = ".line\r\n".repeat(3000);
+
+        connection.stream(new LineInputStream(
+                new ByteArrayInputStream((header + body).getBytes(StandardCharsets.UTF_8)), 8192));
+
+        assertEquals(header + "..line\r\n".repeat(3000) + "\r\n",
+                socket.output.toString(StandardCharsets.UTF_8));
+        assertTrue(socket.output.writeCalls < 10, "DATA should be sent in batches");
+        assertFalse(socket.output.closed);
+        connection.write("NOOP");
+        assertTrue(socket.output.toString(StandardCharsets.UTF_8).endsWith("NOOP\r\n"));
+    }
+
+    @Test
+    void streamKeepsSlowTransferFlushes() throws Exception {
+        CapturingSocket socket = new CapturingSocket();
+        Connection connection = new Connection(new Session());
+        connection.socket = socket;
+        connection.buildStreams();
+        String body = "a".repeat(127) + "\r\n";
+
+        connection.stream(new LineInputStream(
+                new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))), 128, 100);
+
+        assertEquals(body + "\r\n", socket.output.toString(StandardCharsets.UTF_8));
+        assertEquals(2, socket.output.flushCalls);
     }
 
     @Test
@@ -124,12 +162,32 @@ class ConnectionTest {
     private static final class TrackingOutputStream extends ByteArrayOutputStream {
         private int writeCalls;
         private int byteCount;
+        private int flushCalls;
+        private boolean closed;
+
+        @Override
+        public synchronized void write(int b) {
+            writeCalls++;
+            byteCount++;
+            super.write(b);
+        }
 
         @Override
         public synchronized void write(byte[] b, int off, int len) {
             writeCalls++;
             byteCount += len;
             super.write(b, off, len);
+        }
+
+        @Override
+        public void flush() {
+            flushCalls++;
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            super.close();
         }
     }
 }

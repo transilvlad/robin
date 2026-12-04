@@ -13,6 +13,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -236,6 +237,18 @@ class ClamAVClientTest {
             assertThrows(UncheckedIOException.class, () -> client.isInfected(new byte[]{1}));
             assertNull(client.getViruses());
         }
+    }
+
+    @Test
+    void scanResponseCrossesBufferBoundaryAndRemainsSizeLimited() {
+        String virus = "v".repeat(9000);
+        mockServer.setScanResponse("stream: " + virus + " FOUND\0");
+        assertTrue(client.isInfected(new byte[]{1}));
+        assertEquals(List.of(virus), client.getViruses().get("stream"));
+
+        mockServer.setScanResponse("x".repeat(65537) + "\0");
+        assertThrows(UncheckedIOException.class, () -> client.isInfected(new byte[]{1}));
+        assertNull(client.getViruses());
     }
 
     @Test

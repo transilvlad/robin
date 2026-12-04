@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -64,6 +65,19 @@ class NativeDkimSignerTest {
         assertTrue(value.contains("d=example.com"), "Signature should contain d=example.com");
         assertTrue(value.contains("s=default"), "Signature should contain s=default");
         assertTrue(value.contains("b="), "Signature should contain b= (signature data)");
+    }
+
+    @Test
+    void fileAndMemorySigningMatchAcrossBufferBoundaries() throws IOException {
+        String email = EMAIL_CONTENT + "long body line\r\n".repeat(1000);
+        Files.writeString(emailFile.toPath(), email, StandardCharsets.UTF_8);
+
+        Optional<String> fromFile = signer.sign(emailFile, "example.com", "default", privateKeyBase64);
+        Optional<String> fromMemory = signer.sign(email.getBytes(StandardCharsets.UTF_8),
+                "example.com", "default", privateKeyBase64);
+
+        assertTrue(fromFile.isPresent());
+        assertEquals(fromMemory, fromFile);
     }
 
     @Test

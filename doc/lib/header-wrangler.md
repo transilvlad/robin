@@ -42,6 +42,9 @@ wrangler.addHeaderTag(new HeaderTag("Subject", "[SPAM]"))
         .process(emailInput, emailOutput);
 ```
 
+`process` reads until EOF and writes body data in batches, not necessarily one line at a time.
+It does not flush the output or close either stream; callers manage their lifetime and flush the output as needed.
+
 ### Add Custom Headers
 
 ```java

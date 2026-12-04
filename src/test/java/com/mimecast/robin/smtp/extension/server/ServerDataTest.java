@@ -192,6 +192,47 @@ class ServerDataTest {
         }
     }
 
+    @Test
+    void bufferedReceiptCloseFailureAbortsInsteadOfSaving() throws IOException {
+        AtomicBoolean aborted = new AtomicBoolean();
+        AtomicBoolean saved = new AtomicBoolean();
+        OutputStream failingStream = new ByteArrayOutputStream() {
+            @Override
+            public void close() throws IOException {
+                throw new IOException("Storage flush failed");
+            }
+        };
+        Factories.setStorageClient(() -> new LocalStorageClient() {
+            @Override
+            public OutputStream getStream() {
+                return failingStream;
+            }
+
+            @Override
+            public void abort() {
+                aborted.set(true);
+            }
+
+            @Override
+            public boolean save() {
+                saved.set(true);
+                return true;
+            }
+        });
+        try {
+            ConnectionMock connection = new ConnectionMock(new StringBuilder("Subject: Test\r\n\r\nBody\r\n.\r\n"));
+            connection.setSocket(new Socket());
+            connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com"));
+
+            assertFalse(new ServerData().process(connection, new Verb("DATA")));
+            assertTrue(connection.getOutput().contains("451 4.3.2 Internal server error"));
+            assertTrue(aborted.get());
+            assertFalse(saved.get());
+        } finally {
+            Factories.setStorageClient(null);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void blackholedMessageDoesNotOpenStorage(boolean bdat) throws IOException {

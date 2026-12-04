@@ -5,6 +5,7 @@ import org.apache.james.jdkim.exceptions.FailException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
@@ -31,7 +32,7 @@ public class NativeDkimSigner implements DkimSigner {
 
     @Override
     public Optional<String> sign(File emailFile, String domain, String selector, String privateKey) throws IOException {
-        try (InputStream input = Files.newInputStream(emailFile.toPath())) {
+        try (InputStream input = new BufferedInputStream(Files.newInputStream(emailFile.toPath()))) {
             return sign(input, domain, selector, privateKey);
         }
     }

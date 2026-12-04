@@ -674,9 +674,16 @@ public class EmailParser implements AutoCloseable {
 
     private boolean onlyFraming(MimePart part) throws IOException {
         try (InputStream input = new FileInputStream(((FileMimePart) part).getFile())) {
-            int value;
-            while ((value = input.read()) != -1) {
-                if (value != '\r' && value != '\n') return false;
+            int first = input.read();
+            if (first == -1) return true;
+            if (first != '\r' && first != '\n') return false;
+
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                for (int i = 0; i < count; i++) {
+                    if (buffer[i] != '\r' && buffer[i] != '\n') return false;
+                }
             }
             return true;
         }

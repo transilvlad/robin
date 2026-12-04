@@ -4,9 +4,11 @@ import com.mimecast.robin.smtp.InMemoryMessageSource;
 import com.mimecast.robin.smtp.MessageSource;
 import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -61,7 +63,9 @@ public class MessageBufferOutputStream extends OutputStream {
 
     @Override
     public void flush() throws IOException {
-        activeStream.flush();
+        if (!closed) {
+            activeStream.flush();
+        }
     }
 
     @Override
@@ -85,12 +89,19 @@ public class MessageBufferOutputStream extends OutputStream {
     /**
      * Converts the current buffer into a canonical message source.
      * <p>For file-backed messages, returns a {@link RefCountedFileMessageSource}
-     * to support safe concurrent access with automatic cleanup.
+     * to support safe concurrent access with automatic cleanup. A live file buffer
+     * is flushed before the source is returned.
      *
      * @return MessageSource instance.
+     * @throws UncheckedIOException If the file buffer cannot be flushed.
      */
     public MessageSource toMessageSource() {
         if (isSpilledToFile()) {
+            try {
+                flush();
+            } catch (IOException e) {
+                throw new UncheckedIOException("Unable to flush spilled message", e);
+            }
             return new RefCountedFileMessageSource(spillFile);
         }
         return new InMemoryMessageSource(memoryStream.toByteArray());
@@ -117,15 +128,7 @@ public class MessageBufferOutputStream extends OutputStream {
             return;
         }
 
-        Path parent = spillFile.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-
-        OutputStream fileStream = Files.newOutputStream(spillFile);
-        memoryStream.writeTo(fileStream);
-        activeStream = fileStream;
-        memoryStream.reset();
+        spillToFile();
     }
 
     private void spillIfNeeded(int nextWriteBytes) throws IOException {
@@ -136,13 +139,35 @@ public class MessageBufferOutputStream extends OutputStream {
             return;
         }
 
+        spillToFile();
+    }
+
+    private void spillToFile() throws IOException {
         Path parent = spillFile.getParent();
         if (parent != null) {
             Files.createDirectories(parent);
         }
 
-        OutputStream fileStream = Files.newOutputStream(spillFile);
-        memoryStream.writeTo(fileStream);
+        OutputStream fileStream = new BufferedOutputStream(Files.newOutputStream(spillFile));
+        try {
+            memoryStream.writeTo(fileStream);
+            // Bot processing can force a spill after the receipt has closed.
+            if (closed) {
+                fileStream.close();
+            }
+        } catch (IOException | RuntimeException e) {
+            try {
+                fileStream.close();
+            } catch (IOException closeFailure) {
+                e.addSuppressed(closeFailure);
+            }
+            try {
+                Files.deleteIfExists(spillFile);
+            } catch (IOException cleanupFailure) {
+                e.addSuppressed(cleanupFailure);
+            }
+            throw e;
+        }
         activeStream = fileStream;
         memoryStream.reset();
     }

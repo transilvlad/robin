@@ -1,5 +1,8 @@
 package com.mimecast.robin.mime.headers;
 
+import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.io.LineInputStream;
+import com.mimecast.robin.smtp.io.MagicInputStream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -19,6 +22,70 @@ import static org.junit.jupiter.api.Assertions.*;
 class HeaderWranglerTest {
 
     static final String dir = "src/test/resources/";
+
+    @Test
+    void bodyWritesAreBatchedWithoutChangingBytesOrFlushingCaller() throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        for (int i = 0; i < 3000; i++) {
+            body.write(new byte[]{(byte) 0x80, (byte) 0xff, 0, '\r', '\n'});
+        }
+        body.write("x".repeat(9000).getBytes(StandardCharsets.US_ASCII));
+        body.write("\r.tail\n".getBytes(StandardCharsets.US_ASCII));
+
+        ByteArrayOutputStream message = new ByteArrayOutputStream();
+        message.write("Subject: Test\r\nX-Remove: old\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+        body.writeTo(message);
+        LineInputStream input = new LineInputStream(new ByteArrayInputStream(message.toByteArray()), 8192);
+        CountingOutputStream output = new CountingOutputStream();
+
+        new HeaderWrangler().removeHeaders(List.of("X-Remove"))
+                .addHeader(new MimeHeader("X-Added", "new")).process(input, output);
+
+        ByteArrayOutputStream expected = new ByteArrayOutputStream();
+        expected.write("Subject: Test\r\nX-Added: new\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+        body.writeTo(expected);
+        assertArrayEquals(expected.toByteArray(), output.toByteArray());
+        assertTrue(output.writes < 20, "Body should be written in batches");
+        assertEquals(0, output.flushes);
+        assertFalse(output.closed);
+    }
+
+    @Test
+    void bodyStillUsesOverriddenLineReader() throws IOException {
+        MessageEnvelope envelope = new MessageEnvelope().setMail("sender@example.com");
+        MagicInputStream input = new MagicInputStream(new ByteArrayInputStream(
+                "Subject: Test\r\n\r\nFrom {$mail}\r\n".getBytes(StandardCharsets.UTF_8)), envelope);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+
+        new HeaderWrangler().process(input, output);
+
+        assertEquals("Subject: Test\r\n\r\nFrom sender@example.com\r\n",
+                output.toString(StandardCharsets.UTF_8));
+        assertEquals(4, input.getLineNumber());
+    }
+
+    private static final class CountingOutputStream extends ByteArrayOutputStream {
+        private int writes;
+        private int flushes;
+        private boolean closed;
+
+        @Override
+        public synchronized void write(byte[] bytes, int offset, int length) {
+            writes++;
+            super.write(bytes, offset, length);
+        }
+
+        @Override
+        public void flush() {
+            flushes++;
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            super.close();
+        }
+    }
 
     @Test
     @DisplayName("Add tag to simple subject header")

@@ -6,7 +6,6 @@ import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.config.ConfigFoundation;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.io.LineInputStream;
-import com.mimecast.robin.smtp.io.MagicInputStream;
 import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.util.Magic;
 import com.mimecast.robin.util.PathUtils;
@@ -239,7 +238,7 @@ public class RequestConfig extends ConfigFoundation {
     public String getFile(String path) {
         StringBuilder stringBuilder = new StringBuilder();
 
-        try (LineInputStream stream = new LineInputStream(new MagicInputStream(new FileInputStream(path)))) {
+        try (LineInputStream stream = new LineInputStream(new FileInputStream(path), 8192)) {
             byte[] bytes;
             while ((bytes = stream.readLine()) != null) {
                 stringBuilder.append(Magic.magicReplace(new String(bytes), connection.getSession()));

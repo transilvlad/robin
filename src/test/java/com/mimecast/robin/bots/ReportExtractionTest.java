@@ -78,4 +78,17 @@ class ReportExtractionTest {
         assertEquals("header source", headersOnly.get("subject"));
         assertEquals("Subject: header source\r\n", headersOnly.get("originalHeaders"));
     }
+
+    @Test
+    void forensicOriginalHeadersCrossReadBufferBoundaries() throws Exception {
+        String headers = "X-Note: content\r\n".repeat(600) + "Subject: original\r\n";
+        String raw = "Content-Type: multipart/report; boundary=b\r\n\r\n"
+                + "--b\r\nContent-Type: message/feedback-report\r\n\r\nFeedback-Type: auth-failure\r\n"
+                + "--b\r\nContent-Type: message/rfc822\r\n\r\n"
+                + headers + "\r\nSubject: body only\r\n--b--\r\n";
+
+        Map<?, ?> report = (Map<?, ?>) extract(new ForensicBot(), "extractForensicReport", raw);
+        assertEquals(headers, report.get("originalHeaders"));
+        assertEquals("original", report.get("subject"));
+    }
 }

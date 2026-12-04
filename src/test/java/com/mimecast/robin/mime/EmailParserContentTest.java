@@ -150,6 +150,15 @@ class EmailParserContentTest {
                 assertEquals(1, parser.getParts().size());
             }
         }
+        try (EmailParser parser = parse("Content-Type: multipart/digest; boundary=b\r\n\r\n"
+                + "--b\r\n\r\n" + "\r\n".repeat(5000) + "--b--\r\n")) {
+            assertEquals(1, parser.getParts().size());
+        }
+        String content = "\r\n".repeat(5000) + "not just framing\r\n";
+        try (EmailParser parser = parse("Content-Type: multipart/digest; boundary=b\r\n\r\n"
+                + "--b\r\n\r\n" + content + "--b--\r\n")) {
+            assertArrayEquals(content.getBytes(StandardCharsets.US_ASCII), parser.getParts().get(1).getBytes());
+        }
     }
 
     @Test

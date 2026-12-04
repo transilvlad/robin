@@ -258,6 +258,22 @@ class LocalStorageClientTest {
     }
 
     @Test
+    void abortRemovesBufferedSpillAndDoesNotDeleteAReplacement() throws IOException {
+        Connection connection = new Connection(new Session());
+        LocalStorageClient client = new LocalStorageClient().setConnection(connection).setExtension("eml");
+        Path file = Path.of(client.getFile());
+        client.stream = new MessageBufferOutputStream(1, file);
+        client.stream.write("message".getBytes(StandardCharsets.US_ASCII));
+        assertTrue(Files.exists(file));
+
+        client.abort();
+        assertFalse(Files.exists(file));
+        Files.writeString(file, "replacement", StandardCharsets.US_ASCII);
+        client.abort();
+        assertEquals("replacement", Files.readString(file, StandardCharsets.US_ASCII));
+    }
+
+    @Test
     void botAddressDispatch_submitsSameBotNameOnce() throws Exception {
         CountingBot bot = new CountingBot();
         Factories.registerBot(bot);

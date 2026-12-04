@@ -386,8 +386,8 @@ public class ServerData extends ServerProcessor {
                 bytesReceived = cos.getByteCount();
             }
         } catch (IOException e) {
+            abortReceipt(storageClient, e);
             if (e instanceof HeaderFraming.InvalidHeaderException) {
-                abortReceipt(storageClient, e);
                 throw e;
             }
             if (e instanceof SubmissionLimits.QuotaException) throw e;

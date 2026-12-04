@@ -5,6 +5,7 @@ import org.apache.logging.log4j.Logger;
 import xyz.capybara.clamav.ClamavClient;
 import xyz.capybara.clamav.commands.scan.result.ScanResult;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
@@ -175,7 +176,7 @@ public class ClamAVClient {
                 output.flush();
 
                 ByteArrayOutputStream response = new ByteArrayOutputStream();
-                InputStream input = socket.getInputStream();
+                InputStream input = new BufferedInputStream(socket.getInputStream());
                 int value;
                 while ((value = input.read()) != 0) {
                     if (value == -1) {

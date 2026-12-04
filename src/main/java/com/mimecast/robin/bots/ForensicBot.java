@@ -253,7 +253,7 @@ public class ForensicBot implements BotProcessor {
     private byte[] getOriginalHeaders(MimePart part) throws IOException {
         InputStream input = part instanceof FileMimePart file
                 ? Files.newInputStream(file.getFile().toPath()) : new ByteArrayInputStream(part.getBytes());
-        try (LineInputStream lines = new LineInputStream(input);
+        try (LineInputStream lines = new LineInputStream(input, 8192);
              ByteArrayOutputStream headers = new ByteArrayOutputStream()) {
             byte[] line;
             while ((line = lines.readLine()) != null) {

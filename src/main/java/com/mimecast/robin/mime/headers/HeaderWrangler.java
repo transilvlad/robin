@@ -5,6 +5,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import javax.mail.internet.MimeUtility;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -89,6 +90,7 @@ public class HeaderWrangler {
     /**
      * Processes the email from input stream and writes the modified email to output stream.
      * Applies header tags and new headers as configured.
+     * <p>Body bytes are written in batches; the output is not flushed and neither stream is closed.
      *
      * @param input  Input stream containing the original email.
      * @param output Output stream to write the modified email.
@@ -99,7 +101,6 @@ public class HeaderWrangler {
         LineInputStream stream = (input instanceof LineInputStream) 
                 ? (LineInputStream) input 
                 : new LineInputStream(input, 1024);
-        boolean inHeaders = true;
 
         byte[] lineBytes;
         while ((lineBytes = stream.readLine()) != null) {
@@ -108,9 +109,7 @@ public class HeaderWrangler {
 
             // Check if we've reached the end of headers.
             // Headers end at the first blank line.
-            if (inHeaders && lineTrimmed.isEmpty()) {
-                inHeaders = false;
-
+            if (lineTrimmed.isEmpty()) {
                 // Append new headers before the blank line.
                 for (MimeHeader header : headersToAppend) {
                     output.write(header.toString().getBytes(StandardCharsets.UTF_8));
@@ -118,69 +117,90 @@ public class HeaderWrangler {
 
                 // Write the current line (blank line with line ending).
                 output.write(lineBytes);
+                copyBody(stream, output);
+                return this;
+            }
+
+            // Check if this line is a continuation of the previous header (starts with space or tab).
+            if (lineBytes.length > 0 && (lineBytes[0] == ' ' || lineBytes[0] == '\t')) {
+                output.write(lineBytes);
                 continue;
             }
 
-            if (inHeaders) {
-                // Check if this line is a continuation of the previous header (starts with space or tab).
-                if (lineBytes.length > 0 && (lineBytes[0] == ' ' || lineBytes[0] == '\t')) {
-                    output.write(lineBytes);
-                    continue;
-                }
+            // Parse header name and value.
+            int colonIndex = line.indexOf(':');
+            if (colonIndex > 0) {
+                String headerName = line.substring(0, colonIndex).trim();
+                String headerValue = line.substring(colonIndex + 1).trim();
 
-                // Parse header name and value.
-                int colonIndex = line.indexOf(':');
-                if (colonIndex > 0) {
-                    String headerName = line.substring(0, colonIndex).trim();
-                    String headerValue = line.substring(colonIndex + 1).trim();
-
-                    // Check if this header should be removed.
-                    if (shouldRemoveHeader(headerName)) {
-                        // Skip this header and its continuation lines.
-                        byte[] nextLineBytes;
-                        while ((nextLineBytes = stream.readLine()) != null) {
-                            if (nextLineBytes.length > 0 && (nextLineBytes[0] == ' ' || nextLineBytes[0] == '\t')) {
-                                // This is a continuation line, skip it as well.
-                                continue;
-                            } else {
-                                // Not a continuation line, put it back for next iteration.
-                                stream.unread(nextLineBytes);
-                                break;
-                            }
-                        }
-                        continue;
-                    }
-
-                    // Collect continuation lines.
-                    StringBuilder fullValue = new StringBuilder(headerValue);
+                // Check if this header should be removed.
+                if (shouldRemoveHeader(headerName)) {
+                    // Skip this header and its continuation lines.
                     byte[] nextLineBytes;
                     while ((nextLineBytes = stream.readLine()) != null) {
-                        String nextLine = new String(nextLineBytes, StandardCharsets.UTF_8);
                         if (nextLineBytes.length > 0 && (nextLineBytes[0] == ' ' || nextLineBytes[0] == '\t')) {
-                            fullValue.append(nextLine);
+                            // This is a continuation line, skip it as well.
+                            continue;
                         } else {
-                            // Put the line back for next iteration.
+                            // Not a continuation line, put it back for next iteration.
                             stream.unread(nextLineBytes);
                             break;
                         }
                     }
-
-                    // Check if we need to tag this header.
-                    String taggedValue = getTaggedValue(headerName, fullValue.toString());
-
-                    // Write tagged or original header (add line ending).
-                    output.write((headerName + ": " + taggedValue + "\r\n").getBytes(StandardCharsets.UTF_8));
-                } else {
-                    // Not a valid header line, write as-is.
-                    output.write(lineBytes);
+                    continue;
                 }
+
+                // Collect continuation lines.
+                StringBuilder fullValue = new StringBuilder(headerValue);
+                byte[] nextLineBytes;
+                while ((nextLineBytes = stream.readLine()) != null) {
+                    String nextLine = new String(nextLineBytes, StandardCharsets.UTF_8);
+                    if (nextLineBytes.length > 0 && (nextLineBytes[0] == ' ' || nextLineBytes[0] == '\t')) {
+                        fullValue.append(nextLine);
+                    } else {
+                        // Put the line back for next iteration.
+                        stream.unread(nextLineBytes);
+                        break;
+                    }
+                }
+
+                // Check if we need to tag this header.
+                String taggedValue = getTaggedValue(headerName, fullValue.toString());
+
+                // Write tagged or original header (add line ending).
+                output.write((headerName + ": " + taggedValue + "\r\n").getBytes(StandardCharsets.UTF_8));
             } else {
-                // Body content - write as-is (includes line ending).
+                // Not a valid header line, write as-is.
                 output.write(lineBytes);
             }
         }
 
         return this;
+    }
+
+    private static void copyBody(LineInputStream input, OutputStream output) throws IOException {
+        // Preserve readLine overrides without flushing or closing the caller's output.
+        int bufferSize = 8192;
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream(bufferSize);
+        byte[] line;
+        while ((line = input.readLine()) != null) {
+            if (line.length >= bufferSize) {
+                if (buffer.size() > 0) {
+                    buffer.writeTo(output);
+                    buffer.reset();
+                }
+                output.write(line);
+            } else {
+                if (buffer.size() + line.length > bufferSize) {
+                    buffer.writeTo(output);
+                    buffer.reset();
+                }
+                buffer.write(line);
+            }
+        }
+        if (buffer.size() > 0) {
+            buffer.writeTo(output);
+        }
     }
 
     /**

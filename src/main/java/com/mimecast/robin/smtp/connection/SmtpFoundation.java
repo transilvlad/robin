@@ -12,6 +12,7 @@ import org.apache.logging.log4j.Logger;
 
 import javax.naming.LimitExceededException;
 import javax.net.ssl.SSLSocket;
+import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -490,7 +491,8 @@ public abstract class SmtpFoundation {
      * @throws IOException Unable to communicate.
      */
     public void stream(LineInputStream inputStream, int slowBytes, int slowWait) throws IOException {
-        OutputStream outStream = slowBytes >= 1 && slowWait >= 100 ? new SlowOutputStream(out, slowBytes, slowWait) : out;
+        OutputStream outStream = slowBytes >= 1 && slowWait >= 100
+                ? new SlowOutputStream(out, slowBytes, slowWait) : new BufferedOutputStream(out);
 
         byte[] bytes;
         boolean lineStart = true;
