@@ -1,7 +1,7 @@
 # Real-Suite Cyrus IMAP Inventory
 
-Status: prepared for parent review and offline testing. No live legacy or
-actual-data clone pass is claimed. This is a separate protocol gate alongside
+The tool has been tested offline; no live legacy or actual-data clone pass is
+claimed. This is a separate protocol gate alongside
 the [cold snapshot and staged new-volume upgrade guide](cyrus-jmap-upgrade.md).
 It does not replace or invoke `upgrade.py`, start services, build images, take
 snapshots, grant rights, or authorize maintenance/promotion.
@@ -14,7 +14,7 @@ or a filesystem that only emulates Unix permissions.
 
 ## Operator Preconditions
 
-- Parent selects the exact endpoint, address, stage, and actual Cyrus admin
+- The operator selects the exact endpoint, address, stage, and actual Cyrus admin
   principal. Credentials must be for the real suite administrator, not the
   synthetic fixture. The tool cannot establish administrative authority from
   successful LOGIN alone. Confirm that this principal's `LIST "" "*"` covers
@@ -33,9 +33,8 @@ or a filesystem that only emulates Unix permissions.
   observations. Reconcile the baseline with the later cold snapshot, and take a
   fresh controlled baseline if live data changed before that snapshot.
 - Supply an explicit hostname and numeric `--connect-address`. The latter pins
-  the reviewed network destination without DNS lookup inside the tool. Check
-- Select `--connect-address` as the separately reviewed numeric destination
-  address. TLS still validates the certificate against `--host`.
+  the reviewed network destination without DNS lookup inside the tool. TLS still
+  validates the certificate against `--host`.
   Nothing defaults to a production, legacy, or rehearsal destination.
 - Keep evidence and credential files outside Git and outside mail volumes in
   an existing owner-only directory (0700); regular private files must be owned
@@ -47,7 +46,7 @@ or a filesystem that only emulates Unix permissions.
 ## Private Credentials
 
 Use `--username cyrus --password-file PRIVATE_RAW_SECRET` with the existing raw
-Cyrus admin secret. Parent's configuration inspection identified `admins: cyrus`,
+Cyrus admin secret. The suite's Cyrus configuration specifies `admins: cyrus`,
 `configdirectory: /var/lib/cyrus/config`, partition `/var/lib/cyrus/mail`,
 `altnamespace: yes`, `unixhierarchysep: yes`, and `virtdomains: userid`. This
 verifier does not read these server files or the actual secret during preparation.
@@ -62,7 +61,7 @@ prompt, JSON copy requirement, fallback account, impersonation, ACL grant, or
 auth retry. Other authentication mechanisms or non-ASCII credentials require a
 separately reviewed implementation.
 
-The parent can mount the existing password file read-only into the isolated
+The operator can mount the existing password file read-only into the isolated
 probe, inside an owner-only directory and with owner-only file permissions.
 The standard `/run/secrets` directory is often 0755 and secret files can be 0444;
 those permissions are intentionally refused. Arrange the mount path and access
@@ -73,7 +72,7 @@ tool. Never put the password in shell arguments, chat, or shared logs.
 
 ## Capture And Compare
 
-The following addresses, stage labels, and paths are examples for the parent to
+The following addresses, stage labels, and paths are examples for the operator to
 replace with the privately reviewed choices. These commands are instructions,
 not evidence that an endpoint or certificate exists. Every manifest path must be
 new. Create/protect the private directory and credential file before invoking
@@ -91,7 +90,7 @@ python3 -B .suite/cyrus/suite-inventory.py capture \
   --manifest /secure-local/cyrus-inventory/legacy-before.json
 ```
 
-After the parent has independently restored the cold snapshot onto a new volume
+After the operator has independently restored the cold snapshot onto a new volume
 and started a reviewed rehearsal stage, capture that stage sequentially:
 
 ```sh
@@ -169,7 +168,7 @@ addresses is refused. The two plain options are mutually exclusive.
   UID sets, flags, INTERNALDATE strings, sizes, hashes, and header observations.
   Set-like flags, ACL rights and quota resources are canonically ordered; flag
   case is normalized. **All flags, including volatile `\Recent`, are compared.**
-  A difference is a failed gate that the parent must investigate, even if it has
+  A difference is a failed gate that the operator must investigate, even if it has
   a plausible operational explanation. Quota usage changes are not ignored.
 - UIDNEXT must also be identical by default. Only the explicit comparison
   option `--allow-uidnext-increase` permits strictly higher UIDNEXT, never a
@@ -203,7 +202,7 @@ numeric address pinning avoids an unbounded DNS call. These are protocol bounds,
 not a kill timer for local filesystem stalls, fsync, or CPU work parsing a
 bounded message. Bodies are held in memory up to the literal cap, not streamed
 to disk. Large, malformed, or unusually extensible stores can fail these bounds
-and need an explicit parent review, not silent truncation or fallback parsing.
+and need an explicit operator review, not silent truncation or fallback parsing.
 
 Successful output is one fixed-shape count line. Failure output is one bounded
 reason code, never raw exception text, server diagnostics, mailbox names,
@@ -232,9 +231,7 @@ advance occurs. Socket shutdown only closes this client's connection.
 
 ## Offline Validation And Remaining Gates
 
-Parent validation on 2026-10-30 in WSL Ubuntu 24.04: 43 tests ran, 42 passed,
-one native-Windows-only test skipped. All six POSIX filesystem cases passed.
-Log: `log/cyrus-suite-inventory-units-20261030.log`. This is not a live inventory.
+Run the offline tests on Linux or WSL. These tests are not a live inventory.
 
 ```sh
 python3 -B -m unittest discover -s .suite/tests -p test_cyrus_suite_inventory.py -v
@@ -247,7 +244,7 @@ build images, or use Docker. Six POSIX filesystem tests skip on native Windows;
 run them on the intended Linux/WSL filesystem before operational use. Native
 Windows instead tests the fail-closed private-file refusal.
 
-Parent must still review and run the actual suite-data baseline/clone comparisons
+The operator must still review and run the actual suite-data baseline/clone comparisons
 sequentially after the webmail HTTP gates and appropriate maintenance/network
 authorization. This helper cannot prove per-user subscription ownership, user
 authorization/isolation, Sieve rules/execution, annotations, conversations/search

@@ -8,10 +8,10 @@ try these artifacts. Obtain a Docker/maintenance slot first.
 
 ## Version And Safety Gates
 
-The currently inspected suite uses Debian `3.6.1-4+deb12u5`, UID 101 / mail GID 8,
-with 52 MiB in named volume `suite-cyrus-data`. This is a local observation,
-not a general default or sizing claim. The new image preserves UID/GID and the
-existing `/var/lib/cyrus/{config,mail,sieve}` layout. It adds Xapian under `search`.
+The synthetic rehearsal used Debian `3.6.1-4+deb12u5`, UID 101 / mail GID 8.
+Verify the source version and numeric IDs before applying these steps elsewhere.
+The new image preserves UID/GID and the existing
+`/var/lib/cyrus/{config,mail,sieve}` layout. It adds Xapian under `search`.
 
 Upstream recommends reaching 3.10.1 before 3.12, and 3.6.3 or 3.8.1 before 3.10.
 Consequently the rehearsal sequence from this suite is **3.6.1 -> 3.8.8 -> 3.10.4
@@ -70,7 +70,7 @@ Identity/get response alone. This limitation must remain visible in Webmail UI.
 
 ## Cold Backup
 
-Run on the Linux Docker host, or WSL with paths under `/mnt/d/work/robin`.
+Run from the repository root on the Linux Docker host or in WSL.
 The helper requires Python 3.11+ and existing local images. It does not start,
 stop, restart or delete services/volumes for you.
 
@@ -135,7 +135,8 @@ and pre-upgrade data into a fresh rollback volume and repeats the inventory.
 
 The runner stops/removes only its own containers/networks on exit. Its exact new
 volume names and a private `/tmp/robin-cyrus-rehearsal-*` evidence directory are
-reported and retained for parent review; there is no volume prune. This synthetic
+reported and retained for review; there is no volume prune. The evidence includes
+synthetic credentials and must not be published. This synthetic
 gate does **not** replace the actual suite-data clone rehearsal and maintenance
 approval below. Preserve trusted production backups durably, not in `/tmp`.
 
@@ -250,7 +251,7 @@ Use only synthetic example.test mutations/deliveries. No external mail.
 
 ## Protected Endpoint And Promotion
 
-Only after parent review and all rehearsal/protocol gates pass:
+Only after review and all rehearsal/protocol gates pass:
 
 1. Take a fresh quiesced snapshot if the live suite has accepted writes since
    the rehearsal snapshot. Repeat the validated upgrade on a fresh clone; do not
@@ -310,63 +311,16 @@ There is no global prune/reset, Docker restart or automatic main-mode switch.
 - [ ] Production base-image/package security review and immutable deployment pins.
 - [ ] Actual suite-data cold backup, separately protected admin secret and clone gate.
 - [ ] Actual shared ACL/Sieve execution/quota/subscription and SMTP/alias gates.
-- [ ] Parent diff/evidence review and approved maintenance promotion.
+- [ ] Evidence review and approved maintenance promotion.
 
 Local static tests: `python3 -m unittest discover -s .suite/tests -v`.
 Docker tests are intentionally not implied by these mocked unit tests.
 
-### Verified Synthetic Gate (2026-10-28)
+### Synthetic Rehearsal
 
-Command, run from WSL at `/mnt/d/work/robin` after sequential image builds:
-
-```sh
-export CYRUS_LEGACY_IMAGE=sha256:a316f34ceac60edd967243b8f669255f984f42c1fa18725d025cfaf372809b8d
-export JMAP_NGINX_IMAGE=sha256:3d6cab9c2941df2441024a2f02a65ebe1b8916c3cbe7b9527f62627accea8004
-bash .suite/cyrus/run-upgrade-rehearsal.sh
-```
-
-Exit **0**. Log: `log/cyrus-jmap-upgrade-rehearsal-5.log`. Evidence and complete
-hashed snapshot: `/tmp/robin-cyrus-rehearsal-2tRa7Cxu` (WSL Ubuntu-24.04).
-That private directory contains the synthetic admin secret and test credential
-file: do not publish it or print its contents. Preserve the manifest/archive
-checksums privately; no production credential or mail was copied.
-
-Projects `robin-cyrus-legacy-73270` and `robin-cyrus-candidate-73270` were removed
-with their containers/networks. Retained volumes for review:
-`robin-cyrus-legacy-73270`, `robin-cyrus-rehearsal-73270`,
-`robin-cyrus-rollback-73270`. Earlier failed-attempt evidence/volumes remain for
-diagnosis under suffixes `46208`, `46901`, `71210`, `72116`; not all three volume
-types exist for each attempt. Do not remove older/unrelated fixtures by prefix.
-
-All 34 original message files remained byte-identical after each upgrade and
-after old-image rollback. Both users retained folder UIDVALIDITY, message UIDs,
-flags, internal dates and MIME/attachment bytes. Each daemon gate authenticated
-the admin and found 13 mailboxes, with ordinary-user isolation checked separately.
-Final JMAP read returned Alice's six mailboxes and 17 messages through verified
-TLS. Wrong certificate authority/hostname, anonymous/wrong credentials, hostile
-Host/Origin, 31 MiB declared body (413) and request burst (429) all passed.
-Restart and the restored old 3.6.1 server passed the same IMAP inventory gate.
-Native JMAP SMTP submission was never enabled or attempted.
-
-Built image IDs:
-
-| Version | Image ID |
-| --- | --- |
-| 3.8.8 | `sha256:5651ac0ee8a9ea1979b21909ce648c704af3b2e330945599bae541c012a6253e` |
-| 3.10.4 | `sha256:8e0c84357533078be3064b98c82dddc20f907a3c7844086ba690a183731411fc` |
-| 3.12.4 | `sha256:4ce9547bc203f0a5887a13b6cfa477456eeb5e7ce21e928eba517ac9d2ea618c` |
-
-The main Cyrus still uses original image `sha256:a316f34ceac60edd967243b8f669255f984f42c1fa18725d025cfaf372809b8d`
-and original volume. All 21 live suite containers were healthy after cleanup;
-none was restarted or promoted, and Webmail remains on Robin API. No commit,
-push, `.gitignore`, flattened config, database setting or Webmail source edit.
-
-Real rehearsals found and fixed the default child-service config path, public
-servername versus admin SASL realm, and `squatter` all-mailbox invocation.
-Regression tests cover those failures. A first WSL relative-import/cwd failure
-was corrected with absolute host paths/re-anchoring; its underlying host cause
-was not established. Source builds/export showed I/O delays, not evidence of an
-OOM. The gate never bypassed an uncertain write or retried a failed data stage.
+The synthetic rehearsal exercised snapshot, staged upgrades, rollback and
+protocol validation. It does not replace the actual-data, security and
+maintenance gates above. Reproduce it using [Build And Clone Rehearsal](#build-and-clone-rehearsal).
 
 One nonfatal 3.12 config-lint warning remains: legacy `prometheus_update_freq`
 is deprecated in favor of `prometheus_service_update_freq`. The shared legacy
@@ -374,46 +328,6 @@ config remains unchanged to preserve the older suite. Review this versioned
 setting with the actual-data promotion. Strict archive checks also reject
 absolute/parent-relative symlinks: inspect any real Sieve layout rather than
 weakening the restore guard to make a backup pass.
-
-Standalone/merged Compose rendering and a real networkless `nginx -t` passed.
-Final merged-config assertions confirmed the selected external clone, no Cyrus
-or JMAP published port and no legacy bind shadowing generated `/etc/imapd.conf`.
-`WEBMAIL_MODE` was independently read back as `robin`.
-Final `python3 -m unittest discover -s .suite/tests -v`: **43 tests, 42 passed,
-one skipped** (the unrelated opt-in whole-suite PostgreSQL/queue Docker drill).
-This includes shell syntax, Python parsing, archive/path/owner/image/volume
-guards and regression tests for all three service issues. Tracked helper
-`git diff --check` passed; branch remains `master` and all work is uncommitted.
-
-### Changed Paths For Parent Review
-
-Only `robin-auth.sh` modifies an existing tracked file; the other paths are new.
-Its change moves the password from `jq` process arguments to stdin. Input Cyrus
-configs, current Compose defaults and user `.gitignore` remain untouched.
-
-```text
-.suite/cyrus/Dockerfile.jmap
-.suite/cyrus/jmap-entrypoint.sh
-.suite/cyrus/jmap-healthcheck.sh
-.suite/cyrus/offline-upgrade.sh
-.suite/cyrus/probe.py
-.suite/cyrus/rehearsal-auth.py
-.suite/cyrus/rehearsal-legacy.yaml
-.suite/cyrus/rehearsal-mail.py
-.suite/cyrus/rehearsal.yaml
-.suite/cyrus/robin-auth.sh
-.suite/cyrus/run-upgrade-rehearsal.sh
-.suite/cyrus/upgrade.py
-.suite/cyrus/verify-stage.py
-.suite/etc/cyrus/cyrus-jmap.conf
-.suite/etc/cyrus/imapd-jmap.conf
-.suite/etc/jmap-proxy/default.conf.template
-.suite/etc/jmap-proxy/nginx.conf
-.suite/mailbox/cyrus.jmap.public.yaml
-.suite/mailbox/cyrus.jmap.yaml
-.suite/tests/test_cyrus_upgrade.py
-doc/testing/cyrus-jmap-upgrade.md
-```
 
 ## Upstream References
 
