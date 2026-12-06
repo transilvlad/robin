@@ -2,6 +2,12 @@ package com.mimecast.robin.smtp;
 
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
@@ -12,6 +18,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,6 +40,43 @@ class EmailReceiptTest {
         connection.getSession().setFriendAddr("127.0.0.1");
 
         return connection;
+    }
+
+    @Test
+    void receiptAuditsAcceptedAuthBeforeItsSeparateDisconnectSummary() {
+        Logger logger = (Logger) LogManager.getLogger("com.mimecast.robin.audit");
+        List<String> records = new ArrayList<>();
+        AbstractAppender appender = new AbstractAppender("receipt-auth-audit-test", null, null,
+                true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                records.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        Level previousLevel = logger.getLevel();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.INFO);
+        try {
+            ConnectionMock connection = getConnection(new StringBuilder(
+                    "EHLO example.com\r\n" +
+                    "AUTH PLAIN AHRvbnlAZXhhbXBsZS5jb20Ac3Rhcms=\r\n" +
+                    "QUIT\r\n"));
+            connection.getSession().setSecurePort(true).setStartTls(true);
+
+            new EmailReceipt(connection).run();
+
+            assertTrue(connection.getOutput().contains(SmtpResponses.AUTH_SUCCESS_235));
+            assertEquals(2, records.size());
+            assertTrue(records.getFirst().startsWith(
+                    "event=authentication_success protocol=smtp remote_ip=127.0.0.1 username=\"tony@example.com\""));
+            assertTrue(records.getLast().startsWith("event=connection_outcome "));
+            assertTrue(records.getLast().contains("authenticated=true"));
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
     }
 
     @Test

@@ -8,6 +8,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -19,11 +20,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Collects bounded SMTP lifecycle data and emits one structured record per completed
- * message and connection.
+ * message and connection, plus credential verification successes after admission.
  */
 public final class SmtpAuditContext {
     private static final Logger AUDIT_LOG = LogManager.getLogger("com.mimecast.robin.audit");
     private static final Gson GSON = new Gson();
+    private static final int MAX_USERNAME_CODE_POINTS = 256;
 
     private final long connectionStartedNanos = System.nanoTime();
     private final String listener;
@@ -78,6 +80,31 @@ public final class SmtpAuditContext {
     public synchronized void setException(Throwable error) {
         terminationReason = "exception";
         exceptionType = error == null ? "" : value(error.getClass().getSimpleName());
+    }
+
+    /**
+     * Emits a credential verification success after submission admission, independently
+     * of the eventual connection outcome. The caller supplies the verified identity.
+     *
+     * @param session Accepted SMTP server session.
+     * @param username Verified username, normalized only as required by its backend.
+     * @param authMethod Accepted SMTP authentication mechanism.
+     */
+    public void recordAuthenticationSuccess(Session session, String username, String authMethod) {
+        if (!session.isAuth() || username == null) {
+            return;
+        }
+        int end = username.offsetByCodePoints(0,
+                Math.min(MAX_USERNAME_CODE_POINTS, username.codePointCount(0, username.length())));
+        AUDIT_LOG.info(
+                "event=authentication_success protocol=smtp remote_ip={} username={} auth_method={} "
+                        + "observed_at={} session_uid={}{}",
+                authenticationToken(session.getFriendAddr(), 64),
+                quotedUsername(username.substring(0, end)),
+                authenticationToken(authMethod, 32),
+                Instant.now(),
+                authenticationToken(session.getUID(), 64),
+                end < username.length() ? " username_truncated=true" : "");
     }
 
     /**
@@ -307,5 +334,34 @@ public final class SmtpAuditContext {
             return "";
         }
         return input.replaceAll("[^A-Za-z0-9._,:@+/-]", "_");
+    }
+
+    private static String authenticationToken(String input, int limit) {
+        if (input == null) {
+            return "";
+        }
+        return input.substring(0, Math.min(input.length(), limit)).replaceAll("[^A-Za-z0-9._:%-]", "_");
+    }
+
+    private static String quotedUsername(String username) {
+        StringBuilder quoted = new StringBuilder("\"");
+        for (int i = 0; i < username.length(); i++) {
+            char c = username.charAt(i);
+            switch (c) {
+                case '"' -> quoted.append("\\\"");
+                case '\\' -> quoted.append("\\\\");
+                case '\n' -> quoted.append("\\n");
+                case '\r' -> quoted.append("\\r");
+                case '\t' -> quoted.append("\\t");
+                default -> {
+                    if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029') {
+                        quoted.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        quoted.append(c);
+                    }
+                }
+            }
+        }
+        return quoted.append('"').toString();
     }
 }

@@ -1,6 +1,7 @@
 package com.mimecast.robin.smtp.audit;
 
 import com.mimecast.robin.metrics.MetricsRegistry;
+import com.google.gson.Gson;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 import com.mimecast.robin.smtp.session.Session;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -196,6 +198,92 @@ class SmtpAuditContextTest {
             assertTrue(deferredRecord.contains("outcome=temp_rejected"));
             assertTrue(deferredRecord.contains("smtp_status=451"));
             assertTrue(deferredRecord.contains("\"state\":\"failed\""));
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void authenticationSuccess_isImmediateSingleLineAndPreservesQuotedIdentity() {
+        Logger logger = (Logger) LogManager.getLogger("com.mimecast.robin.audit");
+        CapturingAppender appender = new CapturingAppender();
+        Level previousLevel = logger.getLevel();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.INFO);
+        try {
+            String username = "Name +\"quoted\"\\=\t\r\n\u0085\u2028\u2029\u00e9@example.com";
+            Session session = new Session();
+            session.setFriendAddr("fe80::1%4").setUsername(username).setPassword("audit-secret");
+            SmtpAuditContext context = new SmtpAuditContext("submission");
+            context.recordAuthenticationSuccess(session, username, "PLAIN");
+            assertTrue(appender.messages().isEmpty());
+
+            Instant before = Instant.now();
+            session.setAuth(true);
+            context.recordAuthenticationSuccess(session, username, "PLAIN");
+            Instant after = Instant.now();
+
+            assertEquals(1, appender.messages().size());
+            String record = appender.messages().getFirst();
+            assertTrue(record.startsWith("event=authentication_success protocol=smtp remote_ip=fe80::1%4 "));
+            assertEquals(username, new Gson().fromJson(record.substring(
+                    record.indexOf("username=") + 9, record.indexOf(" auth_method=")), String.class));
+            Instant observed = Instant.parse(record.substring(record.indexOf("observed_at=") + 12,
+                    record.indexOf(" session_uid=")));
+            assertFalse(observed.isBefore(before));
+            assertFalse(observed.isAfter(after));
+            assertTrue(record.endsWith("session_uid=" + session.getUID()));
+            assertFalse(record.contains("audit-secret"));
+            assertFalse(record.contains("username_truncated"));
+            assertFalse(record.chars().anyMatch(c -> Character.isISOControl(c) || c == 0x2028 || c == 0x2029));
+
+            context.recordConnection(session);
+            assertEquals(2, appender.messages().size());
+            assertTrue(appender.messages().getLast().startsWith("event=connection_outcome "));
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void authenticationSuccess_boundsIdentityWithoutSplittingUnicodeAndMarksTruncation() {
+        Logger logger = (Logger) LogManager.getLogger("com.mimecast.robin.audit");
+        CapturingAppender appender = new CapturingAppender();
+        Level previousLevel = logger.getLevel();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.INFO);
+        try {
+            Session session = new Session().setAuth(true);
+            session.setFriendAddr("x".repeat(100));
+            SmtpAuditContext context = new SmtpAuditContext("submission");
+            String atLimit = "a".repeat(255) + "\ud83d\ude00";
+            context.recordAuthenticationSuccess(session, atLimit, "PLAIN");
+            context.recordAuthenticationSuccess(session, atLimit + "extra", "LOGIN");
+
+            assertEquals(2, appender.messages().size());
+            for (String record : appender.messages()) {
+                assertEquals(atLimit, new Gson().fromJson(record.substring(
+                        record.indexOf("username=") + 9, record.indexOf(" auth_method=")), String.class));
+                assertTrue(record.contains("remote_ip=" + "x".repeat(64) + " username="));
+                assertTrue(record.length() < 2000);
+            }
+            assertFalse(appender.messages().getFirst().contains("username_truncated"));
+            assertTrue(appender.messages().getLast().endsWith(" username_truncated=true"));
+
+            context.recordAuthenticationSuccess(session, "\u0001".repeat(257), "L".repeat(100) + "\n");
+            String escaped = appender.messages().getLast();
+            assertEquals("\u0001".repeat(256), new Gson().fromJson(escaped.substring(
+                    escaped.indexOf("username=") + 9, escaped.indexOf(" auth_method=")), String.class));
+            assertTrue(escaped.contains("auth_method=" + "L".repeat(32) + " observed_at="));
+            assertTrue(escaped.endsWith(" username_truncated=true"));
+            assertTrue(escaped.length() < 2000);
+            assertFalse(escaped.chars().anyMatch(Character::isISOControl));
         } finally {
             logger.removeAppender(appender);
             logger.setLevel(previousLevel);

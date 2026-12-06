@@ -42,6 +42,40 @@ External applications may set this JVM property from their own settings, but
 Robin does not itself synchronize an `MTA.SkipFromValidation` ApplicationSettings
 key.
 
+SMTP authentication audit
+-------------------------
+Accepted server-side SMTP AUTH emits an INFO record through
+`com.mimecast.robin.audit` after credentials are verified and submission admission
+is allowed, before the `235` response is written. SQL, Dovecot SASL, and configured
+test users share this path. Each accepted AUTH emits one record; failed,
+admission-denied, repeated AUTH on an authenticated connection, anonymous, and
+unrelated connections do not emit authentication-success records.
+
+The message portion of the existing Log4j line is:
+
+```text
+event=authentication_success protocol=smtp remote_ip=192.0.2.1 username="tony@example.com" auth_method=PLAIN observed_at=2026-12-06T13:36:27.937Z session_uid=01234567-89ab-cdef-0123-456789abcdef
+```
+
+`remote_ip` is the literal peer address (IPv4 or IPv6), not reverse DNS.
+`observed_at` is the UTC RFC3339 instant of authentication admission, not disconnect.
+`auth_method` is the accepted SMTP mechanism (`PLAIN` or `LOGIN`).
+SQL uses the existing trimmed, lower-case lookup identity; configured users use
+the exact matched name. Dovecot's boolean authentication API does not expose a
+canonical returned user, so its record preserves the verified supplied name.
+This audit does not change the session's username or authentication behavior.
+
+The username is a double-quoted logfmt string with JSON-compatible escapes for
+quotes, backslashes, controls, and line separators. Decode escapes rather than
+splitting on spaces; case, Unicode, and special characters are preserved.
+Names are capped at 256 Unicode code points without splitting surrogate pairs.
+Oversized names append `username_truncated=true`; consumers must not treat that
+prefix as a complete identity. Peer address and session UID tokens are capped at
+64 characters, and the mechanism at 32. Passwords, AUTH payloads, and tokens are
+not included. Restrict access and retention because usernames and IPs identify users.
+
+`connection_outcome` remains a disconnect summary, not a mailbox sign-in event.
+
 Configuration Reload
 --------------------
 Configuration can be reloaded without restarting the server via the service API.

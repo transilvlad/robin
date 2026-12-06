@@ -6,6 +6,7 @@ import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Extensions;
 import com.mimecast.robin.sasl.DovecotSaslAuthNative;
 import com.mimecast.robin.sasl.SqlAuthProvider;
+import com.mimecast.robin.sasl.SqlUserLookup;
 import com.mimecast.robin.smtp.SmtpResponses;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.EmailDirection;
@@ -95,11 +96,8 @@ public class ServerAuth extends ServerProcessor {
                     }
                     try {
                         if (sqlAuth.authenticate(connection.getSession().getUsername(), connection.getSession().getPassword())) {
-                            if (!SubmissionLimits.allowAuthentication(connection, true)) return false;
-                            connection.getSession().setAuth(true);
-                            connection.getSession().setDirection(EmailDirection.OUTBOUND);
-                            connection.write(SmtpResponses.AUTH_SUCCESS_235);
-                            return true;
+                            return acceptAuthentication(connection, authVerb.getType(),
+                                    SqlUserLookup.normalize(connection.getSession().getUsername()));
                         } else {
                             return SubmissionLimits.authenticationFailed(connection);
                         }
@@ -120,11 +118,8 @@ public class ServerAuth extends ServerProcessor {
                                 connection.getSession().getAddr(),
                                 connection.getSession().getFriendAddr()
                         )) {
-                            if (!SubmissionLimits.allowAuthentication(connection, true)) return false;
-                            connection.getSession().setAuth(true);
-                            connection.getSession().setDirection(EmailDirection.OUTBOUND);
-                            connection.write(SmtpResponses.AUTH_SUCCESS_235);
-                            return true;
+                            return acceptAuthentication(connection, authVerb.getType(),
+                                    connection.getSession().getUsername());
                         } else {
                             return SubmissionLimits.authenticationFailed(connection);
                         }
@@ -135,11 +130,7 @@ public class ServerAuth extends ServerProcessor {
                     // Scenario response.
                     Optional<UserConfig> opt = Config.getServer().getUsers().getUser(connection.getSession().getUsername());
                     if (opt.isPresent() && opt.get().getPass().equals(connection.getSession().getPassword())) {
-                        if (!SubmissionLimits.allowAuthentication(connection, true)) return false;
-                        connection.getSession().setAuth(true);
-                        connection.getSession().setDirection(EmailDirection.OUTBOUND);
-                        connection.write(SmtpResponses.AUTH_SUCCESS_235);
-                        return true;
+                        return acceptAuthentication(connection, authVerb.getType(), opt.get().getName());
                     } else {
                         return SubmissionLimits.authenticationFailed(connection);
                     }
@@ -155,6 +146,17 @@ public class ServerAuth extends ServerProcessor {
 
         connection.write(SmtpResponses.UNRECOGNIZED_AUTH_504);
         return false;
+    }
+
+    private boolean acceptAuthentication(Connection connection, String authMethod, String username) throws IOException {
+        if (!SubmissionLimits.allowAuthentication(connection, true)) return false;
+        connection.getSession().setAuth(true);
+        connection.getSession().setDirection(EmailDirection.OUTBOUND);
+        if (connection.getSmtpAuditContext() != null) {
+            connection.getSmtpAuditContext().recordAuthenticationSuccess(connection.getSession(), username, authMethod);
+        }
+        connection.write(SmtpResponses.AUTH_SUCCESS_235);
+        return true;
     }
 
     /**
