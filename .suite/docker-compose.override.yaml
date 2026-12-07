@@ -23,5 +23,7 @@ services:
   suite-admin-agent:
     environment:
       - ROBIN_AGENT_ROBIN_LOG_DIR=/logs/robin
+      - ROBIN_AGENT_ROBIN_LOG_FILE=/logs/robin/robin.log
+      - ROBIN_AGENT_HOST_SECURITY=1
     volumes:
       - ../log:/logs:ro
