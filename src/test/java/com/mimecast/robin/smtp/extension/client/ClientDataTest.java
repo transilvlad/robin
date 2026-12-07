@@ -7,6 +7,7 @@ import com.mimecast.robin.smtp.transaction.EnvelopeTransactionList;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
@@ -15,10 +16,80 @@ import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.SocketException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClientDataTest {
+
+    @ParameterizedTest
+    @CsvSource({"false, 451", "false, 552", "true, 451", "true, 552"})
+    void recordsEarlyDataRejectionWhenSocketWriteFails(boolean atTerminator, String code) throws Exception {
+        var connection = new ConnectionMock(new StringBuilder("354 Go\r\n" + code + " Upload rejected\r\n")) {
+            @Override
+            public void stream(com.mimecast.robin.smtp.io.LineInputStream input, int slowBytes, int slowWait)
+                    throws IOException {
+                if (!atTerminator) throw new SocketException("Broken pipe");
+                super.stream(input, slowBytes, slowWait);
+            }
+
+            @Override
+            public void write(String line) throws IOException {
+                if (line.equals(".")) throw new SocketException("Broken pipe");
+                super.write(line);
+            }
+        };
+        connection.getSession().addEnvelope(new MessageEnvelope().setMessage("Oversized body"));
+        var transactions = new EnvelopeTransactionList();
+        connection.getSession().getSessionTransactionList().addEnvelope(transactions);
+
+        assertFalse(new ClientData().process(connection));
+        assertTrue(transactions.getData().isError());
+        assertEquals(code, transactions.getData().getResponseCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "250 Not a valid acceptance of a partial upload\r\n"})
+    void socketWriteFailureWithoutRejectionIsNotReportedAsSuccess(String response) throws Exception {
+        var failure = new SocketException("Broken pipe");
+        var connection = new ConnectionMock(new StringBuilder("354 Go\r\n" + response)) {
+            @Override
+            public void stream(com.mimecast.robin.smtp.io.LineInputStream input, int slowBytes, int slowWait)
+                    throws IOException {
+                throw failure;
+            }
+        };
+        connection.getSession().addEnvelope(new MessageEnvelope().setMessage("Partial body"));
+        var transactions = new EnvelopeTransactionList();
+        connection.getSession().getSessionTransactionList().addEnvelope(transactions);
+
+        assertSame(failure, assertThrows(SocketException.class, () -> new ClientData().process(connection)));
+        assertTrue(transactions.getData().isError());
+    }
+
+    @Test
+    void preservesWriteAndReadFailuresWhenNoRejectionCanBeRead() {
+        var writeFailure = new SocketException("Broken pipe");
+        var readFailure = new IOException("Connection reset");
+        var connection = new ConnectionMock(new StringBuilder("354 Go\r\n")) {
+            @Override
+            public void stream(com.mimecast.robin.smtp.io.LineInputStream input, int slowBytes, int slowWait)
+                    throws IOException {
+                throw writeFailure;
+            }
+
+            @Override
+            public String read(String code) throws IOException {
+                if (code.equals("250")) throw readFailure;
+                return super.read(code);
+            }
+        };
+        connection.getSession().addEnvelope(new MessageEnvelope().setMessage("Partial body"));
+        connection.getSession().getSessionTransactionList().addEnvelope(new EnvelopeTransactionList());
+
+        assertSame(writeFailure, assertThrows(SocketException.class, () -> new ClientData().process(connection)));
+        assertArrayEquals(new Throwable[]{readFailure}, writeFailure.getSuppressed());
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

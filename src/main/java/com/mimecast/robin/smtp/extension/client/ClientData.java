@@ -13,6 +13,7 @@ import com.mimecast.robin.util.StreamUtils;
 import org.apache.commons.io.input.BoundedInputStream;
 
 import java.io.*;
+import java.net.SocketException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -158,11 +159,15 @@ public class ClientData extends ClientProcessor {
                         .get();
             }
 
-            connection.stream(
-                    new MagicInputStream(inputStream, envelope),
-                    envelope.getSlowBytes(),
-                    envelope.getSlowWait()
-            );
+            try {
+                connection.stream(
+                        new MagicInputStream(inputStream, envelope),
+                        envelope.getSlowBytes(),
+                        envelope.getSlowWait()
+                );
+            } catch (SocketException e) {
+                return readInterruptedDataResponse(write, e);
+            }
         }
 
         // Terminate before dot.
@@ -173,7 +178,11 @@ public class ClientData extends ClientProcessor {
         }
 
         log.debug("Sending [CRLF].[CRLF]");
-        connection.write(".");
+        try {
+            connection.write(".");
+        } catch (SocketException e) {
+            return readInterruptedDataResponse(write, e);
+        }
 
         // Terminate after dot.
         if (envelope.isTerminateAfterDot()) {
@@ -183,6 +192,23 @@ public class ClientData extends ClientProcessor {
         }
 
         return readFinalResponses(write, write);
+    }
+
+    private boolean readInterruptedDataResponse(String command, SocketException failure) throws IOException {
+        try {
+            // A server can reject an oversized upload before the client finishes writing it.
+            String response = connection.read("250");
+            envelopeTransactions.addTransaction(command, command, response, true);
+            if (response.startsWith("4") || response.startsWith("5")) {
+                log.info("DATA upload interrupted by server rejection: {}", response);
+                return false;
+            }
+        } catch (IOException readFailure) {
+            failure.addSuppressed(readFailure);
+        } finally {
+            connection.close();
+        }
+        throw failure;
     }
 
     private boolean readFinalResponses(String command, String payload) throws IOException {

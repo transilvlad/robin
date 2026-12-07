@@ -98,6 +98,10 @@ _Only one may be used at the same time (Order of priority)._
 - `terminateBeforeDot` - _(Boolean)_ [default: false] Terminates connection right before transferring _DATA_ terminator &lt;CRLF&gt;.&lt;CRLF&gt;.
 - `terminateAfterDot` - _(Boolean)_ [default: false] Terminates connection right after transferring _DATA_ terminator &lt;CRLF&gt;.&lt;CRLF&gt;.
 
+If the server rejects an upload before the client finishes writing it, the client
+records an available 4xx/5xx reply as the failed `DATA` transaction and closes the
+connection. If no rejection can be read, the socket error remains a delivery error.
+
 
 ##### Speed
 - `slowBytes` - _(Integer, Bytes)_ [default: 1, min: 128]  Write delay every n number of bytes.
