@@ -1,13 +1,11 @@
 name: Dependabot auto-merge
 
 on:
-  pull_request_target:
-    branches:
-      - master
+  workflow_run:
+    workflows:
+      - Java CI with Maven
     types:
-      - opened
-      - reopened
-      - synchronize
+      - completed
 
 permissions:
   contents: write
@@ -15,20 +13,38 @@ permissions:
 
 jobs:
   enable-auto-merge:
-    if: github.actor == 'dependabot[bot]'
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
 
     steps:
-      - name: Fetch Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v2
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Enable auto-merge for patch and minor updates
-        if: contains(fromJson('["version-update:semver-patch","version-update:semver-minor"]'), steps.metadata.outputs.update-type)
-        uses: peter-evans/enable-pull-request-automerge@v3
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          pull-request-number: ${{ github.event.pull_request.number }}
-          merge-method: squash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          # Never check out or execute PR code in this privileged workflow.
+          number=$(gh pr list --head "$HEAD_BRANCH" --base master \
+            --author 'app/dependabot' --state open --json number,headRefOid \
+            --jq '.[] | select(.headRefOid == env.HEAD_SHA) | .number')
+          if [ -z "$number" ]; then
+            echo "No matching open Dependabot PR at the tested revision."
+            exit 0
+          fi
+
+          eligible=$(gh api "repos/$GH_REPO/commits/$HEAD_SHA" --jq '
+            select(.author.login == "dependabot[bot]" and .commit.verification.verified) |
+            [.commit.message | scan("(?m)^  update-type: ([^\r\n]+)") | .[0]] |
+            length > 0 and all(. == "version-update:semver-patch" or . == "version-update:semver-minor")')
+          if [ "$eligible" != "true" ]; then
+            echo "Not a verified Dependabot patch/minor update; leaving for manual review."
+            exit 0
+          fi
+
+          gh pr merge "$number" --auto --squash --match-head-commit "$HEAD_SHA"
