@@ -1,6 +1,8 @@
 package com.mimecast.robin.smtp;
 
+import com.mimecast.robin.config.server.RblConfig;
 import com.mimecast.robin.main.Foundation;
+import com.mimecast.robin.scanners.rbl.RblResult;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
@@ -20,6 +22,7 @@ import javax.naming.ConfigurationException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -180,6 +183,21 @@ class EmailReceiptTest {
                 System.setProperty("mta.skipfromvalidation", previousOverride);
             }
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void listedClientIsRefusedOnlyWhenRblRejectIsEnabled(boolean rejectEnabled) {
+        ConnectionMock connection = getConnection(new StringBuilder());
+        RblConfig rbl = new RblConfig(Map.of(
+                "enabled", true, "rejectEnabled", rejectEnabled, "providers", List.of("rbl.test")));
+
+        boolean reputable = new EmailReceipt(connection).isReputableIp(rbl,
+                (ip, providers, timeout) -> List.of(new RblResult(ip, "rbl.test", true, List.of("127.0.0.2"))));
+
+        assertEquals(!rejectEnabled, reputable);
+        assertTrue(connection.getSession().isFriendInRbl());
+        assertEquals("rbl.test", connection.getSession().getFriendRbl());
     }
 
     @Test

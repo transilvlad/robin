@@ -1,6 +1,7 @@
 package com.mimecast.robin.smtp;
 
 import com.mimecast.robin.config.server.ListenerConfig;
+import com.mimecast.robin.config.server.RblConfig;
 import com.mimecast.robin.config.server.WebhookConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Extensions;
@@ -248,24 +249,45 @@ public class EmailReceipt implements Runnable {
     }
 
     /**
+     * RBL lookup used by the receipt; replaceable in tests.
+     */
+    @FunctionalInterface
+    interface RblLookup {
+        List<RblResult> check(String ip, List<String> providers, int timeoutSeconds);
+    }
+
+    /**
      * Performs RBL check on client IP.
      *
-     * @return true if blacklist check passed or not enabled, false if blacklisted.
+     * @return false only if the client is listed and rejection is enabled.
      */
     private boolean isReputableIp() {
+        return isReputableIp(Config.getServer().getRblConfig(), RblChecker::checkIpAgainstRbls);
+    }
+
+    /**
+     * Performs RBL check on client IP and records the result in the session.
+     * <p>A listed client is only refused when rejectEnabled is set; otherwise the
+     * result is recorded for webhooks and later processing.
+     *
+     * @param rblConfig RBL configuration.
+     * @param lookup    RBL lookup.
+     * @return false only if the client is listed and rejection is enabled.
+     */
+    boolean isReputableIp(RblConfig rblConfig, RblLookup lookup) {
         String clientIp = connection.getSession().getFriendAddr();
         boolean isBlacklisted = false;
         String blacklistingRbl = null;
 
         // Only perform RBL check if enabled in configuration.
-        if (Config.getServer().getRblConfig().isEnabled()) {
+        if (rblConfig.isEnabled()) {
             log.debug("Checking IP {} against RBL lists", clientIp);
 
-            List<String> rblProviders = Config.getServer().getRblConfig().getProviders();
-            int timeoutSeconds = Config.getServer().getRblConfig().getTimeoutSeconds();
+            List<String> rblProviders = rblConfig.getProviders();
+            int timeoutSeconds = rblConfig.getTimeoutSeconds();
 
             // Check the client IP against configured RBL providers.
-            List<RblResult> results = RblChecker.checkIpAgainstRbls(clientIp, rblProviders, timeoutSeconds);
+            List<RblResult> results = lookup.check(clientIp, rblProviders, timeoutSeconds);
 
             // Find the first RBL that lists this IP (if any).
             Optional<RblResult> blacklisted = results.stream()
@@ -284,13 +306,13 @@ public class EmailReceipt implements Runnable {
                 .setFriendInRbl(isBlacklisted)
                 .setFriendRbl(blacklistingRbl);
 
-        // Send appropriate greeting or rejection based on RBL status and enablement.
-        if (isBlacklisted && Config.getServer().getRblConfig().isRejectEnabled()) {
+        if (isBlacklisted && rblConfig.isRejectEnabled()) {
             // Track rejected connections due to RBL listing.
             SmtpMetrics.incrementEmailRblRejection();
+            return false;
         }
 
-        return !isBlacklisted;
+        return true;
     }
 
     /**
