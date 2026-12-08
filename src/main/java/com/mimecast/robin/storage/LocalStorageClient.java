@@ -14,6 +14,7 @@ import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.MessageSource;
 import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 import com.mimecast.robin.smtp.SmtpResponses;
+import com.mimecast.robin.smtp.audit.SecurityRecordWriter;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.smtp.security.SenderAuthorization;
@@ -222,6 +223,12 @@ public class LocalStorageClient implements StorageClient {
                 try (InputStream input = envelope != null
                         ? envelope.openMessageStream() : Files.newInputStream(Path.of(getFile()))) {
                     HeaderFraming.validate(input);
+                }
+
+                if (envelope != null && !SecurityRecordWriter.begin(connection, envelope,
+                        connection.getMessageProtocol())) {
+                    discardRejectedReceipt();
+                    return false;
                 }
 
                 boolean parseHeadersOnly = shouldParseHeadersOnly(envelope);

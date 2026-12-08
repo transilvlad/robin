@@ -7,6 +7,8 @@ Outside configured scenarios everything is accepted.
 Configuration
 -------------
 Server core configuration lives in `server.json5`.
+Optional per-message security recording is configured there; see
+[Per-message security records](../features/security-record.md).
 
 ### TLS
 

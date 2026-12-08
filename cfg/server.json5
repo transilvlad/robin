@@ -173,6 +173,22 @@
     spam: true                   // X-Spam-Status, X-Spam-Score and X-Spam-Flag from the Rspamd scan.
   },
 
+  // Optional per-message security result recording. Disabled by default.
+  securityRecord: {
+    onFailure: "continue", // continue, defer or reject
+    pgsql: {
+      enabled: false,
+      jdbcUrl: "jdbc:postgresql://localhost:5432/robin",
+      username: "robin",
+      // When enabled, use: "{$secret:ROBIN_SECURITY_DB_PASSWORD}"
+      // password: "{$secret:ROBIN_SECURITY_DB_PASSWORD}",
+      tableName: "robin_security_record",
+      retentionMonths: 12,
+      maxPoolSize: 4,
+      writeTimeoutMillis: 5000
+    }
+  },
+
   // PEM certificate file path (alternative to JKS keystore).
   // If both pemCert and pemKey are set, they take precedence over keystore.
   pemCert: "",

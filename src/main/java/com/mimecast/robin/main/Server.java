@@ -13,6 +13,7 @@ import com.mimecast.robin.queue.RelayQueueService;
 import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.scanners.DkimSigningLookup;
 import com.mimecast.robin.smtp.SmtpListener;
+import com.mimecast.robin.smtp.audit.SecurityRecordWriter;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 import com.mimecast.robin.smtp.security.ConnectionStoreFactory;
 import com.mimecast.robin.smtp.security.ConnectionTracker;
@@ -220,6 +221,9 @@ public class Server extends Foundation {
         // Fail before queue workers or listeners start when required SQL auth is unavailable.
         initializeSqlAuthentication(Config.getServer());
 
+        // Reject invalid security record settings before mail is accepted; the database may still be down.
+        SecurityRecordWriter.start();
+
         // Validate persisted work before storage cleanup can remove message files.
         PersistentQueue.getInstance();
 
@@ -374,6 +378,9 @@ public class Server extends Foundation {
             if (lmtpPool != null) {
                 lmtpPool.close();
             }
+
+            // Flush security records before shared pools close.
+            SecurityRecordWriter.close();
 
             // Close shared DataSource if initialized.
             try {

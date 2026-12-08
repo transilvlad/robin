@@ -105,6 +105,9 @@ public class ServerData extends ServerProcessor {
         boolean blackholed = envelope != null && envelope.isBlackholed();
         boolean terminalMessage = verb.getKey().equals("data")
                 || (verb.getKey().equals("bdat") && new BdatVerb(verb).isLast());
+        if (terminalMessage) {
+            connection.startMessage(verb.getKey().toLowerCase(java.util.Locale.ROOT));
+        }
 
         try {
             if (verb.getKey().equals("bdat")) {

@@ -11,6 +11,8 @@ import com.mimecast.robin.smtp.EmailDelivery;
 import com.mimecast.robin.smtp.EmailReceipt;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.audit.SmtpAuditContext;
+import com.mimecast.robin.smtp.audit.SecurityRecord;
+import com.mimecast.robin.smtp.audit.SecurityRecordWriter;
 import com.mimecast.robin.smtp.io.LineInputStream;
 import com.mimecast.robin.smtp.security.SecurityPolicy;
 import com.mimecast.robin.smtp.session.Session;
@@ -59,6 +61,9 @@ public class Connection extends SmtpFoundation {
      * SMTP server audit context. Null for outbound client connections.
      */
     private SmtpAuditContext smtpAuditContext;
+    private SecurityRecord pendingSecurityRecord;
+    private String messageProtocol = "smtp";
+    private int lastSmtpStatus;
 
     /**
      * [Client] Constructs a new Connection instance with given Session.
@@ -210,14 +215,43 @@ public class Connection extends SmtpFoundation {
             smtpAuditContext.recordMessage(
                     session, envelope, protocol, successfulOutcome, processed, bytes, durationMillis);
         }
+        SecurityRecordWriter.complete(this, envelope, protocol, successfulOutcome, processed,
+                lastSmtpStatus, bytes, durationMillis);
+    }
+
+    public void setPendingSecurityRecord(SecurityRecord record) {
+        pendingSecurityRecord = record;
+    }
+
+    public SecurityRecord getPendingSecurityRecord() {
+        return pendingSecurityRecord;
+    }
+
+    /**
+     * Marks the start of a terminal DATA or BDAT command so its own reply status is recorded.
+     */
+    public void startMessage(String protocol) {
+        messageProtocol = protocol == null || protocol.isBlank() ? "smtp" : protocol;
+        lastSmtpStatus = 0;
+    }
+
+    public String getMessageProtocol() {
+        return messageProtocol;
     }
 
     @Override
     public void write(byte[] bytes) throws IOException {
         super.write(bytes);
+        if (bytes != null && bytes.length >= 3 && isDigit(bytes[0]) && isDigit(bytes[1]) && isDigit(bytes[2])) {
+            lastSmtpStatus = (bytes[0] - '0') * 100 + (bytes[1] - '0') * 10 + (bytes[2] - '0');
+        }
         if (smtpAuditContext != null) {
             smtpAuditContext.recordResponse(bytes);
         }
+    }
+
+    private static boolean isDigit(byte value) {
+        return value >= '0' && value <= '9';
     }
 
     /**

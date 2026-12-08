@@ -28,6 +28,8 @@ public final class SmtpMetrics {
     private static volatile Counter emailScannerRejectionCounter;
     private static volatile Counter emailScannerDeferralCounter;
     private static volatile Counter emailScannerFailureCounter;
+    private static volatile Counter securityRecordFailureCounter;
+    private static volatile Counter securityRecordDroppedCounter;
     private static volatile Counter dosRateLimitRejectionCounter;
     private static volatile Counter dosConnectionLimitRejectionCounter;
     private static volatile Counter dosTarpitCounter;
@@ -131,6 +133,16 @@ public final class SmtpMetrics {
      */
     public static void incrementEmailScannerFailure() {
         incrementCounter(() -> emailScannerFailureCounter, "email scanner failure counter");
+    }
+
+    public static void incrementSecurityRecordFailure() {
+        incrementCounter(() -> securityRecordFailureCounter, "security record failure counter");
+    }
+
+    public static void incrementSecurityRecordDropped(int count) {
+        if (count > 0) {
+            incrementCounter(() -> securityRecordDroppedCounter, "security record dropped counter", count);
+        }
     }
 
     /**
@@ -373,6 +385,10 @@ public final class SmtpMetrics {
      * @param counterName     Name of the counter for logging purposes
      */
     private static void incrementCounter(Supplier<Counter> counterSupplier, String counterName) {
+        incrementCounter(counterSupplier, counterName, 1);
+    }
+
+    private static void incrementCounter(Supplier<Counter> counterSupplier, String counterName, double amount) {
         try {
             Counter counter = counterSupplier.get();
             if (counter == null) {
@@ -385,7 +401,7 @@ public final class SmtpMetrics {
                 }
             }
             if (counter != null) {
-                counter.increment();
+                counter.increment(amount);
             }
         } catch (Exception e) {
             log.warn("Failed to increment {}: {}", counterName, e.getMessage());
@@ -438,6 +454,14 @@ public final class SmtpMetrics {
 
         emailScannerFailureCounter = Counter.builder("robin.email.scanner.failure")
                 .description("Number of external scanner stages without a usable result")
+                .register(registry);
+
+        securityRecordFailureCounter = Counter.builder("robin.security.record.failure")
+                .description("Number of messages whose security record could not be started")
+                .register(registry);
+
+        securityRecordDroppedCounter = Counter.builder("robin.security.record.dropped")
+                .description("Number of security record operations dropped")
                 .register(registry);
 
         dosRateLimitRejectionCounter = Counter.builder("robin.dos.ratelimit.rejection")
@@ -501,6 +525,8 @@ public final class SmtpMetrics {
         emailScannerRejectionCounter = null;
         emailScannerDeferralCounter = null;
         emailScannerFailureCounter = null;
+        securityRecordFailureCounter = null;
+        securityRecordDroppedCounter = null;
         dosRateLimitRejectionCounter = null;
         dosConnectionLimitRejectionCounter = null;
         dosTarpitCounter = null;

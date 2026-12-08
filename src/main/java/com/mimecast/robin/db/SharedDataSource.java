@@ -41,6 +41,16 @@ public final class SharedDataSource {
      */
     public static synchronized HikariDataSource getDataSource(String poolName, String jdbcUrl,
                                                                String user, String password, int maxPoolSize) {
+        return getDataSource(poolName, jdbcUrl, user, password, maxPoolSize, 30000, 1);
+    }
+
+    /**
+     * Gets or creates a named shared Hikari pool with explicit startup and borrow timeouts.
+     */
+    public static synchronized HikariDataSource getDataSource(String poolName, String jdbcUrl,
+                                                               String user, String password, int maxPoolSize,
+                                                               long connectionTimeoutMillis,
+                                                               long initializationFailTimeoutMillis) {
         String name = poolName == null || poolName.isBlank() ? DEFAULT_POOL : poolName;
         HikariDataSource existing = DATA_SOURCES.get(name);
         if (existing != null) {
@@ -53,6 +63,8 @@ public final class SharedDataSource {
             cfg.setUsername(user);
             cfg.setPassword(password);
             cfg.setMaximumPoolSize(Math.max(1, maxPoolSize));
+            cfg.setConnectionTimeout(Math.max(250, connectionTimeoutMillis));
+            cfg.setInitializationFailTimeout(initializationFailTimeoutMillis);
             cfg.setPoolName(name);
 
             HikariDataSource dataSource = new HikariDataSource(cfg);

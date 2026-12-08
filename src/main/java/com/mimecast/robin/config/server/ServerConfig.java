@@ -514,6 +514,15 @@ public class ServerConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets per-message security record configuration.
+     *
+     * @return SecurityRecordConfig instance.
+     */
+    public SecurityRecordConfig getSecurityRecord() {
+        return new SecurityRecordConfig(getMapProperty("securityRecord"));
+    }
+
+    /**
      * Gets relay config.
      *
      * @return BasicConfig instance.
