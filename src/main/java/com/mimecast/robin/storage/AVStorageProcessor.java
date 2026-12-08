@@ -6,27 +6,38 @@ import com.mimecast.robin.mime.EmailParser;
 import com.mimecast.robin.mime.parts.FileMimePart;
 import com.mimecast.robin.mime.parts.MimePart;
 import com.mimecast.robin.scanners.ClamAVClient;
+import com.mimecast.robin.scanners.RspamdMessageMutations;
+import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.SmtpResponses;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Storage processor for antivirus scanning using ClamAV.
  */
 public class AVStorageProcessor extends AbstractStorageProcessor {
     private static final Logger log = LogManager.getLogger(AVStorageProcessor.class);
+
+    /**
+     * Header carrying the ClamAV verdict when {@code onVirus} is {@code tag}.
+     */
+    public static final String TAG_HEADER = "X-Scanner-ClamAV";
+    private static final int MAX_TAGGED_SIGNATURES = 10;
 
     /**
      * Processes the email for antivirus scanning using ClamAV.
@@ -42,6 +53,7 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
 
         if (clamAVConfig.getBooleanProperty("enabled")) {
             String onFailure = ScannerFailurePolicy.validate(clamAVConfig.getStringProperty("onFailure", "defer"));
+            String onVirus = clamAVConfig.getStringProperty("onVirus", "reject").toLowerCase(Locale.ROOT);
             ClamAVClient clamAVClient = new ClamAVClient(
                     clamAVConfig.getStringProperty("host", "localhost"),
                     Math.toIntExact(clamAVConfig.getLongProperty("port", 3310L)),
@@ -49,13 +61,15 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
             );
 
             var envelope = connection.getSession().getEnvelopes().getLast();
+            Set<String> signatures = new LinkedHashSet<>();
             try {
                 // Scan the entire email with ClamAV, streaming to avoid buffering it in memory.
                 try (InputStream messageStream = envelope.openMessageStream()) {
                     if (messageStream == null) {
                         throw new IOException("No message source available for antivirus scanning");
                     }
-                    if (!isClean(clamAVClient, messageStream, "RAW", clamAVConfig, connection)) {
+                    if (!isClean(clamAVClient, clamAVClient.isInfected(messageStream), "RAW", onVirus,
+                            connection, signatures)) {
                         return false;
                     }
                 }
@@ -78,7 +92,8 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
                                 partInfo = "unframed " + partInfo;
                             }
 
-                            if (!isClean(clamAVClient, ((FileMimePart) part).getFile(), partInfo, clamAVConfig, connection)) {
+                            boolean infected = clamAVClient.isInfected(((FileMimePart) part).getFile());
+                            if (!isClean(clamAVClient, infected, partInfo, onVirus, connection, signatures)) {
                                 return false;
                             }
                             if (envelope.isBlackholed()) {
@@ -88,8 +103,15 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
                     }
                 }
             } catch (UncheckedIOException failure) {
-                return ScannerFailurePolicy.apply(connection, envelope, "clamav",
-                        onFailure, failure);
+                boolean proceed = ScannerFailurePolicy.apply(connection, envelope, "clamav", onFailure, failure);
+                if (proceed && onVirus.equals("tag")) {
+                    tag(envelope, "failed");
+                }
+                return proceed;
+            }
+            if (onVirus.equals("tag")) {
+                tag(envelope, signatures.isEmpty() ? "clean" : "infected; signatures=" + signatures.stream()
+                        .limit(MAX_TAGGED_SIGNATURES).collect(Collectors.joining(",")));
             }
         }
 
@@ -97,121 +119,80 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
     }
 
     /**
-     * Checks if the given file is clean of viruses using ClamAV.
+     * Records a ClamAV verdict and applies the configured virus action.
      *
-     * @param clamAVClient The ClamAV client.
-     * @param file         The file to check.
-     * @param partInfo     The partInfo of the email being checked.
-     * @param clamAVConfig The ClamAV configuration.
+     * @param clamAVClient The ClamAV client holding the detected viruses.
+     * @param infected     Whether the scanned content is infected.
+     * @param partInfo     The part of the email that was checked.
+     * @param onVirus      Configured virus action: reject, discard or tag.
      * @param connection   The SMTP connection.
-     * @return True if the file is clean, false otherwise.
-     * @throws IOException If an error occurs while checking for viruses.
+     * @param signatures   Collects detected signature names for tagging.
+     * @return True if processing may continue, false if a rejection was sent.
+     * @throws IOException If the rejection cannot be written.
      */
-    private boolean isClean(ClamAVClient clamAVClient, File file, String partInfo, BasicConfig clamAVConfig, Connection connection) throws IOException {
-        if (clamAVClient.isInfected(file)) {
-            log.warn("Virus found in {}: {}", partInfo, clamAVClient.getViruses());
-            
-            // Save virus detection to scan results
-            Map<String, Collection<String>> viruses = clamAVClient.getViruses();
-            if (viruses != null && !viruses.isEmpty()) {
-                Map<String, Object> clamavResult = new HashMap<>();
-                clamavResult.put("scanner", "clamav");
-                clamavResult.put("infected", true);
-                clamavResult.put("viruses", viruses);
-                clamavResult.put("part", partInfo);
-                var envelopes = connection.getSession().getEnvelopes();
-                if (!envelopes.isEmpty()) {
-                    envelopes.getLast().addScanResult(clamavResult);
-                }
-            }
-            
-            String onVirus = clamAVConfig.getStringProperty("onVirus", "reject");
-            SmtpMetrics.incrementEmailVirusRejection();
-
-            if ("reject".equalsIgnoreCase(onVirus)) {
-                connection.write(String.format(SmtpResponses.VIRUS_FOUND_550, connection.getSession().getUID()));
-                connection.markSmtpResponseSent();
-                return false;
-            } else if ("discard".equalsIgnoreCase(onVirus)) {
-                log.warn("Virus found, discarding.");
-                connection.getSession().getEnvelopes().getLast().setBlackholed(true);
-                return true;
-            } else {
-                throw new IOException("Unsupported ClamAV onVirus action: " + onVirus);
-            }
-
-        } else {
+    private boolean isClean(ClamAVClient clamAVClient, boolean infected, String partInfo, String onVirus,
+                            Connection connection, Set<String> signatures) throws IOException {
+        var envelopes = connection.getSession().getEnvelopes();
+        Map<String, Object> clamavResult = new HashMap<>();
+        clamavResult.put("scanner", "clamav");
+        clamavResult.put("infected", infected);
+        clamavResult.put("part", partInfo);
+        if (!infected) {
             log.info("AV scan clean for {}", partInfo);
-            
-            // Save clean scan result to scan results
-            Map<String, Object> clamavResult = new HashMap<>();
-            clamavResult.put("scanner", "clamav");
-            clamavResult.put("infected", false);
-            clamavResult.put("part", partInfo);
-            var envelopes = connection.getSession().getEnvelopes();
             if (!envelopes.isEmpty()) {
                 envelopes.getLast().addScanResult(clamavResult);
             }
+            return true;
         }
 
-        return true;
+        if (!Set.of("reject", "discard", "tag").contains(onVirus)) {
+            throw new IOException("Unsupported ClamAV onVirus action: " + onVirus);
+        }
+        Map<String, Collection<String>> viruses = clamAVClient.getViruses();
+        log.warn("Virus found in {}: {}", partInfo, viruses);
+        if (viruses != null && !viruses.isEmpty()) {
+            clamavResult.put("viruses", viruses);
+            clamavResult.put("action", onVirus);
+            if (!envelopes.isEmpty()) {
+                envelopes.getLast().addScanResult(clamavResult);
+            }
+            viruses.values().forEach(names -> names.forEach(name -> signatures.add(safeSignature(name))));
+        }
+        signatures.remove("");
+
+        if (onVirus.equals("tag")) {
+            log.warn("Virus found, tagging and accepting.");
+            if (signatures.isEmpty()) {
+                signatures.add("unknown");
+            }
+            return true;
+        }
+        SmtpMetrics.incrementEmailVirusRejection();
+        if (onVirus.equals("discard")) {
+            log.warn("Virus found, discarding.");
+            envelopes.getLast().setBlackholed(true);
+            return true;
+        }
+        connection.write(String.format(SmtpResponses.VIRUS_FOUND_550, connection.getSession().getUID()));
+        connection.markSmtpResponseSent();
+        return false;
     }
 
     /**
-     * Checks if the given input stream is clean of viruses using ClamAV.
+     * Replaces any sender-supplied ClamAV tag with Robin's verdict.
      *
-     * @param clamAVClient The ClamAV client.
-     * @param inputStream  The content stream to check.
-     * @param partInfo     The partInfo of the email being checked.
-     * @param clamAVConfig The ClamAV configuration.
-     * @param connection   The SMTP connection.
-     * @return True if the content is clean, false otherwise.
-     * @throws IOException If an error occurs while checking for viruses.
+     * @param envelope Envelope whose message is tagged.
+     * @param value    Header value.
+     * @throws IOException If the message cannot be rewritten.
      */
-    private boolean isClean(ClamAVClient clamAVClient, InputStream inputStream, String partInfo, BasicConfig clamAVConfig, Connection connection) throws IOException {
-        if (clamAVClient.isInfected(inputStream)) {
-            log.warn("Virus found in {}: {}", partInfo, clamAVClient.getViruses());
-
-            Map<String, Collection<String>> viruses = clamAVClient.getViruses();
-            if (viruses != null && !viruses.isEmpty()) {
-                Map<String, Object> clamavResult = new HashMap<>();
-                clamavResult.put("scanner", "clamav");
-                clamavResult.put("infected", true);
-                clamavResult.put("viruses", viruses);
-                clamavResult.put("part", partInfo);
-                var envelopes = connection.getSession().getEnvelopes();
-                if (!envelopes.isEmpty()) {
-                    envelopes.getLast().addScanResult(clamavResult);
-                }
-            }
-
-            String onVirus = clamAVConfig.getStringProperty("onVirus", "reject");
-            SmtpMetrics.incrementEmailVirusRejection();
-
-            if ("reject".equalsIgnoreCase(onVirus)) {
-                connection.write(String.format(SmtpResponses.VIRUS_FOUND_550, connection.getSession().getUID()));
-                connection.markSmtpResponseSent();
-                return false;
-            } else if ("discard".equalsIgnoreCase(onVirus)) {
-                log.warn("Virus found, discarding.");
-                connection.getSession().getEnvelopes().getLast().setBlackholed(true);
-                return true;
-            } else {
-                throw new IOException("Unsupported ClamAV onVirus action: " + onVirus);
-            }
-        } else {
-            log.info("AV scan clean for {}", partInfo);
-
-            Map<String, Object> clamavResult = new HashMap<>();
-            clamavResult.put("scanner", "clamav");
-            clamavResult.put("infected", false);
-            clamavResult.put("part", partInfo);
-            var envelopes = connection.getSession().getEnvelopes();
-            if (!envelopes.isEmpty()) {
-                envelopes.getLast().addScanResult(clamavResult);
-            }
+    private static void tag(MessageEnvelope envelope, String value) throws IOException {
+        if (!envelope.hasMessageSource()) {
+            return;
         }
+        RspamdMessageMutations.applyExternalHeaders(envelope, Set.of(), List.<String[]>of(new String[]{TAG_HEADER, value}));
+    }
 
-        return true;
+    private static String safeSignature(String name) {
+        return name == null ? "" : name.replaceAll("[^A-Za-z0-9._:-]", "_");
     }
 }

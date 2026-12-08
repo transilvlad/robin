@@ -122,7 +122,8 @@ public final class AuthenticationHeaders {
      * Builds the X-Spam-* headers from an Rspamd scan result.
      *
      * <p>A message is spam when Rspamd asked for it to be marked (add header or rewrite subject) or
-     * its score reached the add header threshold. Rejected messages never get this far.
+     * its score reached the add header threshold. Reject and discard actions only get this far when
+     * Rspamd's {@code onSpam} is {@code tag}, and are flagged as spam.
      *
      * @param rspamd Rspamd scan result, or null when the message was not scanned.
      * @return Name and value pairs, in order; empty when there is no usable score.
@@ -134,6 +135,7 @@ public final class AuthenticationHeaders {
         double required = threshold(rspamd);
         String action = rspamd.get("action") instanceof String value ? value.toLowerCase(Locale.ROOT) : "";
         boolean spam = action.equals("add header") || action.equals("rewrite subject")
+                || action.equals("reject") || action.equals("discard")
                 || (Double.isFinite(required) && score.doubleValue() >= required);
         String formattedScore = format(score.doubleValue());
         String status = (spam ? "Yes" : "No") + ", score=" + formattedScore

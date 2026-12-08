@@ -35,6 +35,10 @@ Here is an example `rspamd.json5` file:
   // Preserve legacy discard behavior; set false for reject-only handling
   discardEnabled: true,
 
+  // Verdict handling: "enforce" (default) rejects, defers or discards as below;
+  // "tag" always accepts and keeps the verdict in the trace headers.
+  onSpam: "enforce",
+
   // Spam score threshold for discarding emails
   // Emails with score >= discardThreshold will be silently discarded
   discardThreshold: 15.0
@@ -54,6 +58,9 @@ Here is an example `rspamd.json5` file:
 - **rejectThreshold**: The spam score threshold at or above which an email is rejected with a `541 5.7.1 Spam detected` error. Defaults to `7.0`.
 - **discardEnabled**: Enable threshold-based silent discard. Defaults to `true` for backward compatibility. The production suite explicitly sets `false`, so even very high scores receive a rejection.
 - **discardThreshold**: The spam score threshold at or above which an email is silently discarded. Defaults to `15.0`.
+- **onSpam**: Defaults to `enforce`, preserving current behavior. `tag` accepts spam verdicts regardless of action or score; scanner failures and required DKIM signing still follow their configured policies. Verdicts are recorded and included in configured inbound trace headers. Rspamd's own subject and header mutations still apply, so disable them in the selected profile if archived mail must remain unchanged.
+
+For archive analysis, keep `traceHeaders.spam` enabled to include scores and verdicts in the copy. Tag mode flags `reject` and `discard` as spam and, with `onFailure: continue`, removes sender-supplied `X-Spam-*` headers after a failed scan.
 
 Rspamd's authoritative `action` takes precedence over local numeric thresholds:
 `reject` rejects, `soft reject` and `greylist` return a temporary `451`, `no action`

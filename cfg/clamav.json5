@@ -17,5 +17,12 @@
   // Action to take when a virus is found.
   // "reject" - Reject the email with a 5xx error.
   // "discard" - Accept the email and discard it.
-  onVirus: "reject"
+  // "tag" - Accept the email and add an X-Scanner-ClamAV header.
+  onVirus: "reject",
+
+  // Action when ClamAV is unavailable or a scan fails.
+  // "continue" - Accept without a verdict (tagged "failed" when onVirus is "tag").
+  // "defer" - Temporarily reject with a 4xx error.
+  // "reject" - Permanently reject with a 5xx error.
+  onFailure: "defer"
 }

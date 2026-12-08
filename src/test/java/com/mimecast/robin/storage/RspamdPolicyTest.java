@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -157,6 +158,62 @@ class RspamdPolicyTest {
         respond(0, "no action", Map.of());
         assertTrue(new SpamStorageProcessor().process(connection, null));
         assertNull(scanner.takeRequest().getHeader("User"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"reject,0", "soft reject,0", "discard,0", "no action,99"})
+    void tagOnlyAcceptsEveryVerdictAndKeepsTraceHeaders(String action, double score) throws Exception {
+        connection.getSession().setAuth(false).setDirection(EmailDirection.INBOUND);
+        Config.getServer().getRspamd().getMap().put("onSpam", "tag");
+        Config.getServer().getRspamd().getMap().put("discardEnabled", true);
+        respond(score, action, Map.of());
+
+        assertTrue(new SpamStorageProcessor().process(connection, null));
+
+        assertFalse(connection.isSmtpResponseSent());
+        assertFalse(envelope.isBlackholed());
+        String message = new String(envelope.readMessageBytes(), StandardCharsets.US_ASCII);
+        assertTrue(message.contains("X-Spam-Status:"), message);
+        assertTrue(message.contains("action=\"" + action + "\""), message);
+        assertEquals(Set.of("reject", "discard").contains(action), message.contains("X-Spam-Flag: YES"), message);
+        assertEquals(action, envelope.getScanResults().getFirst().get("action"));
+    }
+
+    @Test
+    void tagOnlyFailOpenRemovesForgedSpamVerdict() throws Exception {
+        connection.getSession().setAuth(false).setDirection(EmailDirection.INBOUND);
+        Config.getServer().getRspamd().getMap().put("onSpam", "tag");
+        Config.getServer().getRspamd().getMap().put("onFailure", "continue");
+        envelope.setBytes("X-Spam-Status: No, score=0.00\r\nX-Spam-Score: 0.00\r\nSubject: sample\r\n\r\nbody\r\n"
+                .getBytes(StandardCharsets.US_ASCII));
+        scanner.shutdown();
+
+        assertTrue(new SpamStorageProcessor().process(connection, null));
+
+        String message = new String(envelope.readMessageBytes(), StandardCharsets.US_ASCII);
+        assertFalse(message.contains("X-Spam-"), message);
+        assertTrue(message.contains("Subject: sample"), message);
+    }
+
+    @Test
+    void tagOnlyMarksMilterRejectAsSpam() throws Exception {
+        connection.getSession().setAuth(false).setDirection(EmailDirection.INBOUND);
+        Config.getServer().getRspamd().getMap().put("onSpam", "tag");
+        respond(0, "no action", Map.of("milter", Map.of("reject", "reject")));
+
+        assertTrue(new SpamStorageProcessor().process(connection, null));
+
+        String message = new String(envelope.readMessageBytes(), StandardCharsets.US_ASCII);
+        assertTrue(message.contains("X-Spam-Status: Yes, score=0.00"), message);
+        assertTrue(message.contains("action=\"reject\""), message);
+        assertTrue(message.contains("X-Spam-Flag: YES"), message);
+    }
+
+    @Test
+    void unknownOnSpamValueFailsInsteadOfGuessing() {
+        Config.getServer().getRspamd().getMap().put("onSpam", "observe");
+        respond(0, "no action", Map.of());
+        assertThrows(IllegalArgumentException.class, () -> new SpamStorageProcessor().process(connection, null));
     }
 
     private void respond(double score, String action, Map<String, Object> extra) {

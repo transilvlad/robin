@@ -73,6 +73,22 @@ public class RspamdConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets the action applied to Rspamd spam verdicts.
+     * <p>{@code enforce} applies Rspamd actions and thresholds; {@code tag} accepts spam verdicts and
+     * leaves them in Robin's trace headers and scan results. Scanner failures and required signing
+     * still follow their configured policies.
+     *
+     * @return {@code enforce} or {@code tag}; defaults to {@code enforce}.
+     */
+    public String getOnSpam() {
+        String action = getStringProperty("onSpam", "enforce");
+        return switch (action) {
+            case "enforce", "tag" -> action;
+            default -> throw new IllegalArgumentException("Rspamd onSpam must be enforce or tag");
+        };
+    }
+
+    /**
      * Checks if SPF scanning is enabled.
      *
      * @return true if SPF scanning is enabled, false otherwise.

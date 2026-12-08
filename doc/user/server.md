@@ -700,7 +700,11 @@ Below are concise examples for each auxiliary config file.
         // Action to take when a virus is found.
         // "reject" - Reject the email with a 5xx error.
         // "discard" - Accept the email and discard it.
-        onVirus: "reject"
+        // "tag" - Accept the email and add an X-Scanner-ClamAV header.
+        onVirus: "reject",
+
+        // Action when ClamAV is unavailable: "continue", "defer" or "reject".
+        onFailure: "defer"
       }
     }
 

@@ -22,6 +22,7 @@ Here is an example `clamav.json5` file:
     // Action to take when a virus is found
     // "reject" - Reject the email with a 5xx error
     // "discard" - Accept the email and discard it
+    // "tag" - Accept the email and add an X-Scanner-ClamAV header
     onVirus: "reject",
 
     // Action to take if ClamAV is unavailable or a scan fails
@@ -42,6 +43,7 @@ Here is an example `clamav.json5` file:
 - **onVirus**: The action to take when a virus is found.
   - `reject`: Reject the email with a `550` virus-detection error. This is the default.
   - `discard`: Accept the email but silently discard it, stopping further storage, mailbox delivery, bots, relay, RAW webhooks and proxy DATA forwarding and removing the buffered message.
+  - `tag`: Accept and deliver the email with an `X-Scanner-ClamAV` header, for analyse-only deployments such as archiving. See [Tagging](#tagging).
 - **onFailure**: The action when ClamAV is unavailable or cannot complete a scan. Defaults to `defer`; `continue` records the failure and continues without a ClamAV verdict, while `reject` returns a permanent `550`.
 
 Scanner unavailability, timeouts and invalid, truncated or error responses
@@ -52,6 +54,24 @@ the message as virus-free. An unsupported `onVirus` action still fails rather
 than delivering infected mail. Programmatic scan methods throw
 `UncheckedIOException` for scan failures; file-read failures can also throw
 `IOException`. Failed and clean scans clear previous virus findings.
+
+### Tagging
+
+With `onVirus: "tag"` every scanned message is accepted and Robin prepends one
+`X-Scanner-ClamAV` header, replacing any copy supplied by the sender:
+
+| Value | Meaning |
+|---|---|
+| `clean` | Every scanned part was clean. |
+| `infected; signatures=Eicar-Test-Signature` | A virus was found. Lists up to ten comma-separated signature names; characters outside `A-Za-z0-9._:-` become `_`. |
+| `failed` | The scan failed and `onFailure` is `continue`, so there is no verdict. |
+
+Scanning continues after a detection, so the header and scanner results
+list every infected part. Tagged detections do not count towards the virus
+rejection metric. With `onFailure` set to `defer` or `reject` a failed scan
+still refuses the message, so no `failed` tag is written. With `reject` or
+`discard` Robin neither writes nor removes `X-Scanner-ClamAV`, so trust the
+header only where `onVirus` is `tag`.
 
 Programmatic Usage
 ------------------

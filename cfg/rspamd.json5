@@ -11,6 +11,9 @@
   // Connection timeout in seconds.
   timeout: 30,
 
+  // Action when Rspamd is unavailable or a scan fails: "continue", "defer" or "reject".
+  onFailure: "defer",
+
   // Production single-signer policy: Rspamd must return a fresh DKIM signature
   // for every authenticated outbound message. Missing output defers acceptance.
   requireDkimSigning: false,
@@ -34,6 +37,10 @@
 
   // Set false in production: an authoritative discard action becomes rejection.
   discardEnabled: true,
+
+  // Spam verdict handling: "enforce" applies actions; "tag" accepts verdicts
+  // and keeps them in X-Spam-* and Authentication-Results headers.
+  onSpam: "enforce",
 
   // Spam score threshold for discarding emails.
   // Emails with score >= discardThreshold will be silently discarded.

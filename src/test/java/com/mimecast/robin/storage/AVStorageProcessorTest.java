@@ -200,6 +200,45 @@ class AVStorageProcessorTest {
     }
 
     @Test
+    void tagActionAcceptsAndReplacesForgedHeaderWithVerdict() throws Exception {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            port = socket.getLocalPort();
+        }
+        ClamAVMockServer server = new ClamAVMockServer(port);
+        assertTrue(server.start());
+        Map<String, Object> config = Config.getServer().getClamAV().getMap();
+        Map<String, Object> original = new HashMap<>(config);
+        try {
+            config.putAll(Map.of("enabled", true, "host", "localhost", "port", port,
+                    "onVirus", "tag", "onFailure", "continue", "scanAttachments", false));
+            String forged = "X-Scanner-ClamAV: clean\r\n" + TEST_EMAIL_CONTENT;
+            Map<String, String> cases = new java.util.LinkedHashMap<>();
+            cases.put("stream: Eicar-Test-Signature FOUND\0", "X-Scanner-ClamAV: infected; signatures=Eicar-Test-Signature\r\n");
+            cases.put("stream: OK\0", "X-Scanner-ClamAV: clean\r\n");
+            cases.put("INSTREAM size limit exceeded. ERROR\0", "X-Scanner-ClamAV: failed\r\n");
+            for (var entry : cases.entrySet()) {
+                server.setScanResponse(entry.getKey());
+                var connection = new ConnectionMock(new StringBuilder());
+                var envelope = new MessageEnvelope().setBytes(forged.getBytes(StandardCharsets.US_ASCII));
+                connection.getSession().addEnvelope(envelope);
+                try (EmailParser parser = new EmailParser(envelope.openMessageStream()).parse()) {
+                    assertTrue(new AVStorageProcessor().process(connection, parser));
+                }
+                assertFalse(connection.isSmtpResponseSent());
+                assertFalse(envelope.isBlackholed());
+                String message = new String(envelope.readMessageBytes(), StandardCharsets.US_ASCII);
+                assertTrue(message.startsWith(entry.getValue()), message);
+                assertEquals(1, message.split("X-Scanner-ClamAV:", -1).length - 1, message);
+            }
+        } finally {
+            config.clear();
+            config.putAll(original);
+            server.stop();
+        }
+    }
+
+    @Test
     void testScanResultsStructure() {
         // Test that scan results have the expected structure
         MessageEnvelope envelope = new MessageEnvelope();
