@@ -13,10 +13,11 @@ them before an override. A clean production install needs only the operator's
 
 | State | Location |
 |-------|----------|
-| Users, aliases, queue records, authoritative config, Admin settings, Roundcube database | PostgreSQL under `store/postgres` |
+| Users, aliases, queue records, authoritative config, Admin settings, Roundcube database | PostgreSQL in the `suite-postgres-data` named volume |
 | Pending message bodies and Robin storage | `store/robin` and any explicitly configured queue files |
 | Mailboxes | `store/dovecot` (Dovecot) or the `suite-cyrus-data` named volume (Cyrus IMAP) |
-| Rspamd statistics/state | Redis and Rspamd named volumes; `store/rspamd` and `.suite/etc/rspamd/local.d` |
+| Rspamd statistics/state | Redis and Rspamd named volumes; Admin's Rspamd workspace in `suite-rspamd-store`; `.suite/etc/rspamd/local.d` |
+| ClamAV signatures | `suite-clamav-data` named volume (re-downloadable) |
 | Admin identity, gateway CA, agent/installer state, telemetry | Included Admin named volumes |
 | Bootstrap/config templates and service configuration | `.suite/cfg`, `.suite/etc`, Compose files |
 | Credentials/encryption keys | `.suite/.env`, `.suite/secrets`, DKIM keys, operator TLS directory |
@@ -238,6 +239,28 @@ release mutated state, stop it and recover the coherent pre-upgrade snapshot
 onto a fresh target. Account for mail accepted since that snapshot: restoring
 older data can lose new mail. Keep the newer state for reconciliation, rather
 than deleting it. Do not use `down -v`, delete `store/`, or auto-empty a queue.
+
+## Moving PostgreSQL, ClamAV and Admin's Rspamd store to named volumes
+
+Installations created before these services used named volumes keep their data
+in `store/postgres`, `store/clamav` and `store/rspamd`. The current Compose files
+no longer mount those folders, and PostgreSQL initializes a **new empty
+database** in an empty volume. Before starting the new release, take a backup,
+stop the old services and copy each folder into its volume:
+
+```bash
+docker compose --project-directory .suite stop suite-postgres suite-clamav suite-admin
+docker compose --project-directory .suite up --no-start --no-deps suite-postgres suite-clamav suite-admin
+docker run --rm -v "$PWD/store/postgres:/from:ro" -v suite-postgres-data:/to alpine:3.23 \
+  sh -ec 'cp -a /from/. /to/; chown -R 999:999 /to'
+docker run --rm -v "$PWD/store/clamav:/from:ro" -v suite-clamav-data:/to alpine:3.23 \
+  sh -ec 'cp -a /from/. /to/; chown -R 100:101 /to'
+docker run --rm -v "$PWD/store/rspamd:/from:ro" -v suite-rspamd-store:/to alpine:3.23 \
+  sh -ec 'cp -a /from/. /to/; chown -R 1000:1000 /to'
+docker compose --project-directory .suite up -d
+```
+
+Verify the databases and mail flow before deleting the old folders.
 
 ## Existing demo installation: explicit migration
 

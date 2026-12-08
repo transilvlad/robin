@@ -17,13 +17,18 @@ services:
       - 'FLEET_SERVICES_BOOTSTRAP_JSON=[{"serviceId":"robin1","serviceType":"robin","name":"Robin Main","description":"Robin MTA logs via the suite agent.","logAgentId":"suite-admin-agent"}]'
     volumes:
       - ./etc/rspamd/local.d:/mnt/rspamd/local.d
-      - ../store/rspamd:/mnt/rspamd/store
+      # Named volume: Admin's Rspamd workspace (scan-lab messages, training
+      # samples and DKIM keys).
+      - rspamd-store:/mnt/rspamd/store
       - ../log/robin:/mnt/logs/robin:ro
 
   suite-admin-agent:
     environment:
       - ROBIN_AGENT_ROBIN_LOG_DIR=/logs/robin
       - ROBIN_AGENT_ROBIN_LOG_FILE=/logs/robin/robin.log
-      - ROBIN_AGENT_HOST_SECURITY=1
     volumes:
       - ../log:/logs:ro
+
+volumes:
+  rspamd-store:
+    name: suite-rspamd-store

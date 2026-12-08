@@ -12,20 +12,13 @@ if [ "$#" -ne 1 ] || { [ "$MODE" != "--demo" ] && [ "$MODE" != "--production" ];
     exit 2
 fi
 if [ "$MODE" = "--production" ]; then
-    postgres="$SCRIPT_DIR/../store/postgres"
-    if [ -e "$postgres" ] || [ -L "$postgres" ]; then
-        if [ ! -d "$postgres" ]; then
-            echo "ERROR: Existing PostgreSQL path is not a directory." >&2
-            exit 1
-        fi
-        first_entry="$(find -H "$postgres" -mindepth 1 -maxdepth 1 -print -quit)" || {
-            echo "ERROR: Cannot inspect existing PostgreSQL state." >&2
-            exit 1
-        }
-        if [ -n "$first_entry" ]; then
-            echo "ERROR: PostgreSQL state already exists. Initialization is not a production migration." >&2
-            exit 1
-        fi
+    existing_volume="$(docker volume ls --quiet --filter 'name=^suite-postgres-data$')" || {
+        echo "ERROR: Cannot inspect existing PostgreSQL state." >&2
+        exit 1
+    }
+    if [ -n "$existing_volume" ]; then
+        echo "ERROR: PostgreSQL state already exists. Initialization is not a production migration." >&2
+        exit 1
     fi
 fi
 
@@ -38,7 +31,7 @@ mkdir -p "$SCRIPT_DIR/../log/"{postgres,clamav,rspamd,robin,dovecot,cyrus,imap-p
 
 # Create store directories
 echo "Creating store directories..."
-mkdir -p "$SCRIPT_DIR/../store/"{postgres,clamav,robin,dovecot}
+mkdir -p "$SCRIPT_DIR/../store/"{robin,dovecot}
 
 # Generate a self-signed IMAP TLS certificate for the demo baseline, used by
 # Dovecot or by the Cyrus backend's IMAP proxy.

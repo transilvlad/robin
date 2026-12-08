@@ -50,7 +50,7 @@ For a fresh production installation, follow the
 [production Compose guide](../../examples/docker-compose/README.md), including
 reviewed images, independent API credentials and operator-issued TLS. Use
 `init-suite.sh --production`, not the demo initializer. Initialization refuses an
-existing PostgreSQL data directory; it is not an existing-demo migration.
+existing `suite-postgres-data` volume; it is not an existing-demo migration.
 
 ### Mailbox backend
 

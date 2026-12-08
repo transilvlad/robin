@@ -210,25 +210,16 @@ class ComposeModelTest(unittest.TestCase):
 
 class InitSuiteTest(unittest.TestCase):
     def test_production_refuses_unknown_database_state_before_writes(self):
-        for state in ("file", "lookup-error"):
-            with self.subTest(state=state), DockerFixture() as fixture:
-                suite = fixture.root / ".suite"
-                suite.mkdir()
-                script = suite / "init-suite.sh"
-                shutil.copyfile(SUITE / script.name, script)
-                database = fixture.root / "store" / "postgres"
-                database.parent.mkdir()
-                arguments = [str(script), "--production"]
-                if state == "file":
-                    database.write_text("not a database directory", encoding="utf-8")
-                else:
-                    database.mkdir()
-                    arguments = ["-c", 'find() { return 73; }; source "$1" --production',
-                                 "fixture", str(script)]
-                with self.assertRaises(subprocess.CalledProcessError) as refused:
-                    run(bash(), *arguments)
-                self.assertIn("ERROR:", refused.exception.stderr)
-                self.assertFalse((fixture.root / "log").exists())
+        with DockerFixture() as fixture:
+            suite = fixture.root / ".suite"
+            suite.mkdir()
+            script = suite / "init-suite.sh"
+            shutil.copyfile(SUITE / script.name, script)
+            with self.assertRaises(subprocess.CalledProcessError) as refused:
+                run(bash(), "-c", 'docker() { return 73; }; source "$1" --production',
+                    "fixture", str(script))
+            self.assertIn("Cannot inspect existing PostgreSQL state", refused.exception.stderr)
+            self.assertFalse((fixture.root / "log").exists())
 
     def test_missing_or_extra_mode_is_refused_before_initializing(self):
         for arguments in ([], ["--demo", "--production"]):
@@ -247,11 +238,8 @@ class InitSuiteTest(unittest.TestCase):
             suite.mkdir()
             script = suite / "init-suite.sh"
             shutil.copyfile(SUITE / script.name, script)
-            database = fixture.root / "store" / "postgres"
-            database.mkdir(parents=True)
-            (database / "PG_VERSION").write_text("18", encoding="utf-8")
             with self.assertRaises(subprocess.CalledProcessError) as refused:
-                run(bash(), str(script), "--production")
+                run(bash(), "-c", 'docker() { echo suite-postgres-data; }; source "$1" --production',
+                    "fixture", str(script))
             self.assertIn("not a production migration", refused.exception.stderr)
             self.assertFalse((fixture.root / "log").exists())
-            self.assertEqual("18", (database / "PG_VERSION").read_text())

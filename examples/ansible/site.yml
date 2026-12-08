@@ -44,14 +44,15 @@
       loop: "{{ robin_suite_secrets.values() | list }}"
       no_log: true
 
-    - name: Refuse an existing data directory
-      ansible.builtin.stat:
-        path: "{{ robin_suite_install_dir }}/store/postgres"
+    - name: Look for an existing PostgreSQL volume
+      ansible.builtin.command:
+        argv: [docker, volume, ls, --quiet, --filter, "name=^suite-postgres-data$"]
       register: existing_database
+      changed_when: false
 
     - name: Require the documented migration or upgrade procedure for existing installs
       ansible.builtin.assert:
-        that: not existing_database.stat.exists
+        that: existing_database.stdout | length == 0
         fail_msg: "This playbook is for new installs only. Back up and use suite-operations.md."
 
     - name: Require preinstalled Docker Compose

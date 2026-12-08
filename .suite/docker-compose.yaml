@@ -54,7 +54,9 @@ services:
       - roundcube_db_password
     volumes:
       - ../log/postgres:/var/log
-      - ../store/postgres:/var/lib/postgresql
+      # Named volume: PostgreSQL's small synchronous writes are slow through
+      # Docker Desktop bind mounts on Windows and macOS.
+      - postgres-data:/var/lib/postgresql
       - ./db-init:/docker-entrypoint-initdb.d:ro
     networks:
       suite:
@@ -100,7 +102,8 @@ services:
     container_name: suite-clamav
     volumes:
       - ../log/clamav:/var/log/clamav
-      - ../store/clamav:/var/lib/clamav
+      # Named volume: signature updates rewrite several hundred megabytes.
+      - clamav-data:/var/lib/clamav
     networks:
       suite:
         aliases:
@@ -235,6 +238,10 @@ networks:
     driver: bridge
 
 volumes:
+  postgres-data:
+    name: suite-postgres-data
+  clamav-data:
+    name: suite-clamav-data
   rspamd-data:
     name: suite-rspamd-data
   redis-data:
