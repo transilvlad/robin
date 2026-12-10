@@ -3,6 +3,7 @@
 # during an upgrade without reviewing the resulting image-lock diff.
 x-runtime: &runtime
   restart: unless-stopped
+  security_opt: [no-new-privileges:true]
   logging:
     driver: json-file
     options:

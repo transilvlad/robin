@@ -109,6 +109,22 @@ The proxy uses `localhost:3443` upstream because the bundled Caddy sites are
 `localhost`/`admin-gateway`, not the public Admin hostname.
 Do not enable the Docker-socket installer unless it is required and trusted.
 
+### PostgreSQL TLS
+
+Modules that require `verify-full`, such as Robin CLens, need TLS on the suite
+PostgreSQL. Supply a certificate whose SAN includes `postgres-backend` and its
+private key, then add `docker-compose.postgres-tls.yaml` after the production
+overlay, both in `.suite/.env` and in this example's include list:
+
+```dotenv
+POSTGRES_TLS_CERT_FILE=/etc/robin/postgres/server.crt
+POSTGRES_TLS_KEY_FILE=/etc/robin/postgres/server.key
+COMPOSE_FILE=docker-compose.yaml:docker-compose.override.yaml:docker-compose.production.yaml:docker-compose.postgres-tls.yaml
+```
+
+Give those modules the issuing CA, not the server key. Clients that do not
+request TLS can still connect, so keep PostgreSQL on the private network.
+
 ## Operations
 
 Use the [suite operations guide](../../doc/developer/suite-operations.md) for
