@@ -124,6 +124,12 @@ COMPOSE_FILE=docker-compose.yaml:docker-compose.override.yaml:docker-compose.pro
 
 Give those modules the issuing CA, not the server key. Clients that do not
 request TLS can still connect, so keep PostgreSQL on the private network.
+The overlay also works with the local/demo suite without the production overlay.
+It copies the key into tmpfs with PostgreSQL ownership and mode 0600; TLS 1.2 is
+the minimum. Missing or invalid material prevents startup. Apply or renew the
+certificate during a maintenance window by recreating only `suite-postgres`,
+retaining its database volume. See [PostgreSQL TLS](../../doc/developer/robin-suite.md#postgresql-tls)
+for the exact commands and client trust settings.
 
 ## Operations
 
@@ -136,6 +142,9 @@ commands use precisely the same model:
 ```dotenv
 COMPOSE_FILE=docker-compose.yaml:docker-compose.override.yaml:docker-compose.production.yaml
 ```
+
+When PostgreSQL TLS is enabled, retain `:docker-compose.postgres-tls.yaml` at the
+end of that list and the matching entry in this example's include list.
 
 Run this example from the repository root as shown. Do not use it alongside a
 second `.suite` deployment, and never use `down -v` on a live deployment.

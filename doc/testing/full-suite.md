@@ -20,6 +20,7 @@ py -m unittest discover -s .suite\tests -p test_mail_policy.py -v
 py -m unittest discover -s .suite\tests -p test_mailbox.py -v
 py -m unittest discover -s .suite\tests -p test_preflight.py -v
 py -m unittest discover -s .suite\tests -p test_compose.py -v
+py -m unittest discover -s .suite\tests -p test_postgres_tls.py -v
 py -m unittest discover -s .suite\tests -p test_rspamd.py -v
 py -m unittest discover -s .suite\tests -p test_cyrus_auth.py -v
 ```
@@ -48,6 +49,15 @@ The fixtures bound Postgres to 256 MiB/1 CPU/PID 128 and Dovecot to 512 MiB/1 CP
 PID 256, sequentially. Fixture-only `initdb --no-sync` avoids expensive initial
 filesystem synchronization; running PostgreSQL keeps its default fsync policy.
 This is not a power-loss durability proof.
+
+`test_postgres_tls.py` also runs seven entrypoint unit tests without Docker on
+Linux. They cover optional and required TLS, partial/empty/non-file secrets,
+private key installation, argument preservation and unsafe active logs. With
+Docker opt-in, disposable PostgreSQL validates `verify-full` for
+`postgres-backend`, rejects an unrelated CA, a wrong hostname, obsolete TLS and
+malformed or mismatched keys, and preserves data across certificate replacement
+and container recreation. It checks the runtime key ownership and mode and
+retains compatibility for existing non-TLS clients. No live suite inputs are used.
 
 Identity acceptance covers additive migration, operator-policy preservation,
 normalized identity checks, explicit primary grants, multi-target aliases and

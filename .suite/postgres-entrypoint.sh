@@ -12,8 +12,11 @@ if [ -f /var/log/postgresql.log ]; then
 fi
 
 # Optional TLS (docker-compose.postgres-tls.yaml): PostgreSQL requires a private key it owns.
-if [ -f /run/secrets/postgres_tls_cert ] || [ -f /run/secrets/postgres_tls_key ]; then
-    if [ ! -s /run/secrets/postgres_tls_cert ] || [ ! -s /run/secrets/postgres_tls_key ]; then
+if [ "${POSTGRES_TLS_REQUIRED:-false}" = true ] || \
+    [ -e /run/secrets/postgres_tls_cert ] || [ -L /run/secrets/postgres_tls_cert ] || \
+    [ -e /run/secrets/postgres_tls_key ] || [ -L /run/secrets/postgres_tls_key ]; then
+    if [ ! -f /run/secrets/postgres_tls_cert ] || [ ! -s /run/secrets/postgres_tls_cert ] || \
+        [ ! -f /run/secrets/postgres_tls_key ] || [ ! -s /run/secrets/postgres_tls_key ]; then
         echo "ERROR: PostgreSQL TLS needs both a certificate and a private key" >&2
         exit 1
     fi

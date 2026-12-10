@@ -30,6 +30,12 @@ checked-in template does not change an existing database row or config cache.
 
 ## Restart after a host or Docker interruption
 
+For optional PostgreSQL TLS, retain the TLS overlay and certificate paths in
+the deployment's Compose inputs. Follow [PostgreSQL TLS](robin-suite.md#postgresql-tls)
+when enabling it or renewing certificates. Recreate only PostgreSQL during a
+maintenance window; its runtime key copy is held in tmpfs and rebuilt from file
+secrets at startup. Back up the operator-owned source certificate and key.
+
 Robin, PostgreSQL, Redis, scanning services and the selected mailbox backend use
 `restart: unless-stopped`. Explicitly stopped containers remain stopped. This
 policy does not restart a process merely because its health check fails or

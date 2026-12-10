@@ -19,7 +19,7 @@ def bash():
     return "bash"
 
 
-def production_model(fixture, backend="dovecot", production=True, overrides=None):
+def production_model(fixture, backend="dovecot", production=True, overrides=None, postgres_tls=False):
     suite = fixture.root / ".suite"
     suite.mkdir()
     for path in SUITE.glob("docker-compose*.yaml"):
@@ -61,10 +61,10 @@ def production_model(fixture, backend="dovecot", production=True, overrides=None
             ("ROUNDCUBE", "roundcube/roundcubemail:latest"))},
     }
     values.update(overrides or {})
-    return compose_model(suite, values, production)
+    return compose_model(suite, values, production, postgres_tls)
 
 
-def compose_model(suite, values, production=True):
+def compose_model(suite, values, production=True, postgres_tls=False):
     (suite / ".env").write_text(
         "\n".join(f"{key}={value}" for key, value in values.items()) + "\n", encoding="utf-8")
     command = ["docker", "compose", "--project-directory", str(suite),
@@ -73,6 +73,8 @@ def compose_model(suite, values, production=True):
                "-f", str(suite / "docker-compose.override.yaml")]
     if production:
         command.extend(["-f", str(suite / "docker-compose.production.yaml")])
+    if postgres_tls:
+        command.extend(["-f", str(suite / "docker-compose.postgres-tls.yaml")])
     environment = {**os.environ, **values}
     for name in ("MAIL_BIND", "COMPOSE_FILE", "COMPOSE_PROFILES", "COMPOSE_ENV_FILES"):
         environment.pop(name, None)
@@ -83,6 +85,34 @@ def compose_model(suite, values, production=True):
 @unittest.skipUnless(os.environ.get("ROBIN_SUITE_DOCKER_TEST") == "1",
                      "Opt in to isolated Compose model acceptance")
 class ComposeModelTest(unittest.TestCase):
+    def test_postgres_tls_overlay_supports_demo_and_production_with_both_backends(self):
+        for production in (False, True):
+            for backend in ("dovecot", "cyrus"):
+                with self.subTest(production=production, backend=backend), DockerFixture() as fixture:
+                    model = production_model(fixture, backend, production, {
+                        "POSTGRES_TLS_CERT_FILE": str(fixture.root / "server.crt"),
+                        "POSTGRES_TLS_KEY_FILE": str(fixture.root / "server.key"),
+                    }, postgres_tls=True)
+                    service = model["services"]["suite-postgres"]
+                    self.assertEqual(["sh", "/etc/postgresql/suite-start.sh"], service["entrypoint"])
+                    self.assertEqual("true", service["environment"]["POSTGRES_TLS_REQUIRED"])
+                    self.assertTrue(any(mount["target"] == "/etc/postgresql/suite-start.sh"
+                                        and mount["read_only"] for mount in service["volumes"]))
+                    self.assertIn("/etc/postgresql/tls:rw,noexec,nosuid,nodev,size=1m,mode=0700",
+                                  service["tmpfs"])
+                    self.assertTrue({"postgres_tls_cert", "postgres_tls_key"}.issubset(
+                        {secret["source"] for secret in service["secrets"]}))
+                    self.assertFalse(service.get("ports"))
+
+    def test_postgres_tls_overlay_requires_both_file_paths(self):
+        for name in ("POSTGRES_TLS_CERT_FILE", "POSTGRES_TLS_KEY_FILE"):
+            with self.subTest(name=name), DockerFixture() as fixture:
+                values = {"POSTGRES_TLS_CERT_FILE": str(fixture.root / "server.crt"),
+                          "POSTGRES_TLS_KEY_FILE": str(fixture.root / "server.key"), name: ""}
+                with self.assertRaises(subprocess.CalledProcessError) as refused:
+                    production_model(fixture, overrides=values, postgres_tls=True)
+                self.assertIn(name, refused.exception.stderr)
+
     def test_ansible_template_supplies_production_authentication_for_both_backends(self):
         import yaml
         from jinja2 import Environment, StrictUndefined

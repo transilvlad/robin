@@ -1,7 +1,14 @@
-# Optional production overlay: TLS for clients of the suite PostgreSQL, such as modules
-# that require verify-full. Apply after docker-compose.production.yaml.
+# Optional TLS for PostgreSQL clients that require verify-full.
+# Apply after the suite base and, for production, docker-compose.production.yaml.
 services:
   suite-postgres:
+    entrypoint: ["sh", "/etc/postgresql/suite-start.sh"]
+    environment:
+      POSTGRES_TLS_REQUIRED: "true"
+    volumes:
+      - ./postgres-entrypoint.sh:/etc/postgresql/suite-start.sh:ro
+    tmpfs:
+      - /etc/postgresql/tls:rw,noexec,nosuid,nodev,size=1m,mode=0700
     secrets:
       - postgres_tls_cert
       - postgres_tls_key

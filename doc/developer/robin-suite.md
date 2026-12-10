@@ -113,6 +113,61 @@ and Cyrus's PAM callback. Rebuild the reviewed Cyrus image from this checkout
 when upgrading these scripts; both legacy and JMAP entrypoints prepare a private
 runtime header file before accepting logins.
 
+### PostgreSQL TLS
+
+Add `.suite/docker-compose.postgres-tls.yaml` after the normal suite files to
+enable verified PostgreSQL connections for modules such as Robin CLens. It works
+with both the local/demo suite and the production overlay. Set
+`POSTGRES_TLS_CERT_FILE` and `POSTGRES_TLS_KEY_FILE` to absolute paths for an
+operator-issued certificate chain and its unencrypted private key. The server
+certificate must include `DNS:postgres-backend` in its subject alternative names.
+Keep the key outside the checkout in a directory restricted to trusted operators.
+
+For production, retain the following file list in `.suite/.env` so start, backup
+and recovery commands resolve the same model:
+
+```dotenv
+COMPOSE_FILE=docker-compose.yaml:docker-compose.override.yaml:docker-compose.production.yaml:docker-compose.postgres-tls.yaml
+POSTGRES_TLS_CERT_FILE=/etc/robin/postgres/server.crt
+POSTGRES_TLS_KEY_FILE=/etc/robin/postgres/server.key
+```
+
+For local development, omit `docker-compose.production.yaml` from that list. A
+separate local CA may issue the certificate, but production must not reuse test
+keys. Inspect the model with:
+
+```sh
+docker compose --project-directory .suite config --quiet
+```
+
+During a planned database maintenance window, apply it with:
+
+```sh
+docker compose --project-directory .suite up -d --no-deps --force-recreate suite-postgres
+```
+
+The entrypoint copies the mounted file secrets into a private tmpfs directory,
+sets the key owner to `postgres` with mode 0600, and enables TLS 1.2 or newer.
+Missing, empty or invalid material prevents startup. No database reinitialization
+or image rebuild is required to enable TLS, and the existing data volume remains
+in place. Recreating PostgreSQL interrupts current database connections, so check
+dependent services before resuming mail flow.
+
+Give clients only the issuing CA. For CLens, set `CLENS_POSTGRES_CA_FILE` to that
+CA and retain `CLENS_POSTGRES_SSLMODE=verify-full` with host `postgres-backend`.
+Validate the connection from the client's private network, including rejection
+of an unrelated CA and a hostname absent from the certificate. PostgreSQL's
+ordinary readiness check does not establish client certificate verification.
+The overlay does not change `pg_hba.conf` or require TLS from existing clients;
+non-TLS clients remain compatible. PostgreSQL stays unpublished on the private
+suite network.
+
+For certificate renewal, replace the operator-owned files and recreate only
+`suite-postgres` with the same Compose model. File replacement requires recreation
+to remount the secrets and refresh the tmpfs copies. When rotating the issuing
+CA, distribute the new client trust before switching the server certificate.
+Back up the certificate paths and private material with the deployment secrets.
+
 ### Scanner credentials and DKIM
 
 `init-secrets.sh` generates independent controller/read and controller/enable
