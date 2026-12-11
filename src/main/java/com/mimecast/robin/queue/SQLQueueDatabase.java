@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * SQL-backed scheduled work queue.
@@ -39,6 +40,11 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
      * avoids repeated aggregation queries. Invalidated on local mutations.
      */
     private static final long STATS_CACHE_TTL_MILLIS = 5000;
+
+    /**
+     * Matches a row only while it is still claimed under the claim a worker holds.
+     */
+    private static final String CLAIM_FENCE = " AND state = ? AND claim_owner = ? AND claimed_until = ?";
 
     private record CachedStats(QueueStats stats, long expiresAtMillis) {
     }
@@ -144,15 +150,16 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     @Override
-    public void applyMutations(QueueMutationBatch<T> batch) {
+    public Set<String> applyMutations(QueueMutationBatch<T> batch) {
         if (batch == null || batch.isEmpty()) {
-            return;
+            return Set.of();
         }
 
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
 
             List<String> ackUids = new ArrayList<>();
+            List<QueueItem<T>> heldAcks = new ArrayList<>();
             List<QueueMutation<T>> reschedules = new ArrayList<>();
             List<QueueMutation<T>> deadItems = new ArrayList<>();
             for (QueueMutation<T> mutation : batch.mutations()) {
@@ -160,19 +167,30 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                     continue;
                 }
                 switch (mutation.type()) {
-                    case ACK -> ackUids.add(mutation.item().getUid());
+                    case ACK -> {
+                        if (mutation.item().hasHeldClaim()) {
+                            heldAcks.add(mutation.item());
+                        } else {
+                            ackUids.add(mutation.item().getUid());
+                        }
+                    }
                     case RESCHEDULE -> reschedules.add(mutation);
                     case DEAD -> deadItems.add(mutation);
                 }
             }
 
+            Set<String> unapplied = new LinkedHashSet<>();
             deleteBatch(connection, ackUids);
-            updateReschedules(connection, reschedules);
-            updateDead(connection, deadItems);
-            insertNewItems(connection, batch.newItems());
+            deleteHeld(connection, heldAcks, unapplied);
+            updateReschedules(connection, reschedules, unapplied);
+            updateDead(connection, deadItems, unapplied);
+            // A held claim that matched no row is stale only if the row still exists.
+            Set<String> stale = existingUids(connection, unapplied);
+            insertNewItems(connection, batch.itemsToEnqueue(stale));
 
             connection.commit();
             cachedStats = null;
+            return stale;
         } catch (Exception e) {
             log.error("Failed to apply queue mutations: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to apply queue mutations", e);
@@ -210,7 +228,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             try (ResultSet rs = statement.executeQuery()) {
                 List<QueueItem<T>> items = new ArrayList<>();
                 while (rs.next()) {
-                    items.add(readItem(rs));
+                    items.add(readItem(rs).holdClaim());
                 }
                 if (!items.isEmpty()) {
                     cachedStats = null;
@@ -245,7 +263,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             if (claimed > 0) {
                 cachedStats = null;
             }
-            return items.isEmpty() ? null : items.getFirst();
+            return items.isEmpty() ? null : items.getFirst().holdClaim();
         } catch (SQLException e) {
             log.error("Failed to claim queue item {}: {}", uid, e.getMessage(), e);
             throw new RuntimeException("Failed to claim queue item", e);
@@ -263,7 +281,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         // and full payload deserialization before the update.
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
-            int affected = updateReschedules(connection, List.of(QueueMutation.reschedule(item, nextAttemptAtEpochSeconds, lastError)));
+            int affected = updateReschedules(connection,
+                    List.of(QueueMutation.reschedule(item, nextAttemptAtEpochSeconds, lastError)), new LinkedHashSet<>());
             connection.commit();
             cachedStats = null;
             return affected > 0;
@@ -529,6 +548,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             List<QueueItem<T>> items = fetchByUIDs(connection, claimedUids);
             connection.commit();
             cachedStats = null;
+            items.forEach(QueueItem::holdClaim);
             return items;
         } catch (SQLException e) {
             log.error("Failed to claim ready items: {}", e.getMessage(), e);
@@ -556,59 +576,145 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         }
     }
 
-    private int updateReschedules(Connection connection, List<QueueMutation<T>> mutations) throws SQLException {
-        if (mutations.isEmpty()) {
-            return 0;
+    /**
+     * Deletes acknowledged items whose claim is still the one their worker holds.
+     * Statements run one at a time because batched drivers may not report per-row counts.
+     */
+    private void deleteHeld(Connection connection, List<QueueItem<T>> items, Set<String> unapplied) throws SQLException {
+        if (items.isEmpty()) {
+            return;
         }
-        String sql = "UPDATE " + tableName + " SET state = ?, next_attempt_at = ?, claimed_until = 0,"
-                + " claim_owner = NULL, updated_epoch = ?, retry_count = ?, protocol = ?, session_uid = ?,"
-                + " last_error = ?, data = ? WHERE queue_uid = ?";
+        String sql = "DELETE FROM " + tableName + " WHERE queue_uid = ?" + CLAIM_FENCE;
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            for (QueueMutation<T> mutation : mutations) {
-                QueueItem<T> item = mutation.item().readyAt(mutation.nextAttemptAtEpochSeconds())
-                        .setLastError(mutation.lastError());
-                statement.setString(1, QueueItemState.READY.name());
-                statement.setLong(2, item.getNextAttemptAtEpochSeconds());
-                statement.setLong(3, item.getUpdatedAtEpochSeconds());
-                statement.setInt(4, item.getRetryCount());
-                setNullableString(statement, 5, item.getProtocol());
-                setNullableString(statement, 6, item.getSessionUid());
-                setNullableString(statement, 7, item.getLastError());
-                statement.setBytes(8, QueuePayloadCodec.serialize(item.getPayload()));
-                statement.setString(9, item.getUid());
-                statement.addBatch();
+            for (QueueItem<T> item : items) {
+                statement.setString(1, item.getUid());
+                bindClaimFence(statement, 2, item);
+                if (statement.executeUpdate() == 0) {
+                    unapplied.add(item.getUid());
+                }
             }
-            int affected = 0;
-            for (int count : statement.executeBatch()) {
-                // SUCCESS_NO_INFO (-2) still means the statement executed.
-                affected += count == Statement.SUCCESS_NO_INFO ? 1 : Math.max(count, 0);
-            }
-            return affected;
         }
     }
 
-    private void updateDead(Connection connection, List<QueueMutation<T>> mutations) throws SQLException {
-        if (mutations.isEmpty()) {
-            return;
-        }
+    private int updateReschedules(Connection connection, List<QueueMutation<T>> mutations, Set<String> unapplied)
+            throws SQLException {
+        String sql = "UPDATE " + tableName + " SET state = ?, next_attempt_at = ?, claimed_until = 0,"
+                + " claim_owner = NULL, updated_epoch = ?, retry_count = ?, protocol = ?, session_uid = ?,"
+                + " last_error = ?, data = ? WHERE queue_uid = ?";
+        return executeMutations(connection, sql, mutations, unapplied, (statement, mutation) -> {
+            QueueItem<T> item = mutation.item().readyAt(mutation.nextAttemptAtEpochSeconds())
+                    .setLastError(mutation.lastError());
+            statement.setString(1, QueueItemState.READY.name());
+            statement.setLong(2, item.getNextAttemptAtEpochSeconds());
+            statement.setLong(3, item.getUpdatedAtEpochSeconds());
+            statement.setInt(4, item.getRetryCount());
+            setNullableString(statement, 5, item.getProtocol());
+            setNullableString(statement, 6, item.getSessionUid());
+            setNullableString(statement, 7, item.getLastError());
+            statement.setBytes(8, QueuePayloadCodec.serialize(item.getPayload()));
+            statement.setString(9, item.getUid());
+            return 10;
+        });
+    }
+
+    private void updateDead(Connection connection, List<QueueMutation<T>> mutations, Set<String> unapplied)
+            throws SQLException {
         String sql = "UPDATE " + tableName
                 + " SET state = ?, claim_owner = NULL, claimed_until = 0, updated_epoch = ?, retry_count = ?,"
                 + " protocol = ?, session_uid = ?, last_error = ?, data = ? WHERE queue_uid = ?";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            for (QueueMutation<T> mutation : mutations) {
-                QueueItem<T> item = mutation.item().dead(mutation.lastError());
-                statement.setString(1, QueueItemState.DEAD.name());
-                statement.setLong(2, item.getUpdatedAtEpochSeconds());
-                statement.setInt(3, item.getRetryCount());
-                setNullableString(statement, 4, item.getProtocol());
-                setNullableString(statement, 5, item.getSessionUid());
-                setNullableString(statement, 6, item.getLastError());
-                statement.setBytes(7, QueuePayloadCodec.serialize(item.getPayload()));
-                statement.setString(8, item.getUid());
-                statement.addBatch();
-            }
-            statement.executeBatch();
+        executeMutations(connection, sql, mutations, unapplied, (statement, mutation) -> {
+            QueueItem<T> item = mutation.item().dead(mutation.lastError());
+            statement.setString(1, QueueItemState.DEAD.name());
+            statement.setLong(2, item.getUpdatedAtEpochSeconds());
+            statement.setInt(3, item.getRetryCount());
+            setNullableString(statement, 4, item.getProtocol());
+            setNullableString(statement, 5, item.getSessionUid());
+            setNullableString(statement, 6, item.getLastError());
+            statement.setBytes(7, QueuePayloadCodec.serialize(item.getPayload()));
+            statement.setString(8, item.getUid());
+            return 9;
+        });
+    }
+
+    /**
+     * Runs one update per mutation: batched for items without a held claim, and one at a time
+     * with the claim fence for the rest, recording fenced updates that matched no row.
+     *
+     * @return Rows affected.
+     */
+    private int executeMutations(Connection connection, String sql, List<QueueMutation<T>> mutations,
+                                 Set<String> unapplied, MutationBinder<T> binder) throws SQLException {
+        if (mutations.isEmpty()) {
+            return 0;
         }
+        int affected = 0;
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            boolean batched = false;
+            for (QueueMutation<T> mutation : mutations) {
+                if (!mutation.item().hasHeldClaim()) {
+                    binder.bind(statement, mutation);
+                    statement.addBatch();
+                    batched = true;
+                }
+            }
+            if (batched) {
+                for (int count : statement.executeBatch()) {
+                    // SUCCESS_NO_INFO (-2) still means the statement executed.
+                    affected += count == Statement.SUCCESS_NO_INFO ? 1 : Math.max(count, 0);
+                }
+            }
+        }
+        try (PreparedStatement statement = connection.prepareStatement(sql + CLAIM_FENCE)) {
+            for (QueueMutation<T> mutation : mutations) {
+                if (mutation.item().hasHeldClaim()) {
+                    bindClaimFence(statement, binder.bind(statement, mutation), mutation.item());
+                    int count = statement.executeUpdate();
+                    if (count == 0) {
+                        unapplied.add(mutation.item().getUid());
+                    }
+                    affected += count;
+                }
+            }
+        }
+        return affected;
+    }
+
+    private void bindClaimFence(PreparedStatement statement, int index, QueueItem<T> item) throws SQLException {
+        statement.setString(index, QueueItemState.CLAIMED.name());
+        statement.setString(index + 1, item.getHeldClaimOwner());
+        statement.setLong(index + 2, item.getHeldClaimUntilEpochSeconds());
+    }
+
+    private Set<String> existingUids(Connection connection, Set<String> uids) throws SQLException {
+        Set<String> existing = new LinkedHashSet<>();
+        if (uids.isEmpty()) {
+            return existing;
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(uids.size(), "?"));
+        String sql = "SELECT queue_uid FROM " + tableName + " WHERE queue_uid IN (" + placeholders + ")";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            int index = 1;
+            for (String uid : uids) {
+                statement.setString(index++, uid);
+            }
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    existing.add(rs.getString(1));
+                }
+            }
+        }
+        return existing;
+    }
+
+    /**
+     * Binds one mutation's SET and WHERE values.
+     */
+    @FunctionalInterface
+    private interface MutationBinder<T extends Serializable> {
+        /**
+         * @return Next parameter index.
+         */
+        int bind(PreparedStatement statement, QueueMutation<T> mutation) throws SQLException;
     }
 
     private void insertNewItems(Connection connection, List<T> newItems) throws SQLException {

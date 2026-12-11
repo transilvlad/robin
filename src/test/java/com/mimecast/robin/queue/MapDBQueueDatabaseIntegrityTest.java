@@ -3,8 +3,14 @@ package com.mimecast.robin.queue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.NotSerializableException;
+import java.io.ObjectOutputStream;
+import java.io.Serializable;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -52,6 +58,31 @@ class MapDBQueueDatabaseIntegrityTest {
     }
 
     @Test
+    void anOutcomeItCannotStoreIsReturnedUnappliedWithoutItsDerivedItems() {
+        MapDBQueueDatabase<Payload> database = new MapDBQueueDatabase<>(tempDir.resolve("unstorable.db").toFile(), 1);
+        database.initialize();
+        try {
+            database.enqueue(QueueItem.restore("item", 100, new Payload()).readyAt(1));
+            QueueItem<Payload> claimed = database.claimReady(1, 2, "consumer", 1000).getFirst();
+            claimed.getPayload().unwritable = true;
+
+            Set<String> unapplied = database.applyMutations(new QueueMutationBatch<>(List.of(
+                    QueueMutation.reschedule(claimed, 10, "retry").withDerivedItems(List.of(new Payload()))), List.of()));
+
+            assertEquals(Set.of("item"), unapplied);
+
+            // The item is now set aside, and later outcomes for it are returned unapplied too.
+            claimed.getPayload().unwritable = false;
+            assertEquals(Set.of("item"), database.applyMutations(new QueueMutationBatch<>(List.of(
+                    QueueMutation.acknowledge(claimed).withDerivedItems(List.of(new Payload()))), List.of())));
+            assertTrue(database.claimReady(10, Long.MAX_VALUE / 2, "next", Long.MAX_VALUE / 2 + 60).isEmpty(),
+                    "Neither derived item was queued");
+        } finally {
+            database.close();
+        }
+    }
+
+    @Test
     void initializeFailsClearlyWhenMapDbFileIsCorrupt() throws Exception {
         Path queueFile = tempDir.resolve("test-corrupt-queue.db");
         Files.writeString(queueFile, "not a mapdb database");
@@ -66,5 +97,16 @@ class MapDBQueueDatabaseIntegrityTest {
         IllegalStateException thrown = assertThrows(IllegalStateException.class, database::initialize);
         assertTrue(thrown.getMessage().contains("MapDB queue file failed integrity check"));
         assertTrue(thrown.getMessage().contains("switch backend or rebuild queue file"));
+    }
+
+    private static class Payload implements Serializable {
+        transient boolean unwritable;
+
+        private void writeObject(ObjectOutputStream out) throws IOException {
+            if (unwritable) {
+                throw new NotSerializableException("unwritable payload");
+            }
+            out.defaultWriteObject();
+        }
     }
 }

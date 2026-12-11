@@ -8,6 +8,7 @@ import java.io.Closeable;
 import java.io.Serializable;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Persistent queue facade for relay sessions and queue administration.
@@ -44,12 +45,14 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
 
     /**
      * Applies a batch of dequeue outcomes and derived enqueues.
+     *
+     * @return UIDs of stale mutations that were not applied.
      */
-    public void applyMutations(QueueMutationBatch<T> batch) {
+    public Set<String> applyMutations(QueueMutationBatch<T> batch) {
         if (batch == null || batch.isEmpty()) {
-            return;
+            return Set.of();
         }
-        database.applyMutations(batch);
+        return database.applyMutations(batch);
     }
 
     /**

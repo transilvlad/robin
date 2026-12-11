@@ -7,6 +7,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -33,17 +34,23 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
     }
 
     @Override
-    public synchronized void applyMutations(QueueMutationBatch<T> batch) {
+    public synchronized Set<String> applyMutations(QueueMutationBatch<T> batch) {
         if (batch == null || batch.isEmpty()) {
-            return;
+            return Set.of();
         }
 
+        Set<String> stale = new LinkedHashSet<>();
         for (QueueMutation<T> mutation : batch.mutations()) {
             if (mutation == null || mutation.item() == null) {
                 continue;
             }
 
             QueueItem<T> item = mutation.item();
+            QueueItem<T> stored = items.get(item.getUid());
+            if (stored != null && !item.isHeldClaimCurrent(stored)) {
+                stale.add(item.getUid());
+                continue;
+            }
             switch (mutation.type()) {
                 case ACK -> deleteInternal(item.getUid());
                 case RESCHEDULE -> {
@@ -74,9 +81,10 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
             }
         }
 
-        for (T newItem : batch.newItems()) {
+        for (T newItem : batch.itemsToEnqueue(stale)) {
             enqueue(QueueItem.ready(newItem));
         }
+        return stale;
     }
 
     @Override
@@ -99,7 +107,7 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
             }
             item.claim(consumerId, claimUntilEpochSeconds);
             claimedIndex.put(indexKey(item.getClaimedUntilEpochSeconds(), item.getCreatedAtEpochSeconds(), uid), uid);
-            claimed.add(copyItem(item));
+            claimed.add(copyItem(item).holdClaim());
         }
         return claimed;
     }
@@ -113,7 +121,7 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
         removeIndexes(item);
         item.claim(consumerId, claimUntilEpochSeconds);
         upsert(item);
-        return copyItem(item);
+        return copyItem(item).holdClaim();
     }
 
     @Override
@@ -130,8 +138,8 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
     @Override
     public synchronized boolean reschedule(QueueItem<T> item, long nextAttemptAtEpochSeconds, String lastError) {
         boolean existed = items.containsKey(item.getUid());
-        applyMutations(new QueueMutationBatch<>(List.of(QueueMutation.reschedule(item, nextAttemptAtEpochSeconds, lastError)), List.of()));
-        return existed;
+        Set<String> stale = applyMutations(new QueueMutationBatch<>(List.of(QueueMutation.reschedule(item, nextAttemptAtEpochSeconds, lastError)), List.of()));
+        return existed && stale.isEmpty();
     }
 
     @Override

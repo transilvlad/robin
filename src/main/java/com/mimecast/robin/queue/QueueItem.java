@@ -27,6 +27,11 @@ public class QueueItem<T extends Serializable> implements Serializable {
     private String lastError;
     private T payload;
 
+    // Claim this copy was handed out under. Later state changes keep it, so the outcome can be
+    // applied only while the queue still records the same claim.
+    private transient String heldClaimOwner;
+    private transient long heldClaimUntilEpochSeconds;
+
     private QueueItem(String uid, long nowEpochSeconds, T payload) {
         this.uid = uid;
         this.createdAtEpochSeconds = nowEpochSeconds;
@@ -189,6 +194,44 @@ public class QueueItem<T extends Serializable> implements Serializable {
         this.claimedUntilEpochSeconds = claimUntilEpochSeconds;
         this.updatedAtEpochSeconds = now;
         return this;
+    }
+
+    /**
+     * Records the current claim as the one this copy holds.
+     * <p>Backends call this on the copies they return from a claim, so an outcome built from the
+     * copy is only applied while the queue still records that claim.
+     */
+    public QueueItem<T> holdClaim() {
+        if (state == QueueItemState.CLAIMED && claimOwner != null) {
+            this.heldClaimOwner = claimOwner;
+            this.heldClaimUntilEpochSeconds = claimedUntilEpochSeconds;
+        }
+        return this;
+    }
+
+    public boolean hasHeldClaim() {
+        return heldClaimOwner != null;
+    }
+
+    public String getHeldClaimOwner() {
+        return heldClaimOwner;
+    }
+
+    public long getHeldClaimUntilEpochSeconds() {
+        return heldClaimUntilEpochSeconds;
+    }
+
+    /**
+     * Checks whether the stored item still records the claim this copy holds.
+     *
+     * @param stored Item as currently stored.
+     * @return True when this copy holds no claim, or the stored item is still claimed under it.
+     */
+    public boolean isHeldClaimCurrent(QueueItem<T> stored) {
+        return !hasHeldClaim() || stored != null
+                && stored.getState() == QueueItemState.CLAIMED
+                && heldClaimOwner.equals(stored.getClaimOwner())
+                && heldClaimUntilEpochSeconds == stored.getClaimedUntilEpochSeconds();
     }
 
     public QueueItem<T> dead(String error) {

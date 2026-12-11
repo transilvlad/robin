@@ -97,11 +97,12 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     @Override
-    public synchronized void applyMutations(QueueMutationBatch<T> batch) {
+    public synchronized Set<String> applyMutations(QueueMutationBatch<T> batch) {
         if (batch == null || batch.isEmpty()) {
-            return;
+            return Set.of();
         }
 
+        Set<String> stale = new LinkedHashSet<>();
         for (QueueMutation<T> mutation : batch.mutations()) {
             if (mutation == null || mutation.item() == null) {
                 continue;
@@ -110,10 +111,16 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
             QueueItem<T> item = mutation.item();
             if (quarantinedUids.contains(item.getUid())) {
                 log.warn("Skipping quarantined MapDB queue mutation: uid={}, type={}", item.getUid(), mutation.type());
+                stale.add(item.getUid());
                 continue;
             }
 
             try {
+                QueueItem<T> stored = items.get(item.getUid());
+                if (stored != null && !item.isHeldClaimCurrent(stored)) {
+                    stale.add(item.getUid());
+                    continue;
+                }
                 switch (mutation.type()) {
                     case ACK -> deleteInternal(item.getUid());
                     case RESCHEDULE -> {
@@ -147,16 +154,18 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
                 }
             } catch (RuntimeException | AssertionError e) {
                 quarantineMutation(item.getUid(), String.valueOf(mutation.type()), e);
+                stale.add(item.getUid());
             }
         }
 
-        for (T newItem : batch.newItems()) {
+        for (T newItem : batch.itemsToEnqueue(stale)) {
             QueueItem<T> queueItem = QueueItem.ready(newItem);
             removeIndexes(queueItem);
             putItem(queueItem);
         }
 
         commit();
+        return stale;
     }
 
     @Override
@@ -187,7 +196,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
                 item.claim(consumerId, claimUntilEpochSeconds);
                 items.put(uid, item);
                 claimedIndex.put(sortKey(item.getClaimedUntilEpochSeconds(), item.getCreatedAtEpochSeconds(), uid), uid);
-                claimed.add(copyItem(item));
+                claimed.add(copyItem(item).holdClaim());
             } catch (RuntimeException | AssertionError e) {
                 quarantineMutation(uid, "CLAIM", e);
             }
@@ -209,7 +218,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
         item.claim(consumerId, claimUntilEpochSeconds);
         putItem(item);
         commit();
-        return copyItem(item);
+        return copyItem(item).holdClaim();
     }
 
     @Override
@@ -224,8 +233,8 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     @Override
     public synchronized boolean reschedule(QueueItem<T> item, long nextAttemptAtEpochSeconds, String lastError) {
         boolean exists = items.containsKey(item.getUid());
-        applyMutations(new QueueMutationBatch<>(List.of(QueueMutation.reschedule(item, nextAttemptAtEpochSeconds, lastError)), List.of()));
-        return exists;
+        Set<String> stale = applyMutations(new QueueMutationBatch<>(List.of(QueueMutation.reschedule(item, nextAttemptAtEpochSeconds, lastError)), List.of()));
+        return exists && stale.isEmpty();
     }
 
     @Override

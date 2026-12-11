@@ -4,6 +4,7 @@ import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Batch of queue mutations plus newly derived queue items.
@@ -33,6 +34,23 @@ public final class QueueMutationBatch<T extends Serializable> {
 
     public boolean isEmpty() {
         return mutations.isEmpty() && newItems.isEmpty();
+    }
+
+    /**
+     * Returns the items to enqueue: the batch's own new items plus the derived items of every
+     * mutation that was applied.
+     *
+     * @param staleUids UIDs whose mutation was not applied because its claim is no longer held.
+     * @return Items to enqueue.
+     */
+    public List<T> itemsToEnqueue(Set<String> staleUids) {
+        List<T> items = new ArrayList<>(newItems);
+        for (QueueMutation<T> mutation : mutations) {
+            if (mutation != null && mutation.item() != null && !staleUids.contains(mutation.item().getUid())) {
+                items.addAll(mutation.derivedItems());
+            }
+        }
+        return items;
     }
 
     public static <T extends Serializable> Builder<T> builder() {

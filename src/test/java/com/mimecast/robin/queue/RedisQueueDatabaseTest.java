@@ -219,6 +219,18 @@ class RedisQueueDatabaseTest {
         assertTrue(database.claimReady(10, now + 7200, "worker", now + 7300).isEmpty());
     }
 
+    @Test
+    void discardsOutcomesOfExpiredClaims() {
+        RedisQueueDatabase<String> strings = new RedisQueueDatabase<>();
+        strings.initialize();
+        try {
+            QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(strings);
+        } finally {
+            strings.clear();
+            strings.close();
+        }
+    }
+
     private RelaySession relaySession(String sessionUid) {
         return new RelaySession(new Session().setUID(sessionUid));
     }

@@ -3,6 +3,7 @@ package com.mimecast.robin.queue;
 import java.io.Closeable;
 import java.io.Serializable;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Contract for a scheduled work queue with claim/ack semantics.
@@ -23,8 +24,15 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
 
     /**
      * Applies a batch of dequeue outcomes and derived enqueues atomically when supported.
+     *
+     * <p>A mutation whose item holds a claim ({@link QueueItem#hasHeldClaim()}) is applied only while
+     * the stored item is still claimed under it. Otherwise the claim expired and the item may have
+     * been claimed again, so the mutation and its derived items are skipped and its UID is returned.
+     * A mutation the backend cannot apply is skipped and returned the same way.
+     *
+     * @return UIDs of mutations that were not applied.
      */
-    void applyMutations(QueueMutationBatch<T> batch);
+    Set<String> applyMutations(QueueMutationBatch<T> batch);
 
     /**
      * Claims ready items for the given consumer until the lease expires.
@@ -46,6 +54,8 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
 
     /**
      * Reschedules a claimed item for a future attempt.
+     *
+     * @return False when the item is missing or its held claim is no longer current.
      */
     boolean reschedule(QueueItem<T> item, long nextAttemptAtEpochSeconds, String lastError);
 

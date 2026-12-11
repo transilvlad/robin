@@ -8,7 +8,9 @@ import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPoolConfig;
 import redis.clients.jedis.Pipeline;
+import redis.clients.jedis.PipeliningBase;
 import redis.clients.jedis.Response;
+import redis.clients.jedis.Transaction;
 
 import java.io.Serializable;
 import java.util.ArrayList;
@@ -16,6 +18,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Redis-backed scheduled work queue.
@@ -69,53 +72,90 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     @Override
-    public void applyMutations(QueueMutationBatch<T> batch) {
+    public Set<String> applyMutations(QueueMutationBatch<T> batch) {
         if (batch == null || batch.isEmpty()) {
-            return;
+            return Set.of();
         }
 
         try (Jedis jedis = jedisPool.getResource()) {
-            Pipeline pipeline = jedis.pipelined();
-
+            Set<String> stale = new LinkedHashSet<>();
             for (QueueMutation<T> mutation : batch.mutations()) {
-                if (mutation == null || mutation.item() == null) {
-                    continue;
-                }
-
-                QueueItem<T> item = mutation.item();
-                switch (mutation.type()) {
-                    case ACK -> deletePipeline(pipeline, item.getUid());
-                    case RESCHEDULE -> {
-                        item.readyAt(mutation.nextAttemptAtEpochSeconds())
-                                .setLastError(mutation.lastError())
-                                .syncFromPayload();
-                        pipeline.set(payloadKey(item.getUid()).getBytes(), QueuePayloadCodec.serialize(item.getPayload()));
-                        pipeline.hset(metaKey(item.getUid()), encodeMeta(item));
-                        pipeline.zrem(claimedKey(), item.getUid());
-                        pipeline.zrem(deadKey(), item.getUid());
-                        pipeline.zadd(readyKey(), item.getNextAttemptAtEpochSeconds(), item.getUid());
-                        pipeline.zadd(createdKey(), item.getCreatedAtEpochSeconds(), item.getUid());
-                    }
-                    case DEAD -> {
-                        item.dead(mutation.lastError()).syncFromPayload();
-                        pipeline.set(payloadKey(item.getUid()).getBytes(), QueuePayloadCodec.serialize(item.getPayload()));
-                        pipeline.hset(metaKey(item.getUid()), encodeMeta(item));
-                        pipeline.zrem(readyKey(), item.getUid());
-                        pipeline.zrem(claimedKey(), item.getUid());
-                        pipeline.zadd(deadKey(), item.getCreatedAtEpochSeconds(), item.getUid());
-                        pipeline.zadd(createdKey(), item.getCreatedAtEpochSeconds(), item.getUid());
-                    }
+                if (mutation != null && mutation.item() != null && mutation.item().hasHeldClaim()
+                        && !applyHeldMutation(jedis, mutation)) {
+                    stale.add(mutation.item().getUid());
                 }
             }
 
-            for (T newItem : batch.newItems()) {
+            Pipeline pipeline = jedis.pipelined();
+            for (QueueMutation<T> mutation : batch.mutations()) {
+                if (mutation != null && mutation.item() != null && !mutation.item().hasHeldClaim()) {
+                    applyMutation(pipeline, mutation);
+                }
+            }
+
+            for (T newItem : batch.itemsToEnqueue(stale)) {
                 enqueuePipeline(pipeline, QueueItem.ready(newItem));
             }
 
             pipeline.sync();
+            return stale;
         } catch (Exception e) {
             log.error("Failed to apply queue mutations: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to apply queue mutations", e);
+        }
+    }
+
+    /**
+     * Applies a mutation only while the item is still claimed under the claim it holds.
+     * <p>The item's metadata is watched, so a claim release or a new claim between the check and
+     * the write aborts the transaction.
+     *
+     * @return False when the claim is no longer current; true when applied or the item is gone.
+     */
+    private boolean applyHeldMutation(Jedis jedis, QueueMutation<T> mutation) {
+        QueueItem<T> item = mutation.item();
+        jedis.watch(metaKey(item.getUid()));
+        Map<String, String> meta = jedis.hgetAll(metaKey(item.getUid()));
+        if (meta == null || meta.isEmpty()) {
+            jedis.unwatch();
+            return true;
+        }
+        boolean current = QueueItemState.CLAIMED.name().equals(meta.get("state"))
+                && item.getHeldClaimOwner().equals(meta.get("claimOwner"))
+                && String.valueOf(item.getHeldClaimUntilEpochSeconds()).equals(meta.get("claimedUntil"));
+        if (!current) {
+            jedis.unwatch();
+            return false;
+        }
+        Transaction transaction = jedis.multi();
+        applyMutation(transaction, mutation);
+        return transaction.exec() != null;
+    }
+
+    private void applyMutation(PipeliningBase commands, QueueMutation<T> mutation) {
+        QueueItem<T> item = mutation.item();
+        switch (mutation.type()) {
+            case ACK -> deletePipeline(commands, item.getUid());
+            case RESCHEDULE -> {
+                item.readyAt(mutation.nextAttemptAtEpochSeconds())
+                        .setLastError(mutation.lastError())
+                        .syncFromPayload();
+                commands.set(payloadKey(item.getUid()).getBytes(), QueuePayloadCodec.serialize(item.getPayload()));
+                commands.hset(metaKey(item.getUid()), encodeMeta(item));
+                commands.zrem(claimedKey(), item.getUid());
+                commands.zrem(deadKey(), item.getUid());
+                commands.zadd(readyKey(), item.getNextAttemptAtEpochSeconds(), item.getUid());
+                commands.zadd(createdKey(), item.getCreatedAtEpochSeconds(), item.getUid());
+            }
+            case DEAD -> {
+                item.dead(mutation.lastError()).syncFromPayload();
+                commands.set(payloadKey(item.getUid()).getBytes(), QueuePayloadCodec.serialize(item.getPayload()));
+                commands.hset(metaKey(item.getUid()), encodeMeta(item));
+                commands.zrem(readyKey(), item.getUid());
+                commands.zrem(claimedKey(), item.getUid());
+                commands.zadd(deadKey(), item.getCreatedAtEpochSeconds(), item.getUid());
+                commands.zadd(createdKey(), item.getCreatedAtEpochSeconds(), item.getUid());
+            }
         }
     }
 
@@ -164,7 +204,7 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
                 if (meta == null || meta.isEmpty() || payload == null) {
                     continue;
                 }
-                claimed.add(decodeItem(meta, payload));
+                claimed.add(decodeItem(meta, payload).holdClaim());
             }
             return claimed;
         } catch (Exception e) {
@@ -200,7 +240,8 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
             log.error("Failed to claim queue item {}: {}", uid, e.getMessage(), e);
             throw new RuntimeException("Failed to claim queue item", e);
         }
-        return getByUID(uid);
+        QueueItem<T> item = getByUID(uid);
+        return item == null ? null : item.holdClaim();
     }
 
     @Override
@@ -212,8 +253,8 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     public boolean reschedule(QueueItem<T> item, long nextAttemptAtEpochSeconds, String lastError) {
         try {
             boolean exists = getByUID(item.getUid()) != null;
-            applyMutations(new QueueMutationBatch<>(List.of(QueueMutation.reschedule(item, nextAttemptAtEpochSeconds, lastError)), List.of()));
-            return exists;
+            Set<String> stale = applyMutations(new QueueMutationBatch<>(List.of(QueueMutation.reschedule(item, nextAttemptAtEpochSeconds, lastError)), List.of()));
+            return exists && stale.isEmpty();
         } catch (Exception e) {
             log.error("Failed to reschedule item {}: {}", item.getUid(), e.getMessage(), e);
             throw new RuntimeException("Failed to reschedule item", e);
@@ -377,7 +418,7 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
         }
     }
 
-    private void enqueuePipeline(Pipeline pipeline, QueueItem<T> item) {
+    private void enqueuePipeline(PipeliningBase pipeline, QueueItem<T> item) {
         String uid = item.getUid();
         pipeline.del(payloadKey(uid));
         pipeline.del(metaKey(uid));
@@ -389,7 +430,7 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
         pipeline.zadd(readyKey(), item.getNextAttemptAtEpochSeconds(), uid);
     }
 
-    private void deletePipeline(Pipeline pipeline, String uid) {
+    private void deletePipeline(PipeliningBase pipeline, String uid) {
         pipeline.del(payloadKey(uid));
         pipeline.del(metaKey(uid));
         pipeline.zrem(createdKey(), uid);

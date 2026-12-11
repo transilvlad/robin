@@ -271,7 +271,15 @@ public class RelayDequeue {
                     item, item.getNextAttemptAtEpochSeconds(), item.getLastError())), List.of()));
             throw e;
         }
-        queue.applyMutations(new QueueMutationBatch<>(List.of(result.mutation()), result.newItems()));
+        Set<String> stale = queue.applyMutations(new QueueMutationBatch<>(
+                List.of(result.mutation().withDerivedItems(result.newItems())), List.of()));
+        if (stale.contains(uid)) {
+            for (RelaySession notification : result.newItems()) {
+                deleteEnvelopeFiles(collectCleanupPaths(notification.getSession().getEnvelopes()));
+            }
+            log.warn("Administrator bounce not applied, the claim expired first: item={}", uid);
+            return AdminBounce.NOT_READY;
+        }
         deleteEnvelopeFiles(result.cleanupPaths());
         if (result.mutation().type() != QueueMutationType.DEAD) {
             return AdminBounce.NOT_NOTIFIED;
