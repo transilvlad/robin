@@ -369,6 +369,29 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     @Override
+    public boolean extendClaim(QueueItem<T> item, long claimUntilEpochSeconds) {
+        if (!item.hasHeldClaim()) {
+            return false;
+        }
+        String sql = "UPDATE " + tableName + " SET claimed_until = ?, updated_epoch = ? WHERE queue_uid = ?" + CLAIM_FENCE;
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setLong(1, claimUntilEpochSeconds);
+            statement.setLong(2, System.currentTimeMillis() / 1000);
+            statement.setString(3, item.getUid());
+            bindClaimFence(statement, 4, item);
+            if (statement.executeUpdate() == 0) {
+                return false;
+            }
+            item.renewHeldClaim(claimUntilEpochSeconds);
+            return true;
+        } catch (SQLException e) {
+            log.error("Failed to extend queue claim: uid={}, error={}", item.getUid(), e.getMessage(), e);
+            throw new RuntimeException("Failed to extend queue claim", e);
+        }
+    }
+
+    @Override
     public boolean markDead(String uid, String lastError) {
         // Direct UPDATE avoids fetching and re-serializing the payload just to change state.
         String sql = "UPDATE " + tableName + " SET state = ?, claim_owner = NULL, claimed_until = 0,"

@@ -294,6 +294,38 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     @Override
+    public boolean extendClaim(QueueItem<T> item, long claimUntilEpochSeconds) {
+        if (!item.hasHeldClaim()) {
+            return false;
+        }
+        String script = """
+                local meta = KEYS[1]
+                if redis.call('HGET', meta, 'state') ~= ARGV[1]
+                    or redis.call('HGET', meta, 'claimOwner') ~= ARGV[2]
+                    or redis.call('HGET', meta, 'claimedUntil') ~= ARGV[3] then
+                  return 0
+                end
+                redis.call('HSET', meta, 'claimedUntil', ARGV[4], 'updatedAt', ARGV[5])
+                redis.call('ZADD', KEYS[2], ARGV[4], ARGV[6])
+                return 1
+                """;
+        try (Jedis jedis = jedisPool.getResource()) {
+            Object result = jedis.eval(script, List.of(metaKey(item.getUid()), claimedKey()),
+                    List.of(QueueItemState.CLAIMED.name(), item.getHeldClaimOwner(),
+                            String.valueOf(item.getHeldClaimUntilEpochSeconds()), String.valueOf(claimUntilEpochSeconds),
+                            String.valueOf(System.currentTimeMillis() / 1000), item.getUid()));
+            if (((Number) result).intValue() == 0) {
+                return false;
+            }
+            item.renewHeldClaim(claimUntilEpochSeconds);
+            return true;
+        } catch (Exception e) {
+            log.error("Failed to extend queue claim: uid={}, error={}", item.getUid(), e.getMessage(), e);
+            throw new RuntimeException("Failed to extend queue claim", e);
+        }
+    }
+
+    @Override
     public boolean markDead(String uid, String lastError) {
         QueueItem<T> item = getByUID(uid);
         if (item == null) {

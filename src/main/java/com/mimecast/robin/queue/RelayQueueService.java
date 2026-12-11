@@ -9,10 +9,12 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -59,6 +61,9 @@ public class RelayQueueService {
     private static volatile ExecutorCompletionService<RelayQueueWorkResult> completionService;
     private static volatile PersistentQueue<RelaySession> queue;
     private static final String CONSUMER_ID = "robin-" + UUID.randomUUID();
+    private static final long CLAIM_RENEW_CHECK_MILLIS = 1000L;
+    // Items a worker is delivering, by UID; the worker removes its own entry when it returns.
+    private static final Map<String, QueueItem<RelaySession>> DELIVERING = new ConcurrentHashMap<>();
     private static volatile boolean running;
     private static DestinationConcurrency destinations;
 
@@ -148,6 +153,7 @@ public class RelayQueueService {
         List<PendingCleanup> pendingCleanupPaths = new ArrayList<>();
         int runningTasks = 0;
         long oldestPendingOutcomeMillis = 0L;
+        long lastClaimRenewMillis = 0L;
         long idleBackoffMillis = DISPATCH_IDLE_MIN_MILLIS;
 
         while (running && !Thread.currentThread().isInterrupted()) {
@@ -173,6 +179,11 @@ public class RelayQueueService {
                     }
                 } else if (!mutationBuilder.isEmpty() && oldestPendingOutcomeMillis == 0L) {
                     oldestPendingOutcomeMillis = nowMillis;
+                }
+
+                if (nowMillis - lastClaimRenewMillis >= CLAIM_RENEW_CHECK_MILLIS) {
+                    lastClaimRenewMillis = nowMillis;
+                    renewClaims(queue, mutationBuilder.previewMutations(), Instant.now().getEpochSecond());
                 }
 
                 int inFlight = runningTasks + mutationBuilder.size();
@@ -230,15 +241,19 @@ public class RelayQueueService {
             return Optional.of(new RelayQueueWorkResult(limits.defer(item, now, maximumAge,
                     "Destination concurrency limit"), List.of(), List.of()));
         }
+        DELIVERING.put(item.getUid(), item);
         try {
             completion.submit(() -> {
                 try (var context = QueueLogContext.enter(item); var acquired = lease.orElseThrow()) {
                     return expired ? dequeue.expireClaimedItem(item)
                             : dequeue.processClaimedItem(item, Instant.now().getEpochSecond());
+                } finally {
+                    DELIVERING.remove(item.getUid(), item);
                 }
             });
             return Optional.empty();
         } catch (RejectedExecutionException e) {
+            DELIVERING.remove(item.getUid(), item);
             lease.orElseThrow().close();
             log.error("Queue worker submission rejected: uid={}", item.getUid(), e);
             if (expired) {
@@ -248,6 +263,47 @@ public class RelayQueueService {
             }
             return Optional.of(new RelayQueueWorkResult(limits.defer(item, now, maximumAge,
                     "Queue worker capacity unavailable"), List.of(), List.of()));
+        }
+    }
+
+    /**
+     * Extends the claims of items still being delivered, and of outcomes not yet committed, once
+     * less than half the claim timeout is left, so a long delivery or a delayed commit does not let
+     * the item be claimed and delivered again by another worker.
+     *
+     * <p>Runs on the dispatcher thread, which also commits outcomes, so an outcome is always
+     * checked against the claim as last extended. The worker is still changing the item's session,
+     * so only its UID and held claim are read here.
+     */
+    static void renewClaims(PersistentQueue<RelaySession> relayQueue,
+                            List<QueueMutation<RelaySession>> pendingOutcomes, long now) {
+        for (QueueItem<RelaySession> item : DELIVERING.values()) {
+            if (!renewClaim(relayQueue, item, now)) {
+                DELIVERING.remove(item.getUid(), item);
+                log.warn("Queue claim expired during delivery, the item may be delivered again: item={}",
+                        item.getUid());
+            }
+        }
+        for (QueueMutation<RelaySession> outcome : pendingOutcomes) {
+            if (outcome.item().hasHeldClaim()) {
+                renewClaim(relayQueue, outcome.item(), now);
+            }
+        }
+    }
+
+    /**
+     * @return False when the item is no longer claimed under the claim it holds.
+     */
+    private static boolean renewClaim(PersistentQueue<RelaySession> relayQueue, QueueItem<RelaySession> item,
+                                      long now) {
+        if (item.getHeldClaimUntilEpochSeconds() - now > CLAIM_TIMEOUT_SECONDS / 2) {
+            return true;
+        }
+        try {
+            return relayQueue.extendClaim(item, now + CLAIM_TIMEOUT_SECONDS);
+        } catch (RuntimeException e) {
+            log.error("Queue claim not extended: item={}, error={}", item.getUid(), e.getMessage());
+            return true;
         }
     }
 

@@ -66,6 +66,19 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
     int releaseExpiredClaims(long nowEpochSeconds);
 
     /**
+     * Extends the claim an item's copy holds, for a worker that is still delivering it.
+     *
+     * <p>The claim is extended only while the stored item is still claimed under the claim the copy
+     * holds; the copy then holds the extended claim. A backend that cannot extend claims keeps
+     * returning false, and its claims expire as they did before claims were extended.
+     *
+     * @return False when the item is gone or no longer claimed under the held claim.
+     */
+    default boolean extendClaim(QueueItem<T> item, long claimUntilEpochSeconds) {
+        return false;
+    }
+
+    /**
      * Marks an item as dead.
      */
     boolean markDead(String uid, String lastError);

@@ -88,6 +88,7 @@ class SqlQueueStartupIntegrationTest {
         queue.initialize();
         try {
             QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(queue);
+            QueueClaimFencingTest.assertExtendsHeldClaims(queue);
         } finally {
             try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
                  var statement = connection.createStatement()) {
@@ -108,6 +109,7 @@ class SqlQueueStartupIntegrationTest {
         queue.initialize();
         try {
             QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(queue);
+            QueueClaimFencingTest.assertExtendsHeldClaims(queue);
         } finally {
             try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
                  var statement = connection.createStatement()) {

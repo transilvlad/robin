@@ -260,6 +260,20 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     @Override
+    public synchronized boolean extendClaim(QueueItem<T> item, long claimUntilEpochSeconds) {
+        QueueItem<T> stored = items.get(item.getUid());
+        if (!item.hasHeldClaim() || stored == null || !item.isHeldClaimCurrent(stored)) {
+            return false;
+        }
+        removeIndexes(stored);
+        stored.setClaimedUntilEpochSeconds(claimUntilEpochSeconds);
+        putItem(stored);
+        commit();
+        item.renewHeldClaim(claimUntilEpochSeconds);
+        return true;
+    }
+
+    @Override
     public synchronized boolean markDead(String uid, String lastError) {
         QueueItem<T> item = items.get(uid);
         if (item == null) {

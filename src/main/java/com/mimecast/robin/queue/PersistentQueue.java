@@ -91,6 +91,13 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
     }
 
     /**
+     * Extends the claim an item's copy holds.
+     */
+    public boolean extendClaim(QueueItem<T> item, long claimUntilEpochSeconds) {
+        return database.extendClaim(item, claimUntilEpochSeconds);
+    }
+
+    /**
      * Marks an item as dead.
      */
     public boolean markDead(String uid, String lastError) {

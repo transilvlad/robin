@@ -77,10 +77,14 @@ threshold is enabled by the source example.
 
 ### Claims
 
-A worker claims an item for `queue.claimTimeoutSeconds` (default `300`).
-Housekeeping returns claims older than that to READY, and the item can then be
-claimed again. The claim is not extended while a delivery runs, so a delivery
-that outlasts the timeout can be attempted twice.
+A worker claims an item for `queue.claimTimeoutSeconds` (default `300`). While
+the delivery runs, and until its outcome is committed, the node extends the
+claim whenever less than half of that time is left, so a long delivery keeps
+its claim. Housekeeping returns claims
+that were not extended in time to READY, such as those of a node that stopped,
+and the item can then be claimed again. Claims are checked once a second, so
+keep the timeout well above a few seconds; a node that stalls for longer than
+the timeout can still lose its claim, and the item can then be delivered twice.
 
 A retry or dead-letter outcome is committed only while the item is still
 claimed under the claim the worker took. When that claim has expired, or the
@@ -308,7 +312,7 @@ All backends share these common queue configuration options in `queue.json5`:
 | `maxClaimBatch` | Integer | 10 | Maximum messages claimed in one batch |
 | `workerThreads` | Integer | Derived from claim batch, bounded 2-8 | Delivery worker budget |
 | `maxInFlight` | Integer | Worker count | Maximum outstanding claimed jobs |
-| `claimTimeoutSeconds` | Integer | 300 | How long a worker's claim lasts before housekeeping releases it |
+| `claimTimeoutSeconds` | Integer | 300 | How long a worker's claim lasts unless extended; claims are extended while deliveries run |
 | `nodeId` | String | empty | Stable node name for a MariaDB or PostgreSQL queue table shared by several nodes |
 
 The old `queueInitialDelay`, `queueInterval`, and `maxDequeuePerTick` names do not

@@ -227,6 +227,7 @@ class RedisQueueDatabaseTest {
         strings.initialize();
         try {
             QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(strings);
+            QueueClaimFencingTest.assertExtendsHeldClaims(strings);
         } finally {
             strings.clear();
             strings.close();

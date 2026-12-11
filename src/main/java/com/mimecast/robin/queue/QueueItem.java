@@ -30,7 +30,8 @@ public class QueueItem<T extends Serializable> implements Serializable {
     // Claim this copy was handed out under. Later state changes keep it, so the outcome can be
     // applied only while the queue still records the same claim.
     private transient String heldClaimOwner;
-    private transient long heldClaimUntilEpochSeconds;
+    // Renewed by the dispatcher while a worker delivers the item.
+    private transient volatile long heldClaimUntilEpochSeconds;
 
     private QueueItem(String uid, long nowEpochSeconds, T payload) {
         this.uid = uid;
@@ -206,6 +207,14 @@ public class QueueItem<T extends Serializable> implements Serializable {
             this.heldClaimOwner = claimOwner;
             this.heldClaimUntilEpochSeconds = claimedUntilEpochSeconds;
         }
+        return this;
+    }
+
+    /**
+     * Records that the claim this copy holds was extended to a new expiry.
+     */
+    public QueueItem<T> renewHeldClaim(long claimUntilEpochSeconds) {
+        this.heldClaimUntilEpochSeconds = claimUntilEpochSeconds;
         return this;
     }
 

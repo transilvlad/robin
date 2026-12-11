@@ -25,6 +25,7 @@ class QueueClaimFencingTest {
     @Test
     void inMemoryDiscardsOutcomesOfExpiredClaims() {
         assertDiscardsOutcomesOfExpiredClaims(new InMemoryQueueDatabase<>());
+        assertExtendsHeldClaims(new InMemoryQueueDatabase<>());
     }
 
     @Test
@@ -33,6 +34,7 @@ class QueueClaimFencingTest {
         database.initialize();
         try {
             assertDiscardsOutcomesOfExpiredClaims(database);
+            assertExtendsHeldClaims(database);
         } finally {
             database.close();
         }
@@ -77,5 +79,30 @@ class QueueClaimFencingTest {
         assertEquals(Set.of("slow"), database.applyMutations(new QueueMutationBatch<>(
                 List.of(QueueMutation.acknowledge(third)), List.of())));
         assertEquals(1, database.size(), "A discarded outcome's notification is not enqueued");
+    }
+
+    static void assertExtendsHeldClaims(QueueDatabase<String> database) {
+        database.enqueue(QueueItem.restore("long", 100, "original").readyAt(1));
+        QueueItem<String> worker = database.claimReady(1, 2, "worker-a", 10).getFirst();
+        assertTrue(database.extendClaim(worker, 30));
+        assertEquals(30, worker.getHeldClaimUntilEpochSeconds());
+        assertEquals(0, database.releaseExpiredClaims(10), "An extended claim is not released");
+        assertEquals(30, database.getByUID("long").getClaimedUntilEpochSeconds());
+        assertTrue(database.extendClaim(worker, 50), "A claim can be extended again");
+        assertTrue(database.reschedule(worker, 60, "451 Try later"),
+                "The outcome is committed under the extended claim");
+        assertEquals(QueueItemState.READY, database.getByUID("long").getState());
+
+        QueueItem<String> late = database.claimReady(1, 60, "worker-a", 70).getFirst();
+        assertEquals(1, database.releaseExpiredClaims(70));
+        QueueItem<String> current = database.claimReady(1, 71, "worker-b", 80).getFirst();
+        assertFalse(database.extendClaim(late, 100), "An expired claim is not extended");
+        assertEquals(70, late.getHeldClaimUntilEpochSeconds());
+        assertEquals("worker-b", database.getByUID("long").getClaimOwner());
+        assertEquals(80, database.getByUID("long").getClaimedUntilEpochSeconds());
+
+        assertEquals(Set.of(), database.applyMutations(new QueueMutationBatch<>(
+                List.of(QueueMutation.acknowledge(current)), List.of())));
+        assertFalse(database.extendClaim(current, 100), "A removed item's claim is not extended");
     }
 }
