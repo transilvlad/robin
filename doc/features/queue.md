@@ -263,7 +263,9 @@ different, fixed `queue.nodeId`:
   installations unchanged.
 
 Rows with no owner were created before node ownership or by a node without an
-ID, and any node may claim them. Before adding a second node, give the existing
+ID, and any node may claim them. Nodes running a release without node ownership
+ignore `owner_node` and claim every row, so upgrade every node before setting
+`nodeId` on any of them. Before adding a second node, give the existing
 rows to the node that holds their files:
 
 ```sql

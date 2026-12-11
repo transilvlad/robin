@@ -130,15 +130,17 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                 result.getMetaData();
             }
         } catch (SQLException e) {
-            String state = e.getSQLState();
-            boolean missingColumn = "42703".equals(state) || "42S22".equals(state);
-            if (missingColumn) {
+            if (isMissingColumn(e)) {
                 throw new SQLException("Queue table " + tableName
                         + " has an incompatible schema; back up and explicitly migrate pending mail before restarting. "
-                        + "The existing table has not been replaced.", state, e);
+                        + "The existing table has not been replaced.", e.getSQLState(), e);
             }
             throw e;
         }
+    }
+
+    private static boolean isMissingColumn(SQLException e) {
+        return "42703".equals(e.getSQLState()) || "42S22".equals(e.getSQLState());
     }
 
     /**
@@ -151,24 +153,37 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
      * @throws SQLException If the column is missing and cannot be added.
      */
     void ensureOwnerColumn(Connection connection) throws SQLException {
-        try (PreparedStatement ps = connection.prepareStatement("SELECT owner_node FROM " + tableName + " LIMIT 0");
-             ResultSet ignored = ps.executeQuery()) {
+        if (hasOwnerColumn(connection)) {
             return;
-        } catch (SQLException e) {
-            boolean missingColumn = "42703".equals(e.getSQLState()) || "42S22".equals(e.getSQLState());
-            if (!missingColumn) {
-                throw e;
-            }
-            if (!connection.getAutoCommit()) {
-                connection.rollback();
-            }
         }
         try (Statement statement = connection.createStatement()) {
             statement.execute("ALTER TABLE " + tableName + " ADD COLUMN owner_node VARCHAR(255) NULL");
             log.info("Added owner_node column to queue table {}", tableName);
         } catch (SQLException e) {
+            // Another node starting at the same time may have added it first.
+            if (!connection.getAutoCommit()) {
+                connection.rollback();
+            }
+            if (hasOwnerColumn(connection)) {
+                return;
+            }
             throw new SQLException("Queue table " + tableName + " needs an owner_node VARCHAR(255) NULL column: "
                     + e.getMessage(), e.getSQLState(), e);
+        }
+    }
+
+    private boolean hasOwnerColumn(Connection connection) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement("SELECT owner_node FROM " + tableName + " LIMIT 0");
+             ResultSet ignored = ps.executeQuery()) {
+            return true;
+        } catch (SQLException e) {
+            if (!isMissingColumn(e)) {
+                throw e;
+            }
+            if (!connection.getAutoCommit()) {
+                connection.rollback();
+            }
+            return false;
         }
     }
 

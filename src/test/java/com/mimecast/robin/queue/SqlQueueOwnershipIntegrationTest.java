@@ -8,6 +8,12 @@ import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -54,13 +60,12 @@ class SqlQueueOwnershipIntegrationTest {
 
         List<OwnedQueue> queues = new ArrayList<>();
         try {
-            OwnedQueue legacy = open.apply(null);
-            queues.add(legacy);
+            // Nodes starting together on the old table all try to add the owner column.
+            openTogether(open, queues, null, "node-a", " node-b ");
+            OwnedQueue legacy = queues.get(0);
+            OwnedQueue nodeA = queues.get(1);
+            OwnedQueue nodeB = queues.get(2);
             legacy.enqueue(QueueItem.restore("legacy", 100, "legacy payload").readyAt(1));
-            OwnedQueue nodeA = open.apply("node-a");
-            queues.add(nodeA);
-            OwnedQueue nodeB = open.apply(" node-b ");
-            queues.add(nodeB);
             nodeA.enqueue(QueueItem.restore("a", 101, "a payload").readyAt(1));
             nodeB.enqueue(QueueItem.restore("b", 102, "b payload").readyAt(1));
 
@@ -117,6 +122,38 @@ class SqlQueueOwnershipIntegrationTest {
              var result = statement.executeQuery("SELECT COUNT(*) FROM " + table + " WHERE " + condition)) {
             assertTrue(result.next());
             return result.getInt(1);
+        }
+    }
+
+    /**
+     * Opens one queue per node ID at the same moment, adding each that opened to {@code queues}.
+     */
+    private static void openTogether(Function<String, OwnedQueue> open, List<OwnedQueue> queues, String... nodeIds)
+            throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(nodeIds.length);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<OwnedQueue>> opening = new ArrayList<>();
+            for (String nodeId : nodeIds) {
+                opening.add(executor.submit(() -> {
+                    start.await();
+                    return open.apply(nodeId);
+                }));
+            }
+            start.countDown();
+            ExecutionException failure = null;
+            for (Future<OwnedQueue> queue : opening) {
+                try {
+                    queues.add(queue.get(60, TimeUnit.SECONDS));
+                } catch (ExecutionException e) {
+                    failure = e;
+                }
+            }
+            if (failure != null) {
+                throw failure;
+            }
+        } finally {
+            executor.shutdownNow();
         }
     }
 
