@@ -14,7 +14,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Outcomes are applied only under the claim they were made under: once a claim expires and the
- * item is claimed again, the first worker's late outcome must not overwrite the new claim.
+ * item is claimed again, the first worker's late outcome must not overwrite the new claim. A late
+ * acknowledgement still removes the item, since its message was delivered.
  */
 class QueueClaimFencingTest {
 
@@ -44,17 +45,13 @@ class QueueClaimFencingTest {
         assertEquals(1, database.releaseExpiredClaims(10));
         QueueItem<String> second = database.claimReady(1, 11, "worker-b", 20).getFirst();
 
-        Set<String> stale = database.applyMutations(new QueueMutationBatch<>(List.of(
-                QueueMutation.acknowledge(first).withDerivedItems(List.of("late notification"))), List.of()));
-        assertEquals(Set.of("slow"), stale, "A late acknowledgement does not remove the item");
+        assertFalse(database.reschedule(first, 50, "late retry"));
+        assertEquals(Set.of("slow"), database.applyMutations(new QueueMutationBatch<>(List.of(
+                QueueMutation.dead(first, "late failure").withDerivedItems(List.of("late notification"))), List.of())));
         assertEquals(QueueItemState.CLAIMED, database.getByUID("slow").getState());
         assertEquals("worker-b", database.getByUID("slow").getClaimOwner());
-        assertEquals(1, database.size(), "A stale outcome's notification is not enqueued");
-        assertFalse(database.reschedule(first, 50, "late retry"));
-        assertEquals(Set.of("slow"), database.applyMutations(new QueueMutationBatch<>(
-                List.of(QueueMutation.dead(first, "late failure")), List.of())));
-        assertEquals(QueueItemState.CLAIMED, database.getByUID("slow").getState());
         assertEquals(20, database.getByUID("slow").getClaimedUntilEpochSeconds());
+        assertEquals(1, database.size(), "A stale outcome's notification is not enqueued");
 
         assertTrue(database.reschedule(second.setPayload("retried"), 30, "451 Try later"));
         QueueItem<String> stored = database.getByUID("slow");
@@ -64,13 +61,21 @@ class QueueClaimFencingTest {
 
         QueueItem<String> third = database.claimReady(1, 31, "worker-b", 40).getFirst();
         assertEquals(Set.of("slow"), database.applyMutations(new QueueMutationBatch<>(
-                List.of(QueueMutation.acknowledge(second)), List.of())),
+                List.of(QueueMutation.reschedule(second, 60, "late retry")), List.of())),
                 "The same owner's earlier claim is stale too");
+        assertEquals(QueueItemState.CLAIMED, database.getByUID("slow").getState());
+
         assertEquals(Set.of(), database.applyMutations(new QueueMutationBatch<>(List.of(
-                QueueMutation.acknowledge(third).withDerivedItems(List.of("notification"))), List.of())));
+                QueueMutation.acknowledge(first).withDerivedItems(List.of("notification"))), List.of())),
+                "A late acknowledgement still removes the delivered item");
         assertNull(database.getByUID("slow"));
         assertEquals(1, database.size(), "The applied outcome's notification is enqueued");
-        assertEquals(Set.of(), database.applyMutations(new QueueMutationBatch<>(
-                List.of(QueueMutation.acknowledge(third)), List.of())), "An item already gone is not stale");
+
+        assertEquals(Set.of("slow"), database.applyMutations(new QueueMutationBatch<>(List.of(
+                QueueMutation.dead(third, "failure").withDerivedItems(List.of("bounce"))), List.of())),
+                "An outcome for an item already gone is discarded");
+        assertEquals(Set.of("slow"), database.applyMutations(new QueueMutationBatch<>(
+                List.of(QueueMutation.acknowledge(third)), List.of())));
+        assertEquals(1, database.size(), "A discarded outcome's notification is not enqueued");
     }
 }

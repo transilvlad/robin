@@ -167,7 +167,7 @@ public class RelayQueueService {
                 }
 
                 if (shouldFlush(mutationBuilder, oldestPendingOutcomeMillis, runningTasks, nowMillis)) {
-                    if (flushMutations(mutationBuilder, pendingCleanupPaths)) {
+                    if (flushMutations(queue, mutationBuilder, pendingCleanupPaths)) {
                         oldestPendingOutcomeMillis = 0L;
                         progress = true;
                     }
@@ -217,7 +217,7 @@ public class RelayQueueService {
             }
         }
 
-        flushMutations(mutationBuilder, pendingCleanupPaths);
+        flushMutations(queue, mutationBuilder, pendingCleanupPaths);
     }
 
     static Optional<RelayQueueWorkResult> dispatchClaimedItem(
@@ -251,10 +251,10 @@ public class RelayQueueService {
         }
     }
 
-    private static boolean collectResult(QueueMutationBatch.Builder<RelaySession> mutationBuilder,
-                                         List<PendingCleanup> pendingCleanupPaths,
-                                         RelayQueueWorkResult result,
-                                         long nowMillis) {
+    static boolean collectResult(QueueMutationBatch.Builder<RelaySession> mutationBuilder,
+                                 List<PendingCleanup> pendingCleanupPaths,
+                                 RelayQueueWorkResult result,
+                                 long nowMillis) {
         if (result == null) {
             return false;
         }
@@ -267,9 +267,10 @@ public class RelayQueueService {
             mutationBuilder.addNewItems(result.newItems());
             changed = true;
         }
-        if (!result.cleanupPaths().isEmpty()) {
+        List<Path> notificationPaths = result.mutation() != null ? RelayDequeue.notificationFiles(result.newItems()) : List.of();
+        if (!result.cleanupPaths().isEmpty() || !notificationPaths.isEmpty()) {
             String uid = result.mutation() != null ? result.mutation().item().getUid() : null;
-            pendingCleanupPaths.add(new PendingCleanup(uid, result.cleanupPaths()));
+            pendingCleanupPaths.add(new PendingCleanup(uid, result.cleanupPaths(), notificationPaths));
             changed = true;
         }
         if (changed && mutationBuilder.size() == 1) {
@@ -294,8 +295,9 @@ public class RelayQueueService {
         return oldestPendingOutcomeMillis > 0L && nowMillis - oldestPendingOutcomeMillis >= OUTCOME_FLUSH_MILLIS;
     }
 
-    private static boolean flushMutations(QueueMutationBatch.Builder<RelaySession> mutationBuilder,
-                                          List<PendingCleanup> pendingCleanupPaths) {
+    static boolean flushMutations(PersistentQueue<RelaySession> relayQueue,
+                                  QueueMutationBatch.Builder<RelaySession> mutationBuilder,
+                                  List<PendingCleanup> pendingCleanupPaths) {
         if (mutationBuilder.isEmpty() && pendingCleanupPaths.isEmpty()) {
             return false;
         }
@@ -304,13 +306,13 @@ public class RelayQueueService {
         int cleanupCount = pendingCleanupPaths.size();
         long startedAt = System.nanoTime();
         try {
-            if (queue == null) {
+            if (relayQueue == null) {
                 log.warn("RelayQueueService mutation flush skipped because queue is closed");
                 return false;
             }
             Set<String> stale = Set.of();
             if (!batch.isEmpty()) {
-                stale = queue.applyMutations(batch);
+                stale = relayQueue.applyMutations(batch);
                 lastMutationBatchSize = batch.mutations().size();
             } else {
                 lastMutationBatchSize = 0;
@@ -319,8 +321,11 @@ public class RelayQueueService {
                 log.warn("Discarded queue outcomes the queue did not apply, their claim expired or the item was set aside: uids={}", stale);
             }
             for (PendingCleanup cleanup : pendingCleanupPaths) {
-                // The item may be claimed again, or was set aside, and still needs its files.
-                if (cleanup.uid() == null || !stale.contains(cleanup.uid())) {
+                if (cleanup.uid() != null && stale.contains(cleanup.uid())) {
+                    // The item may be claimed again, or was set aside, and still needs its files.
+                    // The discarded outcome's notifications were not queued.
+                    deletePaths(cleanup.notificationPaths());
+                } else {
                     deletePaths(cleanup.paths());
                 }
             }
@@ -337,9 +342,10 @@ public class RelayQueueService {
     }
 
     /**
-     * Files to delete once the outcome of the item with this UID is committed.
+     * Files to delete once the outcome of the item with this UID is committed, and the files of the
+     * notifications that go with the outcome, deleted instead if the outcome is discarded.
      */
-    private record PendingCleanup(String uid, List<Path> paths) {
+    record PendingCleanup(String uid, List<Path> paths, List<Path> notificationPaths) {
     }
 
     private static void deletePaths(List<Path> paths) {

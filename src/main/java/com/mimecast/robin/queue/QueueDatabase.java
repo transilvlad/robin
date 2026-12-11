@@ -25,10 +25,11 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
     /**
      * Applies a batch of dequeue outcomes and derived enqueues atomically when supported.
      *
-     * <p>A mutation whose item holds a claim ({@link QueueItem#hasHeldClaim()}) is applied only while
-     * the stored item is still claimed under it. Otherwise the claim expired and the item may have
-     * been claimed again, so the mutation and its derived items are skipped and its UID is returned.
-     * A mutation the backend cannot apply is skipped and returned the same way.
+     * <p>A mutation whose item holds a claim ({@link QueueItem#hasHeldClaim()}) is skipped with its
+     * derived items when it is stale ({@link QueueMutation#isStale}): the item is gone, or for any
+     * outcome but an acknowledgement, its claim expired and it may have been claimed again. A
+     * mutation the backend cannot apply is skipped the same way. The UIDs of skipped mutations are
+     * returned.
      *
      * @return UIDs of mutations that were not applied.
      */

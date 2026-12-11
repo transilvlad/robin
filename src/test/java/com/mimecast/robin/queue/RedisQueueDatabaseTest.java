@@ -8,6 +8,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -15,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -231,7 +233,75 @@ class RedisQueueDatabaseTest {
         }
     }
 
+    @Test
+    void anOutcomeWhoseClaimIsTakenWhileItIsWrittenIsCheckedAgain() {
+        TakenOver strings = new TakenOver(1);
+        strings.initialize();
+        try {
+            long now = Instant.now().getEpochSecond();
+            strings.clear();
+            strings.enqueue(QueueItem.ready("payload"));
+            QueueItem<String> worker = strings.claimReady(1, now + 1, "worker", now + 60).getFirst();
+
+            Set<String> unapplied = strings.applyMutations(new QueueMutationBatch<>(List.of(
+                    QueueMutation.reschedule(worker, now + 300, "later").withDerivedItems(List.of("notification"))),
+                    List.of()));
+
+            assertEquals(Set.of(worker.getUid()), unapplied, "The write is aborted and the claim checked again");
+            assertEquals("other", strings.getByUID(worker.getUid()).getClaimOwner());
+            assertEquals(1, strings.size(), "The derived item is not queued");
+        } finally {
+            strings.clear();
+            strings.close();
+        }
+    }
+
+    @Test
+    void outcomesWhoseClaimsKeepChangingAreNotApplied() {
+        TakenOver strings = new TakenOver(Integer.MAX_VALUE);
+        strings.initialize();
+        try {
+            long now = Instant.now().getEpochSecond();
+            strings.clear();
+            strings.enqueue(QueueItem.ready("payload"));
+            QueueItem<String> worker = strings.claimReady(1, now + 1, "worker", now + 60).getFirst();
+
+            assertThrows(RuntimeException.class, () -> strings.applyMutations(new QueueMutationBatch<>(List.of(
+                    QueueMutation.reschedule(worker, now + 300, "later").withDerivedItems(List.of("notification"))),
+                    List.of())));
+
+            assertEquals(QueueItemState.CLAIMED, strings.getByUID(worker.getUid()).getState());
+            assertEquals(1, strings.size(), "Nothing of the batch is written");
+        } finally {
+            strings.clear();
+            strings.close();
+        }
+    }
+
     private RelaySession relaySession(String sessionUid) {
         return new RelaySession(new Session().setUID(sessionUid));
+    }
+
+    /**
+     * Another worker takes the item over under a new claim each time its claim is checked, which
+     * aborts the write that follows the check.
+     */
+    private static class TakenOver extends RedisQueueDatabase<String> {
+        private int takeovers;
+        private long claimUntil = Instant.now().getEpochSecond() + 1_000;
+
+        TakenOver(int takeovers) {
+            this.takeovers = takeovers;
+        }
+
+        @Override
+        QueueItem<String> storedClaim(Map<String, String> meta) {
+            if (takeovers > 0) {
+                takeovers--;
+                releaseExpiredClaims(claimUntil);
+                claimReady(1, claimUntil, "other", ++claimUntil);
+            }
+            return super.storedClaim(meta);
+        }
     }
 }

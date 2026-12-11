@@ -83,9 +83,7 @@ public class RelayDequeue {
         try {
             return finishDelivery(queueItem, relaySession, currentEpochSeconds, terminal, notifications);
         } catch (RuntimeException e) {
-            for (RelaySession notification : notifications) {
-                deleteEnvelopeFiles(collectCleanupPaths(notification.getSession().getEnvelopes()));
-            }
+            deleteEnvelopeFiles(notificationFiles(notifications));
             throw e;
         }
     }
@@ -274,9 +272,9 @@ public class RelayDequeue {
         Set<String> stale = queue.applyMutations(new QueueMutationBatch<>(
                 List.of(result.mutation().withDerivedItems(result.newItems())), List.of()));
         if (stale.contains(uid)) {
-            for (RelaySession notification : result.newItems()) {
-                deleteEnvelopeFiles(collectCleanupPaths(notification.getSession().getEnvelopes()));
-            }
+            deleteEnvelopeFiles(notificationFiles(result.newItems()));
+            // Only discarded notifications are cleaned up here; the item's own files stay queued.
+            deleteEnvelopeFiles(result.cleanupPaths());
             log.warn("Administrator bounce not applied, the claim expired first: item={}", uid);
             return AdminBounce.NOT_READY;
         }
@@ -311,10 +309,7 @@ public class RelayDequeue {
         }
         PreparedNotifications prepared = prepareNotifications(session, failures);
         if (!prepared.unprepared().isEmpty()) {
-            List<Path> discarded = new ArrayList<>();
-            for (RelaySession notification : prepared.sessions()) {
-                discarded.addAll(collectCleanupPaths(notification.getSession().getEnvelopes()));
-            }
+            List<Path> discarded = notificationFiles(prepared.sessions());
             log.error("Administrator bounce not applied, notifications could not be prepared: item={}, pending={}",
                     item.getUid(), prepared.unprepared().size());
             return new RelayQueueWorkResult(QueueMutation.reschedule(item, item.getNextAttemptAtEpochSeconds(),
@@ -464,7 +459,20 @@ public class RelayDequeue {
         );
     }
 
-    List<Path> collectCleanupPaths(List<MessageEnvelope> successfulEnvelopes) {
+    /**
+     * Files of the given notifications' envelopes.
+     */
+    static List<Path> notificationFiles(List<RelaySession> notifications) {
+        List<Path> paths = new ArrayList<>();
+        for (RelaySession notification : notifications) {
+            if (notification != null && notification.getSession() != null) {
+                paths.addAll(collectCleanupPaths(notification.getSession().getEnvelopes()));
+            }
+        }
+        return paths;
+    }
+
+    static List<Path> collectCleanupPaths(List<MessageEnvelope> successfulEnvelopes) {
         List<Path> paths = new ArrayList<>();
         for (MessageEnvelope envelope : successfulEnvelopes) {
             if (envelope != null && envelope.getFile() != null) {

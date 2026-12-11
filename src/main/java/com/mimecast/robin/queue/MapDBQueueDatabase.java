@@ -117,7 +117,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
 
             try {
                 QueueItem<T> stored = items.get(item.getUid());
-                if (stored != null && !item.isHeldClaimCurrent(stored)) {
+                if (mutation.isStale(stored)) {
                     stale.add(item.getUid());
                     continue;
                 }

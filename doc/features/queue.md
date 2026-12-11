@@ -82,12 +82,14 @@ Housekeeping returns claims older than that to READY, and the item can then be
 claimed again. The claim is not extended while a delivery runs, so a delivery
 that outlasts the timeout can be attempted twice.
 
-Each outcome is committed only while the item is still claimed under the claim
-the worker took. When the claim has expired, the late outcome is discarded and
-logged: the item keeps its new claim, no notifications from that outcome are
-queued, and its message files are kept for the next attempt. Administrator
-retry and bounce claim the item the same way; a bounce whose claim expired
-before it was committed reports the item as not ready.
+A retry or dead-letter outcome is committed only while the item is still
+claimed under the claim the worker took. When that claim has expired, or the
+item is gone, the late outcome is discarded and logged: the item is left as it
+is, no notifications from that outcome are queued, and its message files are
+kept for the next attempt. A successful delivery is committed whatever the
+claim, so the delivered message is removed even if another worker has claimed
+it since. An administrator bounce claims the item the same way; a bounce whose
+claim expired before it was committed reports the item as not ready.
 
 ## Supported Backends
 

@@ -222,13 +222,11 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             deleteHeld(connection, heldAcks, unapplied);
             updateReschedules(connection, reschedules, unapplied);
             updateDead(connection, deadItems, unapplied);
-            // A held claim that matched no row is stale only if the row still exists.
-            Set<String> stale = existingUids(connection, unapplied);
-            insertNewItems(connection, batch.itemsToEnqueue(stale));
+            insertNewItems(connection, batch.itemsToEnqueue(unapplied));
 
             connection.commit();
             cachedStats = null;
-            return stale;
+            return unapplied;
         } catch (Exception e) {
             log.error("Failed to apply queue mutations: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to apply queue mutations", e);
@@ -638,18 +636,18 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     /**
-     * Deletes acknowledged items whose claim is still the one their worker holds.
+     * Deletes acknowledged items that hold a claim, recording those already gone.
      * Statements run one at a time because batched drivers may not report per-row counts.
      */
     private void deleteHeld(Connection connection, List<QueueItem<T>> items, Set<String> unapplied) throws SQLException {
         if (items.isEmpty()) {
             return;
         }
-        String sql = "DELETE FROM " + tableName + " WHERE queue_uid = ?" + CLAIM_FENCE;
+        // A delivered message is removed whatever its claim; see QueueMutation.isStale.
+        String sql = "DELETE FROM " + tableName + " WHERE queue_uid = ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             for (QueueItem<T> item : items) {
                 statement.setString(1, item.getUid());
-                bindClaimFence(statement, 2, item);
                 if (statement.executeUpdate() == 0) {
                     unapplied.add(item.getUid());
                 }
@@ -744,27 +742,6 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         statement.setString(index, QueueItemState.CLAIMED.name());
         statement.setString(index + 1, item.getHeldClaimOwner());
         statement.setLong(index + 2, item.getHeldClaimUntilEpochSeconds());
-    }
-
-    private Set<String> existingUids(Connection connection, Set<String> uids) throws SQLException {
-        Set<String> existing = new LinkedHashSet<>();
-        if (uids.isEmpty()) {
-            return existing;
-        }
-        String placeholders = String.join(",", java.util.Collections.nCopies(uids.size(), "?"));
-        String sql = "SELECT queue_uid FROM " + tableName + " WHERE queue_uid IN (" + placeholders + ")";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            int index = 1;
-            for (String uid : uids) {
-                statement.setString(index++, uid);
-            }
-            try (ResultSet rs = statement.executeQuery()) {
-                while (rs.next()) {
-                    existing.add(rs.getString(1));
-                }
-            }
-        }
-        return existing;
     }
 
     /**

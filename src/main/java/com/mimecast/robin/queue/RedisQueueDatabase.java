@@ -27,6 +27,7 @@ import java.util.Set;
  */
 public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase<T> {
     private static final Logger log = LogManager.getLogger(RedisQueueDatabase.class);
+    private static final int MAX_MUTATION_ATTEMPTS = 5;
 
     private JedisPool jedisPool;
     private final String host;
@@ -77,28 +78,51 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
             return Set.of();
         }
 
+        List<QueueMutation<T>> mutations = new ArrayList<>();
+        for (QueueMutation<T> mutation : batch.mutations()) {
+            if (mutation != null && mutation.item() != null) {
+                mutations.add(mutation);
+            }
+        }
+        List<String> watched = new ArrayList<>();
+        for (QueueMutation<T> mutation : mutations) {
+            if (mutation.item().hasHeldClaim()) {
+                watched.add(metaKey(mutation.item().getUid()));
+            }
+        }
+
         try (Jedis jedis = jedisPool.getResource()) {
-            Set<String> stale = new LinkedHashSet<>();
-            for (QueueMutation<T> mutation : batch.mutations()) {
-                if (mutation != null && mutation.item() != null && mutation.item().hasHeldClaim()
-                        && !applyHeldMutation(jedis, mutation)) {
-                    stale.add(mutation.item().getUid());
+            // The batch is written in one transaction, so a failed write leaves nothing applied for
+            // a retry to find stale. Watching the claimed items aborts it if any claim changes
+            // between the check and the write; it is then checked again.
+            for (int attempt = 1; ; attempt++) {
+                if (!watched.isEmpty()) {
+                    jedis.watch(watched.toArray(new String[0]));
+                }
+                Set<String> stale = new LinkedHashSet<>();
+                for (QueueMutation<T> mutation : mutations) {
+                    if (mutation.item().hasHeldClaim()
+                            && mutation.isStale(storedClaim(jedis.hgetAll(metaKey(mutation.item().getUid()))))) {
+                        stale.add(mutation.item().getUid());
+                    }
+                }
+
+                Transaction transaction = jedis.multi();
+                for (QueueMutation<T> mutation : mutations) {
+                    if (!stale.contains(mutation.item().getUid())) {
+                        applyMutation(transaction, mutation);
+                    }
+                }
+                for (T newItem : batch.itemsToEnqueue(stale)) {
+                    enqueuePipeline(transaction, QueueItem.ready(newItem));
+                }
+                if (transaction.exec() != null) {
+                    return stale;
+                }
+                if (attempt >= MAX_MUTATION_ATTEMPTS) {
+                    throw new IllegalStateException("Queue items kept changing while outcomes were applied");
                 }
             }
-
-            Pipeline pipeline = jedis.pipelined();
-            for (QueueMutation<T> mutation : batch.mutations()) {
-                if (mutation != null && mutation.item() != null && !mutation.item().hasHeldClaim()) {
-                    applyMutation(pipeline, mutation);
-                }
-            }
-
-            for (T newItem : batch.itemsToEnqueue(stale)) {
-                enqueuePipeline(pipeline, QueueItem.ready(newItem));
-            }
-
-            pipeline.sync();
-            return stale;
         } catch (Exception e) {
             log.error("Failed to apply queue mutations: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to apply queue mutations", e);
@@ -106,30 +130,12 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     /**
-     * Applies a mutation only while the item is still claimed under the claim it holds.
-     * <p>The item's metadata is watched, so a claim release or a new claim between the check and
-     * the write aborts the transaction.
+     * Reads the claim recorded in an item's metadata, without its payload.
      *
-     * @return False when the claim is no longer current; true when applied or the item is gone.
+     * @return Item carrying the stored state and claim, or null when the item is gone.
      */
-    private boolean applyHeldMutation(Jedis jedis, QueueMutation<T> mutation) {
-        QueueItem<T> item = mutation.item();
-        jedis.watch(metaKey(item.getUid()));
-        Map<String, String> meta = jedis.hgetAll(metaKey(item.getUid()));
-        if (meta == null || meta.isEmpty()) {
-            jedis.unwatch();
-            return true;
-        }
-        boolean current = QueueItemState.CLAIMED.name().equals(meta.get("state"))
-                && item.getHeldClaimOwner().equals(meta.get("claimOwner"))
-                && String.valueOf(item.getHeldClaimUntilEpochSeconds()).equals(meta.get("claimedUntil"));
-        if (!current) {
-            jedis.unwatch();
-            return false;
-        }
-        Transaction transaction = jedis.multi();
-        applyMutation(transaction, mutation);
-        return transaction.exec() != null;
+    QueueItem<T> storedClaim(Map<String, String> meta) {
+        return meta == null || meta.isEmpty() ? null : decodeMeta(meta, null);
     }
 
     private void applyMutation(PipeliningBase commands, QueueMutation<T> mutation) {
@@ -456,11 +462,13 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     private QueueItem<T> decodeItem(Map<String, String> meta, byte[] payloadBytes) {
-        QueueItem<T> item = QueueItem.restore(
-                meta.get("uid"),
-                parseLong(meta.get("createdAt")),
-                QueuePayloadCodec.deserialize(payloadBytes)
-        );
+        QueueItem<T> item = decodeMeta(meta, QueuePayloadCodec.deserialize(payloadBytes));
+        item.syncFromPayload();
+        return item;
+    }
+
+    private QueueItem<T> decodeMeta(Map<String, String> meta, T payload) {
+        QueueItem<T> item = QueueItem.restore(meta.get("uid"), parseLong(meta.get("createdAt")), payload);
         item.setState(QueueItemState.valueOf(meta.getOrDefault("state", QueueItemState.READY.name())));
         item.setUpdatedAtEpochSeconds(parseLong(meta.get("updatedAt")));
         item.setNextAttemptAtEpochSeconds(parseLong(meta.get("nextAttemptAt")));
@@ -470,7 +478,6 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
         item.setProtocol(blankToNull(meta.get("protocol")));
         item.setSessionUid(blankToNull(meta.get("sessionUid")));
         item.setLastError(blankToNull(meta.get("lastError")));
-        item.syncFromPayload();
         return item;
     }
 

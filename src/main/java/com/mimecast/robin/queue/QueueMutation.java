@@ -36,6 +36,27 @@ public record QueueMutation<T extends Serializable>(
     }
 
     /**
+     * Checks whether this mutation is discarded instead of applied to the item as stored.
+     *
+     * <p>A mutation whose item holds no claim is never stale. One that holds a claim is stale when
+     * the item is gone. An acknowledgement is otherwise applied whatever the claim: the message was
+     * delivered, and keeping it queued would only deliver it again. Any other outcome is stale
+     * unless the item is still claimed under the claim it holds.
+     *
+     * @param stored Item as currently stored, or null when it is gone.
+     * @return True when the mutation must be discarded.
+     */
+    public boolean isStale(QueueItem<T> stored) {
+        if (!item.hasHeldClaim()) {
+            return false;
+        }
+        if (stored == null) {
+            return true;
+        }
+        return type != QueueMutationType.ACK && !item.isHeldClaimCurrent(stored);
+    }
+
+    /**
      * Returns this mutation with items to enqueue when it is applied.
      */
     public QueueMutation<T> withDerivedItems(List<T> items) {

@@ -148,6 +148,35 @@ class RelayAdminBounceTest {
         assertEquals(0, queue.size());
     }
 
+    @Test
+    void aBounceWhoseClaimExpiredFirstLeavesTheItemQueuedAndRemovesItsNotifications() {
+        RelaySession relay = relay("expired-bounce", "author@example.com", "one@example.net");
+        queue.enqueue(relay);
+        List<RelaySession> prepared = new ArrayList<>();
+        RelayDequeue dequeue = new RelayDequeue(queue) {
+            @Override
+            RelayQueueWorkResult bounceClaimedItem(QueueItem<RelaySession> item, String reason) {
+                RelayQueueWorkResult result = super.bounceClaimedItem(item, reason);
+                prepared.addAll(result.newItems());
+                long later = Instant.now().getEpochSecond() + 3600;
+                assertEquals(1, queue.releaseExpiredClaims(later));
+                assertEquals(1, queue.claimReady(1, later, "worker", later + 300).size());
+                return result;
+            }
+        };
+
+        assertEquals(RelayDequeue.AdminBounce.NOT_READY, dequeue.bounceByAdmin(relay.getUID(), REASON));
+
+        QueueItem<RelaySession> item = queue.getByUID(relay.getUID());
+        assertEquals(QueueItemState.CLAIMED, item.getState());
+        assertEquals("worker", item.getClaimOwner());
+        assertEquals(1, queue.size(), "No notification is queued");
+        assertEquals(1, prepared.size());
+        String discarded = prepared.getFirst().getSession().getEnvelopes().getFirst().getFile();
+        assertNotNull(discarded);
+        assertFalse(Files.exists(Path.of(discarded)), "The discarded notification's file is removed");
+    }
+
     private RelaySession relay(String uid, String sender, String... recipients) {
         Session session = new Session().setUID(uid);
         MessageEnvelope envelope = new MessageEnvelope();

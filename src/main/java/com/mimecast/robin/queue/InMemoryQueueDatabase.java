@@ -47,7 +47,7 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
 
             QueueItem<T> item = mutation.item();
             QueueItem<T> stored = items.get(item.getUid());
-            if (stored != null && !item.isHeldClaimCurrent(stored)) {
+            if (mutation.isStale(stored)) {
                 stale.add(item.getUid());
                 continue;
             }
