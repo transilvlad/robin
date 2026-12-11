@@ -620,7 +620,9 @@ For comprehensive testing documentation, see:
 ### Scalability
 - Each component scales independently
 - Network protocols (LMTP, SQL) work across containers
-- No shared filesystem dependencies
+- Queued message bodies stay on the Robin node that accepted them; nodes sharing
+  one queue table need distinct `queue.nodeId` values
+  (see [Queue Management](../features/queue.md#running-several-nodes))
 
 ### Security
 - Multi-layer scanning (virus + spam)

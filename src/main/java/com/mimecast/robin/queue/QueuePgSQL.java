@@ -36,7 +36,8 @@ public class QueuePgSQL<T extends Serializable> extends SQLQueueDatabase<T> {
             pgSQLConfig.getStringProperty("username", "robin"),
             pgSQLConfig.getStringProperty("password", ""),
             pgSQLConfig.getStringProperty("tableName", "queue"),
-            Math.toIntExact(pgSQLConfig.getLongProperty("maxPoolSize", 16L))
+            Math.toIntExact(pgSQLConfig.getLongProperty("maxPoolSize", 16L)),
+            queueConfig.getStringProperty("nodeId", "")
         );
     }
 
@@ -54,6 +55,7 @@ public class QueuePgSQL<T extends Serializable> extends SQLQueueDatabase<T> {
                 "next_attempt_at BIGINT NOT NULL, " +
                 "claimed_until BIGINT NOT NULL DEFAULT 0, " +
                 "claim_owner VARCHAR(255), " +
+                "owner_node VARCHAR(255), " +
                 "created_epoch BIGINT NOT NULL, " +
                 "updated_epoch BIGINT NOT NULL, " +
                 "retry_count INTEGER NOT NULL DEFAULT 0, " +

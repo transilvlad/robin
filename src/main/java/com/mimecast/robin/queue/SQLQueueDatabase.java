@@ -32,6 +32,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     private final String username;
     private final String password;
     private final int maxPoolSize;
+    // Node whose rows this queue claims; null for a single node that owns only unowned rows.
+    private final String nodeId;
     private HikariDataSource dataSource;
 
     /**
@@ -57,6 +59,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         this.password = config.password;
         this.tableName = validateTableName(config.tableName);
         this.maxPoolSize = config.maxPoolSize;
+        this.nodeId = config.nodeId == null || config.nodeId.isBlank() ? null : config.nodeId.trim();
     }
 
     protected abstract String getDatabaseType();
@@ -67,7 +70,9 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         return List.of(
                 "CREATE INDEX IF NOT EXISTS " + tableName + "_state_attempt_idx ON " + tableName + " (state, next_attempt_at, created_epoch)",
                 "CREATE INDEX IF NOT EXISTS " + tableName + "_claim_idx ON " + tableName + " (state, claimed_until)",
-                "CREATE INDEX IF NOT EXISTS " + tableName + "_created_idx ON " + tableName + " (created_epoch)"
+                "CREATE INDEX IF NOT EXISTS " + tableName + "_created_idx ON " + tableName + " (created_epoch)",
+                "CREATE INDEX IF NOT EXISTS " + tableName + "_owner_attempt_idx ON " + tableName
+                        + " (owner_node, state, next_attempt_at)"
         );
     }
 
@@ -87,6 +92,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                  Statement statement = connection.createStatement()) {
                 statement.execute(getCreateTableSQL());
                 validateQueueSchema(connection);
+                ensureOwnerColumn(connection);
                 for (String sql : getCreateIndexSQL()) {
                     try {
                         statement.execute(sql);
@@ -95,7 +101,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                     }
                 }
             }
-            log.info("{} queue database initialized: table={}, maxPoolSize={}", getDatabaseType(), tableName, maxPoolSize);
+            log.info("{} queue database initialized: table={}, nodeId={}, maxPoolSize={}",
+                    getDatabaseType(), tableName, nodeId != null ? nodeId : "(unset)", maxPoolSize);
         } catch (SQLException | RuntimeException e) {
             if (dataSource != null) {
                 dataSource.close();
@@ -131,6 +138,37 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                         + "The existing table has not been replaced.", state, e);
             }
             throw e;
+        }
+    }
+
+    /**
+     * Adds the {@code owner_node} column to a queue table created before node ownership.
+     *
+     * <p>Existing rows keep a null owner, so any node may still claim them. The column is added only
+     * when missing, so a database user without ALTER rights can start on an upgraded table.
+     *
+     * @param connection Database connection.
+     * @throws SQLException If the column is missing and cannot be added.
+     */
+    void ensureOwnerColumn(Connection connection) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement("SELECT owner_node FROM " + tableName + " LIMIT 0");
+             ResultSet ignored = ps.executeQuery()) {
+            return;
+        } catch (SQLException e) {
+            boolean missingColumn = "42703".equals(e.getSQLState()) || "42S22".equals(e.getSQLState());
+            if (!missingColumn) {
+                throw e;
+            }
+            if (!connection.getAutoCommit()) {
+                connection.rollback();
+            }
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE " + tableName + " ADD COLUMN owner_node VARCHAR(255) NULL");
+            log.info("Added owner_node column to queue table {}", tableName);
+        } catch (SQLException e) {
+            throw new SQLException("Queue table " + tableName + " needs an owner_node VARCHAR(255) NULL column: "
+                    + e.getMessage(), e.getSQLState(), e);
         }
     }
 
@@ -209,7 +247,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
 
         String sql = "WITH claimed AS ("
                 + " SELECT queue_uid FROM " + tableName
-                + " WHERE state = ? AND next_attempt_at <= ?"
+                + " WHERE state = ? AND next_attempt_at <= ?" + ownerCondition()
                 + " ORDER BY next_attempt_at, created_epoch LIMIT ? FOR UPDATE SKIP LOCKED"
                 + "), updated AS ("
                 + " UPDATE " + tableName + " q SET state = ?, claim_owner = ?, claimed_until = ?, updated_epoch = ?"
@@ -220,11 +258,12 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
              PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, QueueItemState.READY.name());
             statement.setLong(2, nowEpochSeconds);
-            statement.setInt(3, limit);
-            statement.setString(4, QueueItemState.CLAIMED.name());
-            statement.setString(5, consumerId);
-            statement.setLong(6, claimUntilEpochSeconds);
-            statement.setLong(7, nowEpochSeconds);
+            int index = bindOwner(statement, 3);
+            statement.setInt(index++, limit);
+            statement.setString(index++, QueueItemState.CLAIMED.name());
+            statement.setString(index++, consumerId);
+            statement.setLong(index++, claimUntilEpochSeconds);
+            statement.setLong(index, nowEpochSeconds);
             try (ResultSet rs = statement.executeQuery()) {
                 List<QueueItem<T>> items = new ArrayList<>();
                 while (rs.next()) {
@@ -296,7 +335,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     public int releaseExpiredClaims(long nowEpochSeconds) {
         String sql = "UPDATE " + tableName
                 + " SET state = ?, claim_owner = NULL, claimed_until = 0, next_attempt_at = ?, updated_epoch = ?"
-                + " WHERE state = ? AND claimed_until <= ?";
+                + " WHERE state = ? AND claimed_until <= ?" + ownerCondition();
         try (Connection connection = dataSource.getConnection();
              PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, QueueItemState.READY.name());
@@ -304,6 +343,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             statement.setLong(3, nowEpochSeconds);
             statement.setString(4, QueueItemState.CLAIMED.name());
             statement.setLong(5, nowEpochSeconds);
+            bindOwner(statement, 6);
             int released = statement.executeUpdate();
             if (released > 0) {
                 cachedStats = null;
@@ -507,7 +547,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
 
     private List<QueueItem<T>> claimReadyLegacy(int limit, long nowEpochSeconds, String consumerId, long claimUntilEpochSeconds) {
         String selectSql = "SELECT queue_uid FROM " + tableName
-                + " WHERE state = ? AND next_attempt_at <= ?"
+                + " WHERE state = ? AND next_attempt_at <= ?" + ownerCondition()
                 + " ORDER BY next_attempt_at, created_epoch LIMIT ? FOR UPDATE SKIP LOCKED";
         String updateSql = "UPDATE " + tableName
                 + " SET state = ?, claim_owner = ?, claimed_until = ?, updated_epoch = ?"
@@ -520,7 +560,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             try (PreparedStatement select = connection.prepareStatement(selectSql)) {
                 select.setString(1, QueueItemState.READY.name());
                 select.setLong(2, nowEpochSeconds);
-                select.setInt(3, limit);
+                select.setInt(bindOwner(select, 3), limit);
                 try (ResultSet rs = select.executeQuery()) {
                     while (rs.next()) {
                         claimedUids.add(rs.getString(1));
@@ -558,8 +598,29 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
 
     private String insertSql() {
         return "INSERT INTO " + tableName + " (queue_uid, state, next_attempt_at, claimed_until, claim_owner,"
-                + " created_epoch, updated_epoch, retry_count, protocol, session_uid, last_error, data)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + " created_epoch, updated_epoch, retry_count, protocol, session_uid, last_error, data, owner_node)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    }
+
+    /**
+     * Restricts claims and claim releases to the rows this node may deliver: its own rows and rows
+     * created before node ownership, or only those unowned rows when no node ID is set.
+     */
+    private String ownerCondition() {
+        return nodeId == null ? " AND owner_node IS NULL" : " AND (owner_node = ? OR owner_node IS NULL)";
+    }
+
+    /**
+     * Binds the node ID used by {@link #ownerCondition()}, if any.
+     *
+     * @return Next parameter index.
+     */
+    private int bindOwner(PreparedStatement statement, int index) throws SQLException {
+        if (nodeId == null) {
+            return index;
+        }
+        statement.setString(index, nodeId);
+        return index + 1;
     }
 
     private void deleteBatch(Connection connection, List<String> ackUids) throws SQLException {
@@ -743,6 +804,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         setNullableString(statement, 10, item.getSessionUid());
         setNullableString(statement, 11, item.getLastError());
         statement.setBytes(12, QueuePayloadCodec.serialize(item.getPayload()));
+        setNullableString(statement, 13, nodeId);
     }
 
     protected QueueItem<T> readItem(ResultSet rs) throws SQLException {
@@ -851,13 +913,20 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         private final String password;
         private final String tableName;
         private final int maxPoolSize;
+        private final String nodeId;
 
         protected DBConfig(String jdbcUrl, String username, String password, String tableName, int maxPoolSize) {
+            this(jdbcUrl, username, password, tableName, maxPoolSize, null);
+        }
+
+        protected DBConfig(String jdbcUrl, String username, String password, String tableName, int maxPoolSize,
+                           String nodeId) {
             this.jdbcUrl = jdbcUrl;
             this.username = username;
             this.password = password;
             this.tableName = tableName;
             this.maxPoolSize = maxPoolSize;
+            this.nodeId = nodeId;
         }
     }
 }

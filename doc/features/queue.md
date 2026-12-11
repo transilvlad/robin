@@ -164,6 +164,7 @@ CREATE TABLE IF NOT EXISTS queue (
   next_attempt_at BIGINT NOT NULL,
   claimed_until BIGINT NOT NULL DEFAULT 0,
   claim_owner VARCHAR(255) NULL,
+  owner_node VARCHAR(255) NULL,
   created_epoch BIGINT NOT NULL,
   updated_epoch BIGINT NOT NULL,
   retry_count INT NOT NULL DEFAULT 0,
@@ -200,6 +201,7 @@ CREATE TABLE IF NOT EXISTS queue (
   next_attempt_at BIGINT NOT NULL,
   claimed_until BIGINT NOT NULL DEFAULT 0,
   claim_owner VARCHAR(255) NULL,
+  owner_node VARCHAR(255) NULL,
   created_epoch BIGINT NOT NULL,
   updated_epoch BIGINT NOT NULL,
   retry_count INTEGER NOT NULL DEFAULT 0,
@@ -226,6 +228,10 @@ a new table is not a migration of pending mail. Serialized payload
 compatibility must also be verified for the specific versions involved.
 Do not delete the old table or data directory to get the server started.
 
+A table created before node ownership gets a nullable `owner_node` column at
+startup. Existing rows keep a null owner. If the database user cannot alter the
+table, startup stops and asks for the column to be added.
+
 ### InMemory (Default for Tests)
 An in-memory queue database is used when all persistence backends are disabled. This is the default for test environments and provides no persistence across restarts.
 
@@ -237,6 +243,43 @@ An in-memory queue database is used when all persistence backends are disabled. 
   queuePgSQL: { enabled: false }
 }
 ```
+
+## Running several nodes
+
+Queued message bodies are files in each node's `storage.path`, so only the node
+that accepted a message can deliver it. MapDB and the in-memory queue belong to
+one process. To give each node its own Redis queue, give each a different
+`queueRedis.queueKey`.
+
+Several nodes can share one MariaDB or PostgreSQL queue table when each has a
+different, fixed `queue.nodeId`:
+
+- Rows a node creates, including notifications, record its ID in `owner_node`.
+- A node claims, and releases expired claims on, only its own rows and rows with
+  no owner.
+- A node without `nodeId` uses only rows with no owner, which keeps single-node
+  installations unchanged.
+
+Rows with no owner were created before node ownership or by a node without an
+ID, and any node may claim them. Before adding a second node, give the existing
+rows to the node that holds their files:
+
+```sql
+UPDATE robin_queue SET owner_node = 'mta-1' WHERE owner_node IS NULL;
+```
+
+A node's rows wait for that node. Its expired claims are released only when it
+runs again, so keep its `nodeId` and storage across restarts and container
+replacements. To retire a node, drain its queue first, or move its queue files
+to another node and reassign its rows:
+
+```sql
+UPDATE robin_queue SET owner_node = 'mta-2' WHERE owner_node = 'mta-1';
+```
+
+Administrator retry, delete and bounce act on any row, through whichever node
+receives the request. A bounce reads the original message, so send it to the
+node that owns the row.
 
 ## Backend Selection Priority
 
@@ -262,6 +305,7 @@ All backends share these common queue configuration options in `queue.json5`:
 | `workerThreads` | Integer | Derived from claim batch, bounded 2-8 | Delivery worker budget |
 | `maxInFlight` | Integer | Worker count | Maximum outstanding claimed jobs |
 | `claimTimeoutSeconds` | Integer | 300 | How long a worker's claim lasts before housekeeping releases it |
+| `nodeId` | String | empty | Stable node name for a MariaDB or PostgreSQL queue table shared by several nodes |
 
 The old `queueInitialDelay`, `queueInterval`, and `maxDequeuePerTick` names do not
 configure the continuous dispatcher. Use the canonical keys above.

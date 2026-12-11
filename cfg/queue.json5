@@ -14,6 +14,11 @@
   // Saturation defers without a delivery attempt or resetting durable queue age.
   destinationDeferSeconds: 5,
 
+  // Stable name of this node, used by the MariaDB and PostgreSQL backends to tag the queue rows it
+  // creates. Each node then claims only its own rows, whose message files are on its local disk.
+  // Leave empty for a single node; give every node sharing a queue table a different, fixed name.
+  nodeId: "",
+
   // Retry backoff configuration for message relay attempts.
   // Uses second-precision geometric progression, capped after jitter.
   retry: {

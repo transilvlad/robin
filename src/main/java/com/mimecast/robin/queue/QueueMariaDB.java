@@ -23,6 +23,15 @@ public class QueueMariaDB<T extends Serializable> extends SQLQueueDatabase<T> {
     }
 
     /**
+     * Constructs a new QueueMariaDB instance with the given connection details.
+     *
+     * @param config Connection details.
+     */
+    QueueMariaDB(DBConfig config) {
+        super(config);
+    }
+
+    /**
      * Loads MariaDB configuration from application config.
      *
      * @return DBConfig with connection details
@@ -36,7 +45,8 @@ public class QueueMariaDB<T extends Serializable> extends SQLQueueDatabase<T> {
             mariaDBConfig.getStringProperty("username", "robin"),
             mariaDBConfig.getStringProperty("password", ""),
             mariaDBConfig.getStringProperty("tableName", "queue"),
-            Math.toIntExact(mariaDBConfig.getLongProperty("maxPoolSize", 16L))
+            Math.toIntExact(mariaDBConfig.getLongProperty("maxPoolSize", 16L)),
+            queueConfig.getStringProperty("nodeId", "")
         );
     }
 
@@ -54,6 +64,7 @@ public class QueueMariaDB<T extends Serializable> extends SQLQueueDatabase<T> {
                 "next_attempt_at BIGINT NOT NULL, " +
                 "claimed_until BIGINT NOT NULL DEFAULT 0, " +
                 "claim_owner VARCHAR(255) NULL, " +
+                "owner_node VARCHAR(255) NULL, " +
                 "created_epoch BIGINT NOT NULL, " +
                 "updated_epoch BIGINT NOT NULL, " +
                 "retry_count INT NOT NULL DEFAULT 0, " +

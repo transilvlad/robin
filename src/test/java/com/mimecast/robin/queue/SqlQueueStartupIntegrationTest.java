@@ -1,5 +1,6 @@
 package com.mimecast.robin.queue;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -84,6 +85,26 @@ class SqlQueueStartupIntegrationTest {
         assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
         String table = "queue_fencing_test_" + UUID.randomUUID().toString().replace("-", "");
         PgQueue queue = new PgQueue(jdbcUrl, table);
+        queue.initialize();
+        try {
+            QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(queue);
+        } finally {
+            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 var statement = connection.createStatement()) {
+                statement.execute("DROP TABLE IF EXISTS " + table);
+            } catch (Exception ignored) {
+            }
+            queue.close();
+        }
+    }
+
+    @Test
+    void mariaDbDiscardsOutcomesOfExpiredClaims() {
+        String jdbcUrl = System.getProperty("robin.integration.mariadbJdbcUrl");
+        Assumptions.assumeTrue(jdbcUrl != null,
+                "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
+        String table = "queue_fencing_test_" + UUID.randomUUID().toString().replace("-", "");
+        QueueMariaDB<String> queue = new QueueMariaDB<>(new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, 1));
         queue.initialize();
         try {
             QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(queue);

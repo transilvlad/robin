@@ -312,6 +312,8 @@ The default `suite` tag selects every integration case, the assertion self-tests
 PostgreSQL config-store integration tests, not unrelated future integration suites.
 That test requires an explicit `robin.integration.jdbcUrl`; the runner supplies
 the private integration PostgreSQL address, with no production endpoint default.
+The SQL queue tests also run against MariaDB when an isolated
+`robin.integration.mariadbJdbcUrl` is supplied, and are skipped otherwise.
 
 To run from the host, explicitly opt into loopback ports (stop conflicting
 services first):
