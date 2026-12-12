@@ -64,8 +64,7 @@ public class QueueFactory {
                 log.info("Using MapDB queue backend with config file: {}", queueFile);
                 database = new MapDBQueueDatabase<>(new java.io.File(queueFile), concurrencyScale,
                         validateOnStartup, maxValidationEntries);
-                database.initialize();
-                return database;
+                return initialize(database, queueConfig);
             }
         }
 
@@ -75,8 +74,7 @@ public class QueueFactory {
             if (redisConfig.getBooleanProperty("enabled", false)) {
                 log.info("Using Redis queue backend");
                 database = new RedisQueueDatabase<>();
-                database.initialize();
-                return database;
+                return initialize(database, queueConfig);
             }
         }
 
@@ -86,8 +84,7 @@ public class QueueFactory {
             if (mariaDBConfig.getBooleanProperty("enabled", false)) {
                 log.info("Using MariaDB queue backend");
                 database = new QueueMariaDB<>();
-                database.initialize();
-                return database;
+                return initialize(database, queueConfig);
             }
         }
 
@@ -97,15 +94,69 @@ public class QueueFactory {
             if (pgSQLConfig.getBooleanProperty("enabled", false)) {
                 log.info("Using PostgreSQL queue backend");
                 database = new QueuePgSQL<>();
-                database.initialize();
-                return database;
+                return initialize(database, queueConfig);
             }
         }
 
         // Fall back to in-memory database when all backends are disabled (typically for tests)
         log.info("All queue backends disabled, using in-memory queue database");
         database = new InMemoryQueueDatabase<>();
+        return initialize(database, queueConfig);
+    }
+
+    /**
+     * Initializes the selected queue and warns when its configuration asks for what it ignores.
+     */
+    private static <T extends java.io.Serializable> QueueDatabase<T> initialize(QueueDatabase<T> database,
+                                                                               BasicConfig queueConfig) {
         database.initialize();
+        String warning = ignoredNodeId(queueConfig.getStringProperty("nodeId", ""), database);
+        if (warning == null) {
+            warning = missingNodeId(database);
+        }
+        if (warning != null) {
+            log.warn(warning);
+        }
         return database;
+    }
+
+    /**
+     * Explains a missing {@code queue.nodeId} on a MariaDB or PostgreSQL queue table other nodes
+     * own rows in: the rows this node queues have no owner, so any node may claim them, though
+     * their message files are only on this node.
+     *
+     * @return The warning, or null when the node ID is set or no node owns a row.
+     */
+    static String missingNodeId(QueueDatabase<?> database) {
+        if (database.getNodeId() != null || !(database instanceof SQLQueueDatabase<?> sql)) {
+            return null;
+        }
+        try {
+            if (!sql.hasNodeOwnedRows()) {
+                return null;
+            }
+        } catch (RuntimeException e) {
+            log.warn("Queue row owners not checked: {}", e.getMessage());
+            return null;
+        }
+        return "queue.nodeId is not set, but other nodes own rows of this " + database.getBackendName()
+                + " queue: the rows this node queues have no owner, so other nodes may claim them though their"
+                + " message files are only here; give every node sharing the queue its own queue.nodeId";
+    }
+
+    /**
+     * Explains a {@code queue.nodeId} the queue ignores, as only MariaDB and PostgreSQL queues
+     * scope their rows to a node.
+     *
+     * @return The warning, or null when the node ID is unset or used.
+     */
+    static String ignoredNodeId(String nodeId, QueueDatabase<?> database) {
+        if (nodeId == null || nodeId.isBlank() || database.getNodeId() != null) {
+            return null;
+        }
+        String hint = database instanceof RedisQueueDatabase
+                ? "give each node its own queueRedis.queueKey instead"
+                : "this queue belongs to one node; only MariaDB and PostgreSQL queues are shared between nodes";
+        return "queue.nodeId " + nodeId.trim() + " is ignored by the " + database.getBackendName() + " queue: " + hint;
     }
 }

@@ -267,7 +267,8 @@ different, fixed `queue.nodeId`:
 - A node claims, and releases expired claims on, only its own rows and rows with
   no owner.
 - A node without `nodeId` uses only rows with no owner, which keeps single-node
-  installations unchanged.
+  installations unchanged. It logs a warning at startup when other nodes own
+  rows of its table, as any node may claim the rows it queues.
 
 Rows with no owner were created before node ownership or by a node without an
 ID, and any node may claim them. Nodes running a release without node ownership
@@ -354,7 +355,7 @@ All backends share these common queue configuration options in `queue.json5`:
 | `maxInFlight` | Integer | Worker count | Maximum outstanding claimed jobs |
 | `claimTimeoutSeconds` | Integer | 300 | How long a worker's claim lasts unless extended; claims are extended while deliveries run |
 | `maxDeliverySeconds` | Integer | 3600 | How long a delivery's claim is extended; a longer delivery is treated as hung |
-| `nodeId` | String | empty | Stable node name for a MariaDB or PostgreSQL queue table shared by several nodes |
+| `nodeId` | String | empty | Stable node name for a MariaDB or PostgreSQL queue table shared by several nodes; other backends ignore it and log a warning at startup |
 
 The old `queueInitialDelay`, `queueInterval`, and `maxDequeuePerTick` names do not
 configure the continuous dispatcher. Use the canonical keys above.

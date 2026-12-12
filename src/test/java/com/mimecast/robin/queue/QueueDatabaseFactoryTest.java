@@ -10,6 +10,7 @@ import java.time.Instant;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -31,6 +32,52 @@ class QueueDatabaseFactoryTest {
             }
         }
         Factories.setQueueDatabase(null);
+    }
+
+    @Test
+    void aNodeIdTheQueueIgnoresIsExplained() {
+        InMemoryQueueDatabase<RelaySession> inMemory = new InMemoryQueueDatabase<>();
+        assertNull(QueueFactory.ignoredNodeId("", inMemory));
+        assertNull(QueueFactory.ignoredNodeId(null, inMemory));
+        assertEquals("queue.nodeId node-a is ignored by the InMemory queue: this queue belongs to one node;"
+                + " only MariaDB and PostgreSQL queues are shared between nodes",
+                QueueFactory.ignoredNodeId(" node-a ", inMemory));
+        assertEquals("queue.nodeId node-a is ignored by the Redis queue: give each node its own queueRedis.queueKey instead",
+                QueueFactory.ignoredNodeId("node-a", new RedisQueueDatabase<RelaySession>()));
+        assertNull(QueueFactory.ignoredNodeId("node-a", new NodeOwnedQueueDatabase("node-a")),
+                "A queue that uses the node ID is not warned about");
+    }
+
+    @Test
+    void aMissingNodeIdOnASharedTableIsExplained() {
+        assertEquals("queue.nodeId is not set, but other nodes own rows of this PostgreSQL queue: the rows this node"
+                        + " queues have no owner, so other nodes may claim them though their message files are only here;"
+                        + " give every node sharing the queue its own queue.nodeId",
+                QueueFactory.missingNodeId(sqlQueue(null, true)));
+        assertNull(QueueFactory.missingNodeId(sqlQueue(null, false)), "A table no node owns rows of is not shared");
+        assertNull(QueueFactory.missingNodeId(sqlQueue("node-a", true)), "A node with an ID owns its rows");
+        assertNull(QueueFactory.missingNodeId(new InMemoryQueueDatabase<RelaySession>()),
+                "A queue that does not record owners is not checked");
+    }
+
+    private static SQLQueueDatabase<RelaySession> sqlQueue(String nodeId, boolean nodeOwnedRows) {
+        return new SQLQueueDatabase<>(new SQLQueueDatabase.DBConfig("jdbc:postgresql://localhost:5432/robin", "robin", "",
+                "queue", 1, nodeId)) {
+            @Override
+            protected String getDatabaseType() {
+                return "PostgreSQL";
+            }
+
+            @Override
+            protected String getCreateTableSQL() {
+                return "SELECT 1";
+            }
+
+            @Override
+            public boolean hasNodeOwnedRows() {
+                return nodeOwnedRows;
+            }
+        };
     }
 
     @Test
