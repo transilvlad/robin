@@ -51,6 +51,8 @@ public class RelayQueueService {
     private static final int CLAIM_TIMEOUT_SECONDS = Math.toIntExact(
             Config.getServer().getQueue().getLongProperty("claimTimeoutSeconds", 300L)
     );
+    private static final long MAX_DELIVERY_SECONDS =
+            Config.getServer().getQueue().getLongProperty("maxDeliverySeconds", 3600L);
     private static final long DISPATCH_IDLE_MIN_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMinMillis", 5L);
     private static final long DISPATCH_IDLE_MAX_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMaxMillis", 250L);
     private static final int OUTCOME_BATCH_SIZE = Math.toIntExact(
@@ -65,8 +67,8 @@ public class RelayQueueService {
     private static volatile PersistentQueue<RelaySession> queue;
     private static final String CONSUMER_ID = "robin-" + UUID.randomUUID();
     private static final long CLAIM_RENEW_CHECK_MILLIS = 1000L;
-    // Items a worker is delivering, by UID; the worker removes its own entry when it returns.
-    private static final Map<String, QueueItem<RelaySession>> DELIVERING = new ConcurrentHashMap<>();
+    // Deliveries a worker is running, by UID; the worker removes its own entry when it returns.
+    private static final Map<String, Delivery> DELIVERING = new ConcurrentHashMap<>();
     private static volatile boolean running;
     private static DestinationConcurrency destinations;
 
@@ -251,19 +253,20 @@ public class RelayQueueService {
             return Optional.of(new RelayQueueWorkResult(limits.defer(item, now, maximumAge,
                     "Destination concurrency limit"), List.of(), List.of()));
         }
-        DELIVERING.put(item.getUid(), item);
+        Delivery delivery = new Delivery(item, now);
+        DELIVERING.put(item.getUid(), delivery);
         try {
             completion.submit(() -> {
                 try (var context = QueueLogContext.enter(item); var acquired = lease.orElseThrow()) {
                     return expired ? dequeue.expireClaimedItem(item)
                             : dequeue.processClaimedItem(item, Instant.now().getEpochSecond());
                 } finally {
-                    DELIVERING.remove(item.getUid(), item);
+                    DELIVERING.remove(item.getUid(), delivery);
                 }
             });
             return Optional.empty();
         } catch (RejectedExecutionException e) {
-            DELIVERING.remove(item.getUid(), item);
+            DELIVERING.remove(item.getUid(), delivery);
             lease.orElseThrow().close();
             log.error("Queue worker submission rejected: uid={}", item.getUid(), e);
             if (expired) {
@@ -281,51 +284,101 @@ public class RelayQueueService {
      * less than half the claim timeout is left, so a long delivery or a delayed commit does not let
      * the item be claimed and delivered again by another worker.
      *
+     * <p>A delivery still running after {@code queue.maxDeliverySeconds} is no longer extended, so
+     * a hung worker does not hold its item forever; once its claim expires the item can be claimed
+     * again. Nor is an outcome still waiting to be committed that long after its claim was taken,
+     * so commits that keep failing do not hold the item forever either.
+     *
      * <p>Runs on the dispatcher thread, which also commits outcomes, so an outcome is always
      * checked against the claim as last extended. The worker is still changing the item's session,
      * so only its UID and held claim are read here.
+     *
+     * <p>Once the queue does not answer an extension, the others wait for the next round, so a
+     * database that is down holds the dispatcher for one timeout, not one for each delivery.
      */
     static void renewClaims(PersistentQueue<RelaySession> relayQueue,
                             List<QueueMutation<RelaySession>> pendingOutcomes, long now) {
-        for (QueueItem<RelaySession> item : DELIVERING.values()) {
-            if (!renewClaim(relayQueue, item, now)) {
-                DELIVERING.remove(item.getUid(), item);
+        boolean unreachable = false;
+        for (Delivery delivery : DELIVERING.values()) {
+            QueueItem<RelaySession> item = delivery.item();
+            if (now - delivery.startedAtEpochSeconds() >= MAX_DELIVERY_SECONDS) {
+                DELIVERING.remove(item.getUid(), delivery);
+                log.warn("Queue delivery ran past maxDeliverySeconds={}, its claim is no longer extended and the item may be delivered again: item={}",
+                        MAX_DELIVERY_SECONDS, item.getUid());
+                QueueMetrics.incrementOverdueDelivery();
+                continue;
+            }
+            if (unreachable) {
+                continue;
+            }
+            Renewal renewal = renewClaim(relayQueue, item, now);
+            if (renewal == Renewal.LOST) {
+                DELIVERING.remove(item.getUid(), delivery);
                 log.warn("Queue claim expired during delivery, the item may be delivered again: item={}",
                         item.getUid());
                 QueueMetrics.incrementLostClaim();
             }
+            unreachable = renewal == Renewal.UNREACHABLE;
         }
         for (QueueMutation<RelaySession> outcome : pendingOutcomes) {
-            if (outcome.item().hasHeldClaim()) {
-                renewClaim(relayQueue, outcome.item(), now);
+            QueueItem<RelaySession> item = outcome.item();
+            if (!unreachable && item.hasHeldClaim()
+                    && now - item.getHeldClaimSinceEpochSeconds() < MAX_DELIVERY_SECONDS) {
+                unreachable = renewClaim(relayQueue, item, now) == Renewal.UNREACHABLE;
             }
         }
     }
 
     /**
-     * @return False when the item is no longer claimed under the claim it holds.
+     * What became of a claim due for renewal.
      */
-    private static boolean renewClaim(PersistentQueue<RelaySession> relayQueue, QueueItem<RelaySession> item,
+    private enum Renewal {
+        /** Still held, extended or not yet due. */
+        HELD,
+        /** No longer claimed under the claim the item holds. */
+        LOST,
+        /** Not known: the queue did not answer. The claim is still held, as it may have been extended. */
+        UNREACHABLE
+    }
+
+    private static Renewal renewClaim(PersistentQueue<RelaySession> relayQueue, QueueItem<RelaySession> item,
                                       long now) {
         if (item.getHeldClaimUntilEpochSeconds() - now > CLAIM_TIMEOUT_SECONDS / 2) {
-            return true;
+            return Renewal.HELD;
         }
+        // An extension the queue did not answer is asked for again as it was: if it was applied, the
+        // queue refuses this one, and the claim is held under the expiry it has there.
+        long unanswered = item.getUnansweredClaimUntilEpochSeconds();
+        long claimUntil = unanswered > 0 ? unanswered : now + CLAIM_TIMEOUT_SECONDS;
+        boolean refused = false;
         try {
-            return relayQueue.extendClaim(item, now + CLAIM_TIMEOUT_SECONDS);
+            if (relayQueue.extendClaim(item, claimUntil)) {
+                return Renewal.HELD;
+            }
+            if (unanswered == 0) {
+                return Renewal.LOST;
+            }
+            refused = true;
         } catch (RuntimeException e) {
             log.error("Queue claim not extended: item={}, error={}", item.getUid(), e.getMessage());
             QueueMetrics.incrementClaimRenewalError();
-            holdIfExtended(relayQueue, item, now + CLAIM_TIMEOUT_SECONDS);
-            return true;
         }
+        if (!holdIfExtended(relayQueue, item, claimUntil)) {
+            item.awaitClaimExtension(claimUntil);
+            return Renewal.UNREACHABLE;
+        }
+        return refused && item.getHeldClaimUntilEpochSeconds() != claimUntil ? Renewal.LOST : Renewal.HELD;
     }
 
     /**
-     * Holds the claim as extended when an extension that failed was applied all the same, such as
-     * when the database's reply was lost, so the delivery's outcome is still committed under it.
+     * Holds the claim as extended when an extension that failed, or one the queue did not answer
+     * in an earlier round, was applied all the same, such as when the database's reply was lost,
+     * so the delivery's outcome is still committed under it.
+     *
+     * @return False when the queue could not be read either, so it is not answering.
      */
-    private static void holdIfExtended(PersistentQueue<RelaySession> relayQueue, QueueItem<RelaySession> item,
-                                       long claimUntil) {
+    private static boolean holdIfExtended(PersistentQueue<RelaySession> relayQueue, QueueItem<RelaySession> item,
+                                          long claimUntil) {
         try {
             QueueItem<RelaySession> stored = relayQueue.getByUID(item.getUid());
             if (stored != null && stored.getState() == QueueItemState.CLAIMED
@@ -334,9 +387,11 @@ public class RelayQueueService {
                 item.renewHeldClaim(claimUntil);
                 log.info("Queue claim extended although its extension failed: item={}", item.getUid());
             }
+            return true;
         } catch (RuntimeException e) {
             log.warn("Queue claim not checked after its extension failed: item={}, error={}", item.getUid(),
                     e.getMessage());
+            return false;
         }
     }
 
@@ -487,6 +542,12 @@ public class RelayQueueService {
     }
 
     /**
+     * An item a worker is delivering, and when the delivery started.
+     */
+    record Delivery(QueueItem<RelaySession> item, long startedAtEpochSeconds) {
+    }
+
+    /**
      * Files to delete once an outcome is committed, and the files of the notifications that go with
      * the outcome, deleted instead if the outcome is discarded. Without an outcome, the files are
      * deleted once the new items are committed.
@@ -534,6 +595,10 @@ public class RelayQueueService {
 
     public static int getClaimTimeoutSeconds() {
         return CLAIM_TIMEOUT_SECONDS;
+    }
+
+    public static long getMaxDeliverySeconds() {
+        return MAX_DELIVERY_SECONDS;
     }
 
     public static long getQueueSize() {

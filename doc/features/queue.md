@@ -85,6 +85,9 @@ that were not extended in time to READY, such as those of a node that stopped,
 and the item can then be claimed again. Claims are checked once a second, so
 keep the timeout well above a few seconds; a node that stalls for longer than
 the timeout can still lose its claim, and the item can then be delivered twice.
+A delivery still running after `queue.maxDeliverySeconds` (default `3600`) is
+treated as hung: its claim is no longer extended, so once it expires another
+worker can deliver the item.
 
 A retry or dead-letter outcome is committed only while the item is still
 claimed under the claim the worker took. When that claim has expired, or the
@@ -318,6 +321,7 @@ Each node publishes these on `/metrics/prometheus` and to Graphite:
 | `robin_queue_rows{node,state}` | Rows by owning node and state (`ready`, `claimed`, `dead`), counted during housekeeping across every node sharing the queue; rows no node owns have `node="none"`. A node left with no rows is shown at `0` once, then removed. |
 | `robin_queue_outcome_discarded_total` | Delivery outcomes not applied because their claim expired or the item was set aside. |
 | `robin_queue_claim_lost_total` | Claims that expired while their item was being delivered; the item may be delivered twice. |
+| `robin_queue_delivery_overdue_total` | Deliveries still running after `maxDeliverySeconds`, whose claim is no longer extended. |
 | `robin_queue_claim_renewal_error_total` | Claim extensions the backend failed. |
 | `robin_queue_claim_released_total` | Expired claims released by housekeeping. |
 
@@ -349,6 +353,7 @@ All backends share these common queue configuration options in `queue.json5`:
 | `workerThreads` | Integer | Derived from claim batch, bounded 2-8 | Delivery worker budget |
 | `maxInFlight` | Integer | Worker count | Maximum outstanding claimed jobs |
 | `claimTimeoutSeconds` | Integer | 300 | How long a worker's claim lasts unless extended; claims are extended while deliveries run |
+| `maxDeliverySeconds` | Integer | 3600 | How long a delivery's claim is extended; a longer delivery is treated as hung |
 | `nodeId` | String | empty | Stable node name for a MariaDB or PostgreSQL queue table shared by several nodes |
 
 The old `queueInitialDelay`, `queueInterval`, and `maxDequeuePerTick` names do not

@@ -41,6 +41,7 @@ public final class QueueMetrics {
     private enum Event {
         DISCARDED_OUTCOMES("robin.queue.outcome.discarded", "Number of delivery outcomes the queue did not apply"),
         LOST_CLAIMS("robin.queue.claim.lost", "Number of queue claims that expired during delivery"),
+        OVERDUE_DELIVERIES("robin.queue.delivery.overdue", "Number of deliveries that ran too long to keep their claim"),
         CLAIM_RENEWAL_ERRORS("robin.queue.claim.renewal.error", "Number of queue claim extensions the backend failed"),
         RELEASED_CLAIMS("robin.queue.claim.released", "Number of expired queue claims released by housekeeping");
 
@@ -85,6 +86,13 @@ public final class QueueMetrics {
      */
     public static void incrementLostClaim() {
         increment(Event.LOST_CLAIMS, 1);
+    }
+
+    /**
+     * Count a delivery whose claim is no longer extended because it ran past the longest delivery allowed.
+     */
+    public static void incrementOverdueDelivery() {
+        increment(Event.OVERDUE_DELIVERIES, 1);
     }
 
     /**

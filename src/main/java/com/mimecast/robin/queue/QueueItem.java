@@ -32,6 +32,10 @@ public class QueueItem<T extends Serializable> implements Serializable {
     private transient String heldClaimOwner;
     // Renewed by the dispatcher while a worker delivers the item.
     private transient volatile long heldClaimUntilEpochSeconds;
+    // When the claim this copy holds was taken.
+    private transient long heldClaimSinceEpochSeconds;
+    /** Expiry asked for by an extension of the held claim whose result is not known, 0 if none. */
+    private transient long unansweredClaimUntilEpochSeconds;
     // Node whose spool holds the item's files, as read from a backend that scopes rows to a node.
     private transient String ownerNode;
     // Set when the stored payload could not be read, so the item has none.
@@ -241,6 +245,7 @@ public class QueueItem<T extends Serializable> implements Serializable {
         if (state == QueueItemState.CLAIMED && claimOwner != null) {
             this.heldClaimOwner = claimOwner;
             this.heldClaimUntilEpochSeconds = claimedUntilEpochSeconds;
+            this.heldClaimSinceEpochSeconds = Instant.now().getEpochSecond();
         }
         return this;
     }
@@ -250,7 +255,21 @@ public class QueueItem<T extends Serializable> implements Serializable {
      */
     public QueueItem<T> renewHeldClaim(long claimUntilEpochSeconds) {
         this.heldClaimUntilEpochSeconds = claimUntilEpochSeconds;
+        this.unansweredClaimUntilEpochSeconds = 0;
         return this;
+    }
+
+    /**
+     * Records the expiry an extension of the claim this copy holds asked for, when the queue did
+     * not tell whether it was applied.
+     */
+    public QueueItem<T> awaitClaimExtension(long claimUntilEpochSeconds) {
+        this.unansweredClaimUntilEpochSeconds = claimUntilEpochSeconds;
+        return this;
+    }
+
+    public long getUnansweredClaimUntilEpochSeconds() {
+        return unansweredClaimUntilEpochSeconds;
     }
 
     public boolean hasHeldClaim() {
@@ -263,6 +282,10 @@ public class QueueItem<T extends Serializable> implements Serializable {
 
     public long getHeldClaimUntilEpochSeconds() {
         return heldClaimUntilEpochSeconds;
+    }
+
+    public long getHeldClaimSinceEpochSeconds() {
+        return heldClaimSinceEpochSeconds;
     }
 
     /**

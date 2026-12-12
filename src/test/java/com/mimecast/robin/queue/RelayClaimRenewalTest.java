@@ -18,6 +18,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -91,6 +93,21 @@ class RelayClaimRenewalTest {
     }
 
     @Test
+    void anOutcomeWaitingPastTheLongestDeliveryIsNoLongerRenewed() {
+        QueueItem<RelaySession> item = claimed("waiting", now + 10);
+        QueueMutation<RelaySession> outcome = QueueMutation.reschedule(item, now + 60, "451 Try later");
+        long overdue = item.getHeldClaimSinceEpochSeconds() + RelayQueueService.getMaxDeliverySeconds();
+
+        RelayQueueService.renewClaims(queue, List.of(outcome), now);
+        long renewed = item.getHeldClaimUntilEpochSeconds();
+        assertTrue(renewed > now + 10, "An outcome waiting to be committed is renewed");
+
+        RelayQueueService.renewClaims(queue, List.of(outcome), overdue);
+        assertEquals(renewed, item.getHeldClaimUntilEpochSeconds(), "The claim is left to expire");
+        assertEquals(renewed, queue.getByUID(item.getUid()).getClaimedUntilEpochSeconds());
+    }
+
+    @Test
     void aDeliveryWhoseClaimWasTakenOverIsNoLongerRenewed() throws Exception {
         QueueItem<RelaySession> item = claimed("taken", now + 10);
         CountDownLatch finish = new CountDownLatch(1);
@@ -114,6 +131,34 @@ class RelayClaimRenewalTest {
                 RelayQueueService.renewClaims(queue, List.of(), now);
                 assertEquals(now + 10, queue.getByUID(item.getUid()).getClaimedUntilEpochSeconds());
                 assertEquals(1.0, metrics.get("robin.queue.claim.lost").counter().count(), "A dropped delivery is counted once");
+            } finally {
+                finish.countDown();
+            }
+            assertNotNull(completion.poll(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void aDeliveryRunningPastTheLongestAllowedIsNoLongerRenewed() throws Exception {
+        QueueItem<RelaySession> item = claimed("hung", now + 10);
+        CountDownLatch finish = new CountDownLatch(1);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+            try {
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish),
+                        item, now, 0).isEmpty());
+                long overdue = now + RelayQueueService.getMaxDeliverySeconds();
+
+                RelayQueueService.renewClaims(queue, List.of(), overdue - 1);
+                long renewed = queue.getByUID(item.getUid()).getClaimedUntilEpochSeconds();
+                assertTrue(renewed > now + 10, "A delivery is renewed until it runs too long");
+
+                RelayQueueService.renewClaims(queue, List.of(), overdue);
+                RelayQueueService.renewClaims(queue, List.of(), renewed);
+                assertEquals(renewed, queue.getByUID(item.getUid()).getClaimedUntilEpochSeconds(),
+                        "The claim is left to expire");
+                assertEquals(1.0, metrics.get("robin.queue.delivery.overdue").counter().count());
+                assertNull(metrics.find("robin.queue.claim.lost").counter(), "Its claim is given up, not lost");
             } finally {
                 finish.countDown();
             }
@@ -165,6 +210,149 @@ class RelayClaimRenewalTest {
             Factories.setQueueDatabase(null);
             queue = PersistentQueue.getInstance();
         }
+    }
+
+    @Test
+    void anExtensionAppliedWhileTheQueueDidNotAnswerIsHeldOnceItDoes() throws Exception {
+        AtomicBoolean down = new AtomicBoolean(true);
+        useQueue(new InMemoryQueueDatabase<>() {
+            @Override
+            public synchronized boolean extendClaim(QueueItem<RelaySession> item, long claimUntil) {
+                if (!down.get()) return super.extendClaim(item, claimUntil);
+                // Applied, but neither its answer nor a read of the row arrives.
+                long held = item.getHeldClaimUntilEpochSeconds();
+                super.extendClaim(item, claimUntil);
+                item.renewHeldClaim(held);
+                throw new IllegalStateException("Read timed out");
+            }
+
+            @Override
+            public synchronized QueueItem<RelaySession> getByUID(String uid) {
+                if (down.get()) throw new IllegalStateException("Connection is not available");
+                return super.getByUID(uid);
+            }
+        });
+        try {
+            QueueItem<RelaySession> item = claimed("applied-unanswered", now + 10);
+            CountDownLatch finish = new CountDownLatch(1);
+            try (var executor = Executors.newFixedThreadPool(1)) {
+                var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+                try {
+                    assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish),
+                            item, now, 0).isEmpty());
+
+                    RelayQueueService.renewClaims(queue, List.of(), now);
+                    assertEquals(now + 10, item.getHeldClaimUntilEpochSeconds(), "Not known to be extended");
+
+                    down.set(false);
+                    RelayQueueService.renewClaims(queue, List.of(), now + 1);
+                    long extended = queue.getByUID(item.getUid()).getClaimedUntilEpochSeconds();
+                    assertTrue(extended > now + 10, "The extension was applied");
+                    assertEquals(extended, item.getHeldClaimUntilEpochSeconds(), "The claim is held as extended");
+                    assertNull(metrics.find("robin.queue.claim.lost").counter(), "The claim is not taken as lost");
+                    assertEquals(Set.of(), queue.applyMutations(new QueueMutationBatch<>(
+                                    List.of(QueueMutation.reschedule(item, now + 60, "451 Try later")), List.of())),
+                            "The outcome is committed under the extended claim");
+                } finally {
+                    finish.countDown();
+                }
+                assertNotNull(completion.poll(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            restoreQueue();
+        }
+    }
+
+    @Test
+    void aQueueThatDoesNotAnswerIsTriedOnceARound() throws Exception {
+        AtomicBoolean down = new AtomicBoolean();
+        AtomicInteger extensions = new AtomicInteger();
+        useQueue(new InMemoryQueueDatabase<>() {
+            @Override
+            public synchronized boolean extendClaim(QueueItem<RelaySession> item, long claimUntil) {
+                extensions.incrementAndGet();
+                if (down.get()) throw new IllegalStateException("Connection is not available");
+                return super.extendClaim(item, claimUntil);
+            }
+
+            @Override
+            public synchronized QueueItem<RelaySession> getByUID(String uid) {
+                if (down.get()) throw new IllegalStateException("Connection is not available");
+                return super.getByUID(uid);
+            }
+        });
+        try {
+            QueueItem<RelaySession> first = claimed("first", now + 10);
+            QueueItem<RelaySession> second = claimed("second", now + 10);
+            QueueItem<RelaySession> waiting = claimed("waiting", now + 10);
+            QueueMutation<RelaySession> outcome = QueueMutation.reschedule(waiting, now + 60, "451 Try later");
+            CountDownLatch finish = new CountDownLatch(1);
+            try (var executor = Executors.newFixedThreadPool(2)) {
+                var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+                try {
+                    assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish),
+                            first, now, 0).isEmpty());
+                    assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish),
+                            second, now, 0).isEmpty());
+                    down.set(true);
+
+                    RelayQueueService.renewClaims(queue, List.of(outcome), now);
+                    assertEquals(1, extensions.get(), "The others wait for the next round");
+                    assertNull(metrics.find("robin.queue.claim.lost").counter(), "No claim is taken as lost");
+
+                    down.set(false);
+                    RelayQueueService.renewClaims(queue, List.of(outcome), now);
+                    assertEquals(4, extensions.get());
+                    for (QueueItem<RelaySession> item : List.of(first, second, waiting)) {
+                        assertTrue(item.getHeldClaimUntilEpochSeconds() > now + 10, "Renewed once it answers");
+                    }
+                } finally {
+                    finish.countDown();
+                }
+                assertNotNull(completion.poll(5, TimeUnit.SECONDS));
+                assertNotNull(completion.poll(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            restoreQueue();
+        }
+    }
+
+    @Test
+    void aClaimTheQueueRefusesToExtendLeavesTheOthersRenewed() {
+        useQueue(new InMemoryQueueDatabase<>() {
+            @Override
+            public synchronized boolean extendClaim(QueueItem<RelaySession> item, long claimUntil) {
+                if ("refused".equals(item.getPayload().getSession().getUID())) {
+                    throw new IllegalStateException("Lock wait timeout exceeded");
+                }
+                return super.extendClaim(item, claimUntil);
+            }
+        });
+        try {
+            QueueItem<RelaySession> refused = claimed("refused", now + 10);
+            QueueItem<RelaySession> other = claimed("other", now + 10);
+
+            RelayQueueService.renewClaims(queue, List.of(
+                    QueueMutation.reschedule(refused, now + 60, "451 Try later"),
+                    QueueMutation.reschedule(other, now + 60, "451 Try later")), now);
+
+            assertEquals(now + 10, refused.getHeldClaimUntilEpochSeconds());
+            assertTrue(other.getHeldClaimUntilEpochSeconds() > now + 10, "The queue answers, so the rest are renewed");
+        } finally {
+            restoreQueue();
+        }
+    }
+
+    private void useQueue(QueueDatabase<RelaySession> database) {
+        queue.close();
+        Factories.setQueueDatabase(() -> database);
+        queue = PersistentQueue.getInstance();
+    }
+
+    private void restoreQueue() {
+        queue.close();
+        Factories.setQueueDatabase(null);
+        queue = PersistentQueue.getInstance();
     }
 
     private QueueItem<RelaySession> claimed(String uid, long claimUntil) {

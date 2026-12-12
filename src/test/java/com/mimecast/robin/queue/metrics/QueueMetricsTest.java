@@ -42,7 +42,7 @@ class QueueMetricsTest {
         QueueMetrics.initialize();
 
         for (String name : List.of("robin.queue.outcome.discarded", "robin.queue.claim.lost",
-                "robin.queue.claim.renewal.error", "robin.queue.claim.released")) {
+                "robin.queue.delivery.overdue", "robin.queue.claim.renewal.error", "robin.queue.claim.released")) {
             assertEquals(0.0, testRegistry.get(name).counter().count(), name);
         }
     }
@@ -52,11 +52,13 @@ class QueueMetricsTest {
         QueueMetrics.incrementDiscardedOutcomes(3);
         QueueMetrics.incrementLostClaim();
         QueueMetrics.incrementLostClaim();
+        QueueMetrics.incrementOverdueDelivery();
         QueueMetrics.incrementClaimRenewalError();
         QueueMetrics.incrementReleasedClaims(5);
 
         assertEquals(3.0, testRegistry.get("robin.queue.outcome.discarded").counter().count());
         assertEquals(2.0, testRegistry.get("robin.queue.claim.lost").counter().count());
+        assertEquals(1.0, testRegistry.get("robin.queue.delivery.overdue").counter().count());
         assertEquals(1.0, testRegistry.get("robin.queue.claim.renewal.error").counter().count());
         assertEquals(5.0, testRegistry.get("robin.queue.claim.released").counter().count());
     }
