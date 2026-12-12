@@ -208,12 +208,18 @@ public class RelayQueueService {
                     if (!claimedItems.isEmpty()) {
                         lastDispatchEpochSeconds = now;
                         for (QueueItem<RelaySession> item : claimedItems) {
-                            var immediate = dispatchClaimedItem(completionService, destinations, dequeue,
-                                    item, now, RetryScheduler.getMaxAgeSeconds());
-                            if (immediate.isPresent()) {
-                                collectResult(mutationBuilder, pendingCleanupPaths, immediate.get(), nowMillis);
-                            } else {
-                                runningTasks++;
+                            // One item failing here leaves the rest of the batch to be dispatched.
+                            try {
+                                var immediate = dispatchClaimedItem(completionService, destinations, dequeue,
+                                        item, now, RetryScheduler.getMaxAgeSeconds());
+                                if (immediate.isPresent()) {
+                                    collectResult(mutationBuilder, pendingCleanupPaths, immediate.get(), nowMillis);
+                                } else {
+                                    runningTasks++;
+                                }
+                            } catch (RuntimeException e) {
+                                log.error("Queue item not dispatched, tried again once its claim expires: uid={}",
+                                        item.getUid(), e);
                             }
                         }
                         currentOutcomeQueueDepth = mutationBuilder.size();
@@ -246,8 +252,17 @@ public class RelayQueueService {
     static Optional<RelayQueueWorkResult> dispatchClaimedItem(
             ExecutorCompletionService<RelayQueueWorkResult> completion, DestinationConcurrency limits,
             RelayDequeue dequeue, QueueItem<RelaySession> item, long now, long maximumAge) {
-        var lease = limits.tryAcquire(item, now, maximumAge);
         boolean expired = DestinationConcurrency.isExpired(item, now, maximumAge);
+        var suspension = limits.suspension(item, now, maximumAge);
+        if (suspension.isPresent()) {
+            // Counted as a failed attempt without trying it; no network work, so done here.
+            QueueMetrics.incrementSuspendedDelivery();
+            try (var context = QueueLogContext.enter(item)) {
+                log.debug("Suspending delivery to a destination that is not responding: uid={}", item.getUid());
+                return Optional.of(dequeue.suspendClaimedItem(item, now, suspension.get()));
+            }
+        }
+        var lease = limits.tryAcquire(item, now, maximumAge);
         if (lease.isEmpty()) {
             log.debug("Deferring saturated queue destination: uid={}", item.getUid());
             return Optional.of(new RelayQueueWorkResult(limits.defer(item, now, maximumAge,
@@ -258,8 +273,12 @@ public class RelayQueueService {
         try {
             completion.submit(() -> {
                 try (var context = QueueLogContext.enter(item); var acquired = lease.orElseThrow()) {
-                    return expired ? dequeue.expireClaimedItem(item)
-                            : dequeue.processClaimedItem(item, Instant.now().getEpochSecond());
+                    if (expired) {
+                        return dequeue.expireClaimedItem(item);
+                    }
+                    RelayQueueWorkResult result = dequeue.processClaimedItem(item, Instant.now().getEpochSecond());
+                    acquired.record(result, Instant.now().getEpochSecond());
+                    return result;
                 } finally {
                     DELIVERING.remove(item.getUid(), delivery);
                 }

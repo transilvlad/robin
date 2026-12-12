@@ -42,6 +42,152 @@ class DestinationConcurrencyTest {
         };
     }
 
+    private static RelayQueueWorkResult outcome(QueueItem<RelaySession> item, String error) {
+        return new RelayQueueWorkResult(error == null ? QueueMutation.acknowledge(item)
+                : QueueMutation.reschedule(item, 2000, error), List.of(), List.of());
+    }
+
+    /** A worker whose deliveries to dead.example get no reply, and wait for a latch while it is closed. */
+    private RelayDequeue scriptedWorker(AtomicInteger calls, List<String> suspended, CountDownLatch hold) {
+        return new RelayDequeue(null) {
+            @Override public RelayQueueWorkResult processClaimedItem(QueueItem<RelaySession> item, long now) {
+                calls.incrementAndGet();
+                try {
+                    assertTrue(hold.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                boolean dead = item.getPayload().getSession().getMx().contains("dead.example");
+                return outcome(item, dead ? "101 Read timed out" : null);
+            }
+
+            @Override public RelayQueueWorkResult suspendClaimedItem(QueueItem<RelaySession> item, long now,
+                                                                    String reason) {
+                suspended.add(reason);
+                return outcome(item, reason);
+            }
+        };
+    }
+
+    @Test
+    void aDestinationThatDoesNotAnswerHoldsOneWorkerAndOtherAttemptsWaitForTheirRetry() throws Exception {
+        // Off by default: health tracking does not depend on a concurrency limit.
+        var limits = new DestinationConcurrency(0, 5);
+        var calls = new AtomicInteger();
+        var suspended = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var open = new CountDownLatch(0);
+        try (var executor = Executors.newFixedThreadPool(4)) {
+            var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+            assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits,
+                    scriptedWorker(calls, suspended, open), item("mx", "dead.example"), 1000, 0).isEmpty());
+            assertEquals("101 Read timed out", completion.poll(5, TimeUnit.SECONDS).get().mutation().lastError());
+            assertEquals(1, limits.failingDestinations());
+
+            // One delivery tries the failing destination; attempts meanwhile are not tried.
+            var held = new CountDownLatch(1);
+            var probing = scriptedWorker(calls, suspended, held);
+            assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, probing,
+                    item("mx", "dead.example"), 1001, 0).isEmpty());
+            for (int i = 0; i < 5; i++) {
+                var result = RelayQueueService.dispatchClaimedItem(completion, limits, probing,
+                        item("mx", "dead.example"), 1001, 0).orElseThrow();
+                assertEquals(QueueMutationType.RESCHEDULE, result.mutation().type());
+            }
+            assertEquals(5, suspended.size());
+            assertEquals("451 4.4.1 Destination not responding: 101 Read timed out", suspended.getFirst());
+
+            // Other destinations are not affected.
+            assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, scriptedWorker(calls, suspended, open),
+                    item("mx", "live.example"), 1001, 0).isEmpty());
+            assertEquals(QueueMutationType.ACK, completion.poll(5, TimeUnit.SECONDS).get().mutation().type());
+
+            held.countDown();
+            assertEquals("101 Read timed out", completion.poll(5, TimeUnit.SECONDS).get().mutation().lastError());
+            assertEquals(3, calls.get(), "Only the first delivery, the probe and the other destination were tried");
+
+            // With no delivery trying it, the next attempt tries it again.
+            assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits,
+                    scriptedWorker(calls, suspended, open), item("mx", "dead.example"), 1002, 0).isEmpty());
+            assertNotNull(completion.poll(5, TimeUnit.SECONDS));
+            assertEquals(4, calls.get());
+            assertEquals(5, suspended.size());
+        }
+    }
+
+    @Test
+    void aDestinationIsFailingOnlyWhileItsDeliveriesGetNoReply() {
+        var limits = new DestinationConcurrency(1, 5);
+        var dead = item("mx", "dead.example");
+        try (var lease = limits.tryAcquire(dead, 1000, 0).orElseThrow()) {
+            lease.record(outcome(dead, "421 4.3.2 Service shutting down"), 1000);
+        }
+        assertEquals(0, limits.failingDestinations(), "A server that replies is not failing");
+        try (var lease = limits.tryAcquire(dead, 1000, 0).orElseThrow()) {
+            lease.record(outcome(dead, "101 Connection refused"), 1000);
+        }
+        assertEquals(1, limits.failingDestinations());
+        try (var probe = limits.tryAcquire(dead, 1001, 0).orElseThrow()) {
+            assertTrue(limits.suspension(dead, 1001, 0).isPresent());
+            assertTrue(limits.suspension(item("mx", "other.example"), 1001, 0).isEmpty());
+            probe.record(outcome(dead, null), 1001);
+        }
+        assertEquals(0, limits.failingDestinations(), "A delivery that got a reply clears it");
+        try (var lease = limits.tryAcquire(dead, 1002, 0).orElseThrow()) {
+            lease.record(outcome(dead, "101 Read timed out"), 1002);
+            assertTrue(limits.suspension(dead, 1002, 0).isEmpty(), "Without a delivery trying it, it is tried");
+        }
+    }
+
+    @Test
+    void aConnectionErrorAfterTheServerRepliedDoesNotMarkItFailing() {
+        var limits = new DestinationConcurrency(0, 5);
+        var busy = item("mx", "busy.example");
+        var transactions = busy.getPayload().getSession().getSessionTransactionList();
+        transactions.addTransaction("SMTP", "220 busy.example ESMTP", false);
+        transactions.addTransaction("SMTP", "101 Connection reset", true);
+        try (var lease = limits.tryAcquire(busy, 1000, 0).orElseThrow()) {
+            lease.record(outcome(busy, "101 Connection reset"), 1000);
+        }
+        assertEquals(0, limits.failingDestinations(), "A server that greeted is not failing");
+
+        var dead = item("mx", "dead.example");
+        dead.getPayload().getSession().getSessionTransactionList().addTransaction("SMTP", "101 Read timed out", true);
+        try (var lease = limits.tryAcquire(dead, 1000, 0).orElseThrow()) {
+            lease.record(outcome(dead, "101 Read timed out"), 1000);
+        }
+        assertEquals(1, limits.failingDestinations(), "A server that never greeted is failing");
+    }
+
+    @Test
+    void anExpiredAttemptIsNeverSuspendedSoItBouncesOnTime() {
+        var limits = new DestinationConcurrency(0, 5);
+        var dead = item("mx", "dead.example");
+        long now = dead.getCreatedAtEpochSeconds() + 60;
+        try (var lease = limits.tryAcquire(item("mx", "dead.example"), now, 0).orElseThrow()) {
+            lease.record(outcome(dead, "101 Read timed out"), now);
+        }
+        try (var probe = limits.tryAcquire(item("mx", "dead.example"), now, 0).orElseThrow()) {
+            assertTrue(limits.suspension(dead, now, 0).isPresent());
+            assertTrue(limits.suspension(dead, now, 60).isEmpty());
+        }
+    }
+
+    @Test
+    void failingDestinationsAreForgottenOnceNoLongerTried() {
+        var limits = new DestinationConcurrency(0, 5);
+        var first = item("mx", "gone.example");
+        try (var lease = limits.tryAcquire(first, 1000, 0).orElseThrow()) {
+            lease.record(outcome(first, "101 Connection refused"), 1000);
+        }
+        long later = 1000 + DestinationConcurrency.FAILING_MEMORY_SECONDS;
+        var second = item("mx", "dead.example");
+        try (var lease = limits.tryAcquire(second, later, 0).orElseThrow()) {
+            lease.record(outcome(second, "101 Connection refused"), later);
+            assertEquals(1, limits.failingDestinations(), "The destination mail stopped going to is forgotten");
+            assertTrue(limits.suspension(first, later, 0).isEmpty());
+        }
+    }
+
     @Test
     void unreachableSharedLimitsFallBackToProcessLocalLeases() {
         var store = new SharedLimitStore(new DistributedRateConfig(Map.of("enabled", true, "host", "localhost",

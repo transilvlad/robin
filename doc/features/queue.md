@@ -75,6 +75,27 @@ Redis that its node renews, and a stopped node's slots are freed after
 falls back to its own limit, see [DoS protection](dos-protection.md#sharing-limits-between-nodes).
 Without it, limits are process-local.
 
+### Destinations that do not answer
+
+Whatever `maxConcurrentPerDestination` is set to, a destination whose last
+delivery got no reply from its server, not even its greeting, such as a
+connection or greeting timeout, is treated as not responding. A connection
+error after the server replied, such as a reset while sending a large message,
+does not count. Each node then tries it with one delivery
+at a time, and every other attempt is suspended without being tried: it fails
+with `451 4.4.1 Destination not responding: <last error>` and follows its retry
+schedule, maximum age and bounce as if it had been tried. A delivery that gets
+any reply, accepted or not, ends this. So a provider that is down holds one
+worker per node instead of all of them, and mail to other destinations keeps
+flowing. Suspended attempts are counted in
+`robin_queue_delivery_suspended_total`, and the node logs a warning when a
+destination stops responding and when it responds again.
+
+Before the first delivery to it has failed, a destination that just went down
+can still hold every worker for up to one timeout. Setting
+`maxConcurrentPerDestination` also bounds that, at the cost of capping
+deliveries to a single relay host or smarthost.
+
 Limits are not per-IP Internet-MX limits across unrelated domains. They do not add destination-aware database claiming: saturated
 rows are claimed then rescheduled. Large-backlog fairness and database throughput
 require measured production-scale acceptance, not just these bounded regressions.
@@ -329,6 +350,7 @@ Each node publishes these on `/metrics/prometheus` and to Graphite:
 | `robin_queue_outcome_discarded_total` | Delivery outcomes not applied because their claim expired or the item was set aside. |
 | `robin_queue_claim_lost_total` | Claims that expired while their item was being delivered; the item may be delivered twice. |
 | `robin_queue_delivery_overdue_total` | Deliveries still running after `maxDeliverySeconds`, whose claim is no longer extended. |
+| `robin_queue_delivery_suspended_total` | Delivery attempts not tried because their destination was not responding. |
 | `robin_queue_claim_renewal_error_total` | Claim extensions the backend failed. |
 | `robin_queue_claim_released_total` | Expired claims released by housekeeping. |
 

@@ -289,6 +289,49 @@ class RelayDequeueTest {
     }
 
     @Test
+    void aSuspendedAttemptIsCountedLikeAFailedOneWithoutBeingTried() {
+        String reason = "451 4.4.1 Destination not responding: 101 Read timed out";
+        var dequeue = new TestRelayDequeue(testQueue, attempted -> {
+            throw new AssertionError("A suspended attempt must not be tried");
+        });
+        RelaySession session = relaySessionWithEnvelope("suspended", List.of("tony@example.com"));
+        testQueue.enqueue(session);
+        long now = Instant.now().getEpochSecond();
+
+        QueueItem<RelaySession> claimed = claimSingle(session.getUID());
+        RelayQueueWorkResult result = dequeue.suspendClaimedItem(claimed, now, reason);
+
+        assertEquals(QueueMutationType.RESCHEDULE, result.mutation().type());
+        assertEquals(reason, result.mutation().lastError());
+        assertEquals(1, claimed.getRetryCount());
+        assertEquals(1, claimed.getPayload().getRetryCount());
+        assertTrue(result.mutation().nextAttemptAtEpochSeconds() > now);
+        assertEquals(0, dequeue.generatedBounceCount);
+    }
+
+    @Test
+    void aSuspendedAttemptThatUsesTheLastRetryBouncesWithTheDestinationsError() {
+        var config = Config.getServer().getMap();
+        Object previous = config.put("queue", java.util.Map.of("retry", java.util.Map.of("totalRetries", 0L)));
+        try {
+            String reason = "451 4.4.1 Destination not responding: 101 Read timed out";
+            var dequeue = new TestRelayDequeue(testQueue, attempted -> {
+                throw new AssertionError("A suspended attempt must not be tried");
+            });
+            RelaySession session = relaySessionWithEnvelope("suspended-last", List.of("tony@example.com"));
+            var item = QueueItem.restore(session.getUID(), Instant.now().getEpochSecond(), session);
+
+            RelayQueueWorkResult result = dequeue.suspendClaimedItem(item, Instant.now().getEpochSecond(), reason);
+
+            assertEquals(QueueMutationType.DEAD, result.mutation().type());
+            assertEquals(reason, result.mutation().lastError());
+            assertEquals(1, dequeue.generatedBounceCount);
+        } finally {
+            if (previous == null) config.remove("queue"); else config.put("queue", previous);
+        }
+    }
+
+    @Test
     void nextRetryNeverOvershootsMaximumQueueAge() {
         var retry = Config.getServer().getMap();
         Object previous = retry.put("queue", java.util.Map.of("retry", java.util.Map.of("maxAgeSeconds", 432000L)));

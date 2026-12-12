@@ -55,6 +55,23 @@ public class RelayDequeue {
      * Processes one claimed queue item and returns a deferred mutation result.
      */
     public RelayQueueWorkResult processClaimedItem(QueueItem<RelaySession> queueItem, long currentEpochSeconds) {
+        return processClaimedItem(queueItem, currentEpochSeconds, null);
+    }
+
+    /**
+     * Counts an attempt of a claimed queue item whose destination is not responding, without trying
+     * it: the attempt fails temporarily with the given reason, so the item follows its retry
+     * schedule, and expires and bounces, as if it had been tried.
+     *
+     * @param reason Temporary failure reply recorded for the attempt.
+     */
+    public RelayQueueWorkResult suspendClaimedItem(QueueItem<RelaySession> queueItem, long currentEpochSeconds,
+                                                   String reason) {
+        return processClaimedItem(queueItem, currentEpochSeconds, reason);
+    }
+
+    private RelayQueueWorkResult processClaimedItem(QueueItem<RelaySession> queueItem, long currentEpochSeconds,
+                                                    String suspendedReason) {
         RelaySession relaySession = queueItem != null ? queueItem.getPayload() : null;
         if (queueItem == null) {
             return new RelayQueueWorkResult(null, List.of(), List.of());
@@ -69,7 +86,11 @@ public class RelayDequeue {
         }
         relaySession.getSession().getSessionTransactionList().clear();
         logSessionInfo(relaySession);
-        attemptDelivery(relaySession);
+        if (suspendedReason == null) {
+            attemptDelivery(relaySession);
+        } else {
+            relaySession.getSession().getSessionTransactionList().addTransaction("SMTP", suspendedReason, true);
+        }
 
         List<RecipientFailure> permanent = permanentRecipients(relaySession);
         if (!permanent.isEmpty() && allRecipientsPermanent(relaySession, permanent)) {
