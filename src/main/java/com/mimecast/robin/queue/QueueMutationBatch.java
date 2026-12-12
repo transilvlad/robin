@@ -3,6 +3,8 @@ package com.mimecast.robin.queue;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 
@@ -101,13 +103,30 @@ public final class QueueMutationBatch<T extends Serializable> {
             return mutations.isEmpty() && newItems.isEmpty();
         }
 
+        /**
+         * Builds a batch of the new items and, for each item, its first pending mutation.
+         * <p>A later mutation of the same item waits for a following batch, so the stale UIDs a
+         * backend returns for a batch name exactly one mutation each.
+         */
         public QueueMutationBatch<T> build() {
-            return new QueueMutationBatch<>(mutations, newItems);
+            Set<String> uids = new HashSet<>();
+            List<QueueMutation<T>> next = new ArrayList<>();
+            for (QueueMutation<T> mutation : mutations) {
+                if (mutation.item() == null || uids.add(mutation.item().getUid())) {
+                    next.add(mutation);
+                }
+            }
+            return new QueueMutationBatch<>(next, newItems);
         }
 
-        public void clear() {
-            mutations.clear();
-            newItems.clear();
+        /**
+         * Removes the mutations and new items of a batch built by this builder.
+         */
+        public void remove(QueueMutationBatch<T> batch) {
+            Set<QueueMutation<T>> applied = Collections.newSetFromMap(new IdentityHashMap<>());
+            applied.addAll(batch.mutations());
+            mutations.removeIf(applied::contains);
+            newItems.subList(0, Math.min(batch.newItems().size(), newItems.size())).clear();
         }
     }
 }

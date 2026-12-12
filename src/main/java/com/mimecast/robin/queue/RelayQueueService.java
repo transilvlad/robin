@@ -9,6 +9,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -346,18 +348,19 @@ public class RelayQueueService {
             return false;
         }
         boolean changed = false;
+        QueueMutation<RelaySession> outcome = null;
         if (result.mutation() != null) {
             // Notifications go with their outcome, so a stale outcome does not enqueue them.
-            mutationBuilder.addMutation(result.mutation().withDerivedItems(result.newItems()));
+            outcome = result.mutation().withDerivedItems(result.newItems());
+            mutationBuilder.addMutation(outcome);
             changed = true;
         } else if (!result.newItems().isEmpty()) {
             mutationBuilder.addNewItems(result.newItems());
             changed = true;
         }
-        List<Path> notificationPaths = result.mutation() != null ? RelayDequeue.notificationFiles(result.newItems()) : List.of();
+        List<Path> notificationPaths = outcome != null ? RelayDequeue.notificationFiles(result.newItems()) : List.of();
         if (!result.cleanupPaths().isEmpty() || !notificationPaths.isEmpty()) {
-            String uid = result.mutation() != null ? result.mutation().item().getUid() : null;
-            pendingCleanupPaths.add(new PendingCleanup(uid, result.cleanupPaths(), notificationPaths));
+            pendingCleanupPaths.add(new PendingCleanup(outcome, result.cleanupPaths(), notificationPaths));
             changed = true;
         }
         if (changed && mutationBuilder.size() == 1) {
@@ -382,58 +385,117 @@ public class RelayQueueService {
         return oldestPendingOutcomeMillis > 0L && nowMillis - oldestPendingOutcomeMillis >= OUTCOME_FLUSH_MILLIS;
     }
 
+    /**
+     * Commits pending outcomes and new items, then removes the files their cleanups name.
+     * <p>A batch holds at most one outcome per item, so outcomes of one item from two claims, the
+     * first discarded and the second applied, are committed in turn and each keeps its own
+     * notifications and files.
+     * <p>A commit that fails may still have been applied, such as when the database's reply is
+     * lost, so its outcomes are then found stale when it is tried again. Such an outcome counts as
+     * applied when its notifications are queued, or, for a delivered item, when its row is gone.
+     *
+     * @return True when anything was committed or cleaned up.
+     */
     static boolean flushMutations(PersistentQueue<RelaySession> relayQueue,
                                   QueueMutationBatch.Builder<RelaySession> mutationBuilder,
                                   List<PendingCleanup> pendingCleanupPaths) {
         if (mutationBuilder.isEmpty() && pendingCleanupPaths.isEmpty()) {
             return false;
         }
-
-        QueueMutationBatch<RelaySession> batch = mutationBuilder.build();
-        int cleanupCount = pendingCleanupPaths.size();
-        long startedAt = System.nanoTime();
-        try {
-            if (relayQueue == null) {
-                log.warn("RelayQueueService mutation flush skipped because queue is closed");
-                return false;
-            }
-            Set<String> stale = Set.of();
-            if (!batch.isEmpty()) {
-                stale = relayQueue.applyMutations(batch);
-                lastMutationBatchSize = batch.mutations().size();
-            } else {
-                lastMutationBatchSize = 0;
-            }
-            if (!stale.isEmpty()) {
-                log.warn("Discarded queue outcomes the queue did not apply, their claim expired or the item was set aside: uids={}", stale);
-                QueueMetrics.incrementDiscardedOutcomes(stale.size());
-            }
-            for (PendingCleanup cleanup : pendingCleanupPaths) {
-                if (cleanup.uid() != null && stale.contains(cleanup.uid())) {
-                    // The item may be claimed again, or was set aside, and still needs its files.
-                    // The discarded outcome's notifications were not queued.
-                    deletePaths(cleanup.notificationPaths());
-                } else {
-                    deletePaths(cleanup.paths());
-                }
-            }
-            mutationBuilder.clear();
-            pendingCleanupPaths.clear();
-            currentOutcomeQueueDepth = 0;
-            lastMutationCommitDurationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
-            return batch.mutations().size() > 0 || !batch.newItems().isEmpty() || cleanupCount > 0;
-        } catch (Exception e) {
-            lastMutationCommitDurationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
-            log.error("RelayQueueService commit error: {}", e.getMessage(), e);
+        if (relayQueue == null) {
+            log.warn("RelayQueueService mutation flush skipped because queue is closed");
             return false;
+        }
+
+        long startedAt = System.nanoTime();
+        int committed = 0;
+        boolean flushed = false;
+        QueueMutationBatch<RelaySession> batch = null;
+        try {
+            while (!mutationBuilder.isEmpty() || !pendingCleanupPaths.isEmpty()) {
+                batch = mutationBuilder.build();
+                Set<String> stale = batch.isEmpty() ? Set.of() : relayQueue.applyMutations(batch);
+                committed += batch.mutations().size();
+                if (!stale.isEmpty()) {
+                    log.warn("Discarded queue outcomes the queue did not apply, their claim expired or the item was set aside: uids={}", stale);
+                    QueueMetrics.incrementDiscardedOutcomes(stale.size());
+                }
+                Set<QueueMutation<RelaySession>> outcomes = Collections.newSetFromMap(new IdentityHashMap<>());
+                outcomes.addAll(batch.mutations());
+                for (var iterator = pendingCleanupPaths.iterator(); iterator.hasNext(); ) {
+                    PendingCleanup cleanup = iterator.next();
+                    if (cleanup.outcome() != null && !outcomes.contains(cleanup.outcome()) && !batch.isEmpty()) {
+                        continue; // Its outcome waits for a following batch.
+                    }
+                    if (cleanup.outcome() != null && (batch.isEmpty() || stale.contains(cleanup.outcome().item().getUid()))) {
+                        // The item may be claimed again, or was set aside, and still needs its files.
+                        // The discarded outcome's notifications were not queued.
+                        deletePaths(cleanup.uncertain() ? uncertainCleanupPaths(relayQueue, cleanup)
+                                : cleanup.notificationPaths());
+                    } else {
+                        deletePaths(cleanup.paths());
+                    }
+                    iterator.remove();
+                }
+                mutationBuilder.remove(batch);
+                batch = null;
+                flushed = true;
+            }
+            return flushed;
+        } catch (Exception e) {
+            log.error("RelayQueueService commit error: {}", e.getMessage(), e);
+            if (batch != null) {
+                markUncertain(batch, pendingCleanupPaths);
+            }
+            return flushed;
+        } finally {
+            currentOutcomeQueueDepth = mutationBuilder.size();
+            lastMutationBatchSize = committed;
+            lastMutationCommitDurationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
         }
     }
 
     /**
-     * Files to delete once the outcome of the item with this UID is committed, and the files of the
-     * notifications that go with the outcome, deleted instead if the outcome is discarded.
+     * Marks the cleanups of a batch whose commit failed, which may have been applied all the same.
      */
-    record PendingCleanup(String uid, List<Path> paths, List<Path> notificationPaths) {
+    private static void markUncertain(QueueMutationBatch<RelaySession> batch, List<PendingCleanup> pendingCleanupPaths) {
+        Set<QueueMutation<RelaySession>> outcomes = Collections.newSetFromMap(new IdentityHashMap<>());
+        outcomes.addAll(batch.mutations());
+        pendingCleanupPaths.replaceAll(cleanup -> cleanup.outcome() != null && outcomes.contains(cleanup.outcome())
+                ? new PendingCleanup(cleanup.outcome(), cleanup.paths(), cleanup.notificationPaths(), true)
+                : cleanup);
+    }
+
+    /**
+     * Gets the files to delete for an outcome found stale after an earlier commit of it failed:
+     * those of an applied outcome when that commit was applied, else those of a discarded one.
+     *
+     * @return No files when the queue cannot tell, so neither the item nor its notifications lose theirs.
+     */
+    private static List<Path> uncertainCleanupPaths(PersistentQueue<RelaySession> relayQueue, PendingCleanup cleanup) {
+        QueueMutation<RelaySession> outcome = cleanup.outcome();
+        try {
+            boolean applied = outcome.derivedItems().isEmpty()
+                    ? outcome.type() == QueueMutationType.ACK && relayQueue.getByUID(outcome.item().getUid()) == null
+                    : outcome.derivedItems().stream().anyMatch(item -> relayQueue.getByUID(item.getUID()) != null);
+            return applied ? cleanup.paths() : cleanup.notificationPaths();
+        } catch (RuntimeException e) {
+            log.warn("Kept the files of queue item {}, not knowing whether its outcome was applied: {}",
+                    outcome.item().getUid(), e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * Files to delete once an outcome is committed, and the files of the notifications that go with
+     * the outcome, deleted instead if the outcome is discarded. Without an outcome, the files are
+     * deleted once the new items are committed.
+     */
+    record PendingCleanup(QueueMutation<RelaySession> outcome, List<Path> paths, List<Path> notificationPaths,
+                          boolean uncertain) {
+        PendingCleanup(QueueMutation<RelaySession> outcome, List<Path> paths, List<Path> notificationPaths) {
+            this(outcome, paths, notificationPaths, false);
+        }
     }
 
     private static void deletePaths(List<Path> paths) {
