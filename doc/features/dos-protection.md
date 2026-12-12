@@ -201,22 +201,28 @@ queue destination concurrency. Without it, each node limits on its own.
 | `keyPrefix` | `robin:conn:` | Prefix of every key written |
 | `poolMaxTotal` | `10` | Pooled Redis connections, per store |
 | `keyTtlSeconds` | `600` | Expiry of connection counts and windows |
-| `leaseSeconds` | `60` | How long a stopped node's slots stay taken |
+| `leaseSeconds` | `60` | How long a stopped node's counts and slots still count |
 | `timeoutMillis` | `500` | Longest wait for a pooled connection, to connect, and for each reply |
 | `retrySeconds` | `5` | How long Redis is left alone after a call failed |
 
-For submission limits and destination concurrency, Redis being down, unreachable
-or hung does not stop mail. Each step of a Redis call waits at most
-`timeoutMillis`: for a pooled connection, to connect, and for each reply, so a
-check of a few commands against a hung Redis takes a few times `timeoutMillis`
-at most. Once one call fails, calls use each node's own limits at once, without
-trying Redis, and after `retrySeconds` a single call tries it again. The outage
-is logged when it starts and when it ends, and each failed call is counted in
-`robin_distributed_store_error_total`. While it lasts, limits hold per node, so
-a cluster of N nodes allows up to N times a limit. Afterwards, each node
-restores the slots its running sessions and deliveries still hold, so until
-they end, a limit may be passed by the slots taken meanwhile on nodes that could
-still reach Redis.
+Each node counts its own active connections, per IP and in total, and Redis
+holds those counts per node: a node that crashes stops counting once its
+heartbeat expires, after `leaseSeconds`, and a count write lost while Redis was
+unavailable, or refused by it, is corrected by the node's next heartbeat. A node
+counts at least its own connections, so its limits hold when Redis is back
+after it restarted empty.
+
+Redis being down, unreachable or hung does not stop mail. Each step of a Redis
+call waits at most `timeoutMillis`: for a pooled connection, to connect, and for
+each reply, so a check of a few commands against a hung Redis takes a few times
+`timeoutMillis` at most. Once one call fails, calls use each node's own counts
+and limits at once, without trying Redis, and after `retrySeconds` a single call
+tries it again. The outage is logged when it starts and when it ends, and each
+failed call is counted in `robin_distributed_store_error_total`. While it lasts,
+limits hold per node, so a cluster of N nodes allows up to N times a limit.
+Afterwards, each node restores the slots its running sessions and deliveries
+still hold, so until they end, a limit may be passed by the slots taken
+meanwhile on nodes that could still reach Redis.
 
 A call that finds every pooled connection in use for `timeoutMillis` uses the
 node's own limits for that call alone, since Redis is answering, just not fast

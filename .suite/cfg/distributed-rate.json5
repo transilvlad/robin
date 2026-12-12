@@ -20,7 +20,7 @@
   // TTL (seconds) applied to Redis keys to prevent unbounded memory growth.
   keyTtlSeconds: 600,
 
-  // How long (seconds) a stopped node's shared concurrency slots stay taken.
+  // How long (seconds) a stopped node's shared counts and slots stay taken.
   leaseSeconds: 60,
 
   // Longest wait (milliseconds) for a pooled Redis connection, to connect, and for each reply.
