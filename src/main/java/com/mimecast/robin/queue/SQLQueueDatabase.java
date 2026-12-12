@@ -90,7 +90,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
 
             try (Connection connection = dataSource.getConnection();
                  Statement statement = connection.createStatement()) {
-                statement.execute(getCreateTableSQL());
+                createTable(connection, statement);
                 validateQueueSchema(connection);
                 ensureOwnerColumn(connection);
                 for (String sql : getCreateIndexSQL()) {
@@ -110,6 +110,29 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             }
             log.error("{} queue startup failed: {}", getDatabaseType(), e.getMessage());
             throw new IllegalStateException("Failed to initialize " + getDatabaseType() + " queue database", e);
+        }
+    }
+
+    /**
+     * Creates the queue table when missing.
+     * <p>Nodes starting together on a new database may all try; PostgreSQL can then fail the later
+     * ones even with {@code IF NOT EXISTS}, so a failure is ignored once the table exists.
+     */
+    private void createTable(Connection connection, Statement statement) throws SQLException {
+        try {
+            statement.execute(getCreateTableSQL());
+        } catch (SQLException e) {
+            if (!connection.getAutoCommit()) {
+                connection.rollback();
+            }
+            try (PreparedStatement ps = connection.prepareStatement("SELECT 1 FROM " + tableName + " LIMIT 0");
+                 ResultSet ignored = ps.executeQuery()) {
+                log.info("Queue table {} already exists, so its creation failure is ignored: {}", tableName,
+                        e.getMessage());
+            } catch (SQLException missing) {
+                e.addSuppressed(missing);
+                throw e;
+            }
         }
     }
 

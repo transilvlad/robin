@@ -5,7 +5,15 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.sql.DriverManager;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -76,6 +84,56 @@ class SqlQueueStartupIntegrationTest {
             } catch (Exception ignored) {
             }
             queue.close();
+        }
+    }
+
+    @Test
+    void nodesStartingTogetherOnANewPostgreSqlDatabaseAllStart() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
+        assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
+        assertNodesStartTogether(jdbcUrl, table -> new QueuePgSQL<>(new SQLQueueDatabase.DBConfig(jdbcUrl, "robin",
+                "robin", table, 1)));
+    }
+
+    @Test
+    void nodesStartingTogetherOnANewMariaDbDatabaseAllStart() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.mariadbJdbcUrl");
+        Assumptions.assumeTrue(jdbcUrl != null, "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
+        assertNodesStartTogether(jdbcUrl, table -> new QueueMariaDB<>(new SQLQueueDatabase.DBConfig(jdbcUrl, "robin",
+                "robin", table, 1)));
+    }
+
+    private static void assertNodesStartTogether(String jdbcUrl, Function<String, SQLQueueDatabase<String>> open)
+            throws Exception {
+        for (int round = 0; round < 5; round++) {
+            String table = "queue_start_test_" + UUID.randomUUID().toString().replace("-", "");
+            List<SQLQueueDatabase<String>> queues = new ArrayList<>();
+            for (int node = 0; node < 6; node++) {
+                queues.add(open.apply(table));
+            }
+            CountDownLatch start = new CountDownLatch(1);
+            try (ExecutorService executor = Executors.newFixedThreadPool(queues.size())) {
+                List<Future<?>> started = new ArrayList<>();
+                for (SQLQueueDatabase<String> queue : queues) {
+                    started.add(executor.submit(() -> {
+                        start.await();
+                        queue.initialize();
+                        return null;
+                    }));
+                }
+                start.countDown();
+                for (Future<?> future : started) {
+                    future.get(60, TimeUnit.SECONDS);
+                }
+                queues.getFirst().enqueue(QueueItem.ready("queued"));
+                assertEquals(1, queues.getLast().size(), "Every node uses the one table");
+            } finally {
+                queues.forEach(SQLQueueDatabase::close);
+                try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                     var statement = connection.createStatement()) {
+                    statement.execute("DROP TABLE IF EXISTS " + table);
+                }
+            }
         }
     }
 

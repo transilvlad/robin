@@ -23,6 +23,15 @@ public class QueuePgSQL<T extends Serializable> extends SQLQueueDatabase<T> {
     }
 
     /**
+     * Constructs a new QueuePgSQL instance with the given connection details.
+     *
+     * @param config Connection details.
+     */
+    QueuePgSQL(DBConfig config) {
+        super(config);
+    }
+
+    /**
      * Loads PostgreSQL configuration from application config.
      *
      * @return DBConfig with connection details
