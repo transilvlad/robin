@@ -213,7 +213,10 @@ at most. Once one call fails, calls use each node's own limits at once, without
 trying Redis, and after `retrySeconds` a single call tries it again. The outage
 is logged when it starts and when it ends, and each failed call is counted in
 `robin_distributed_store_error_total`. While it lasts, limits hold per node, so
-a cluster of N nodes allows up to N times a limit.
+a cluster of N nodes allows up to N times a limit. Afterwards, each node
+restores the slots its running sessions and deliveries still hold, so until
+they end, a limit may be passed by the slots taken meanwhile on nodes that could
+still reach Redis.
 
 A call that finds every pooled connection in use for `timeoutMillis` uses the
 node's own limits for that call alone, since Redis is answering, just not fast

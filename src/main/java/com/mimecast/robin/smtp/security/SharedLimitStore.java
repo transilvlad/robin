@@ -72,12 +72,18 @@ public class SharedLimitStore implements AutoCloseable {
             end
             return 1""";
 
-    // KEYS: slot sets. ARGV: lease ID, lease seconds. Extends the lease where it still holds a slot.
+    // KEYS: slot sets of every lease, lease by lease. ARGV: lease seconds, then each lease's ID and
+    // how many of the sets are its own. Extends each lease, or restores it where it expired, since a
+    // lease is renewed only while it is held; a set may then pass its maximum until leases taken
+    // meanwhile are released.
     private static final String RENEW = """
             local now = tonumber(redis.call('TIME')[1])
-            for i = 1, #KEYS do
-              if redis.call('ZADD', KEYS[i], 'XX', 'CH', now + tonumber(ARGV[2]), ARGV[1]) == 1 then
-                redis.call('EXPIRE', KEYS[i], ARGV[2])
+            local key = 1
+            for i = 2, #ARGV, 2 do
+              for j = 1, tonumber(ARGV[i + 1]) do
+                redis.call('ZADD', KEYS[key], now + tonumber(ARGV[1]), ARGV[i])
+                redis.call('EXPIRE', KEYS[key], ARGV[1])
+                key = key + 1
               end
             end
             return 1""";
@@ -94,7 +100,11 @@ public class SharedLimitStore implements AutoCloseable {
      * @param config Distributed rate limiting configuration.
      */
     public SharedLimitStore(DistributedRateConfig config) {
-        this.redis = new DistributedRedis(config);
+        this(config, new DistributedRedis(config));
+    }
+
+    SharedLimitStore(DistributedRateConfig config, DistributedRedis redis) {
+        this.redis = redis;
         this.prefix = config.getKeyPrefix();
         this.leaseSeconds = config.getLeaseSeconds();
         this.renewer = Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -205,9 +215,12 @@ public class SharedLimitStore implements AutoCloseable {
      */
     public void release(String leaseId) {
         List<String> keys = leases.remove(leaseId);
-        if (keys == null) {
-            return;
+        if (keys != null) {
+            free(leaseId, keys);
         }
+    }
+
+    private void free(String leaseId, List<String> keys) {
         try {
             redis.call("release", jedis -> {
                 for (String key : keys) {
@@ -221,14 +234,33 @@ public class SharedLimitStore implements AutoCloseable {
     }
 
     /**
-     * Extends every lease this store holds.
+     * Extends every lease this store holds, and restores any that expired while Redis was
+     * unavailable, since their sessions and deliveries still run.
+     * <p>All are renewed in one call, so renewing takes one reply however many leases there are. A
+     * lease released meanwhile may be restored after its release freed its slots, so its slots are
+     * freed again.
      */
     void renewLeases() {
-        leases.forEach((leaseId, keys) -> {
-            try {
-                eval("renew", RENEW, keys, List.of(leaseId, Long.toString(leaseSeconds)));
-            } catch (DistributedRedis.Unavailable e) {
-                log.debug("Shared limit lease not renewed: {}", e.getMessage());
+        Map<String, List<String>> held = Map.copyOf(leases);
+        if (held.isEmpty()) {
+            return;
+        }
+        List<String> keys = new ArrayList<>();
+        List<String> args = new ArrayList<>(List.of(Long.toString(leaseSeconds)));
+        held.forEach((leaseId, sets) -> {
+            keys.addAll(sets);
+            args.add(leaseId);
+            args.add(Integer.toString(sets.size()));
+        });
+        try {
+            eval("renew", RENEW, keys, args);
+        } catch (DistributedRedis.Unavailable e) {
+            log.debug("Shared limit leases not renewed: {}", e.getMessage());
+            return;
+        }
+        held.forEach((leaseId, sets) -> {
+            if (!leases.containsKey(leaseId)) {
+                free(leaseId, sets);
             }
         });
     }

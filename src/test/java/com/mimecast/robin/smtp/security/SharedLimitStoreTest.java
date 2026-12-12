@@ -126,6 +126,24 @@ class SharedLimitStoreTest {
     }
 
     @Test
+    void aHeldLeaseThatExpiredWhileRedisWasUnavailableIsRestoredButAReleasedOneIsNot() {
+        String held = nodeA.acquire(Map.of("destination:outage", 1));
+        String released = nodeA.acquire(Map.of("destination:gone", 1));
+        assertNotNull(held);
+        assertNotNull(released);
+        // Both leases expired while Redis was unavailable, and their sets with them.
+        try (Jedis jedis = new Jedis("localhost", 6379)) {
+            jedis.del(prefix + "slot:destination:outage", prefix + "slot:destination:gone");
+        }
+        nodeA.release(released);
+
+        nodeA.renewLeases();
+
+        assertNull(nodeB.acquire(Map.of("destination:outage", 1)), "The delivery still runs, so its slot is taken");
+        assertNotNull(nodeB.acquire(Map.of("destination:gone", 1)), "A released lease is not restored");
+    }
+
+    @Test
     void anUnreachableRedisIsReported() {
         SharedLimitStore down = new SharedLimitStore(new DistributedRateConfig(Map.of(
                 "enabled", true, "host", "localhost", "port", 1, "keyPrefix", prefix)));
