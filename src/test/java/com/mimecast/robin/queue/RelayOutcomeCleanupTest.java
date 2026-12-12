@@ -1,8 +1,11 @@
 package com.mimecast.robin.queue;
 
 import com.mimecast.robin.config.ConfigLoader;
+import com.mimecast.robin.metrics.MetricsRegistry;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.Session;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,17 +34,20 @@ class RelayOutcomeCleanupTest {
     private PersistentQueue<RelaySession> queue;
     private final QueueMutationBatch.Builder<RelaySession> mutations = QueueMutationBatch.builder();
     private final List<RelayQueueService.PendingCleanup> cleanups = new ArrayList<>();
+    private final PrometheusMeterRegistry metrics = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
 
     @BeforeEach
     void setUp() throws Exception {
         ConfigLoader.load("src/test/resources/cfg/");
         queue = PersistentQueue.getInstance();
         queue.clear();
+        MetricsRegistry.register(metrics, null);
     }
 
     @AfterEach
     void tearDown() {
         queue.clear();
+        MetricsRegistry.register(null, null);
     }
 
     @Test
@@ -58,6 +64,7 @@ class RelayOutcomeCleanupTest {
         assertEquals(QueueItemState.DEAD, queue.getByUID(item.getUid()).getState());
         assertFalse(Files.exists(message), "The delivered message's file is removed");
         assertTrue(Files.exists(notification), "The queued notification keeps its file");
+        assertNull(metrics.find("robin.queue.outcome.discarded").counter(), "No outcome is discarded");
         assertEquals(1, queue.size(), "The notification is queued");
     }
 
@@ -80,6 +87,7 @@ class RelayOutcomeCleanupTest {
         assertTrue(Files.exists(message), "The next attempt still needs the message's file");
         assertFalse(Files.exists(notification), "The notification that was not queued is removed");
         assertEquals(1, queue.size(), "The notification is not queued");
+        assertEquals(1.0, metrics.get("robin.queue.outcome.discarded").counter().count());
     }
 
     private QueueItem<RelaySession> claimed(Path message, long now, long claimUntil) {

@@ -109,6 +109,18 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
     QueueStats stats();
 
     /**
+     * Counts the items in each state by the node that owns them, across every node sharing the
+     * queue. Backends that do not record owners count every item under a null owner.
+     */
+    default List<QueueOwnerCount> countByOwner() {
+        QueueStats stats = stats();
+        return List.of(
+                new QueueOwnerCount(null, QueueItemState.READY, stats.readyCount()),
+                new QueueOwnerCount(null, QueueItemState.CLAIMED, stats.claimedCount()),
+                new QueueOwnerCount(null, QueueItemState.DEAD, stats.deadCount()));
+    }
+
+    /**
      * Returns a paged queue listing ordered by creation time.
      */
     QueuePage<T> list(int offset, int limit, QueueListFilter filter);

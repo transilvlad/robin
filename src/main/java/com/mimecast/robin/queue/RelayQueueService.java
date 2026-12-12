@@ -1,6 +1,7 @@
 package com.mimecast.robin.queue;
 
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.queue.metrics.QueueMetrics;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -114,9 +115,16 @@ public class RelayQueueService {
                 int released = queue.releaseExpiredClaims(now);
                 if (released > 0) {
                     log.info("Released {} expired queue claims", released);
+                    QueueMetrics.incrementReleasedClaims(released);
                 }
             } catch (Exception e) {
                 log.error("RelayQueueService housekeeping error: {}", e.getMessage(), e);
+            }
+            // Recorded even when storage checks fail, when the counts matter most.
+            try {
+                QueueMetrics.recordRows(queue.countByOwner());
+            } catch (Exception e) {
+                log.error("Queue rows not counted: {}", e.getMessage());
             }
         };
 
@@ -282,6 +290,7 @@ public class RelayQueueService {
                 DELIVERING.remove(item.getUid(), item);
                 log.warn("Queue claim expired during delivery, the item may be delivered again: item={}",
                         item.getUid());
+                QueueMetrics.incrementLostClaim();
             }
         }
         for (QueueMutation<RelaySession> outcome : pendingOutcomes) {
@@ -303,7 +312,29 @@ public class RelayQueueService {
             return relayQueue.extendClaim(item, now + CLAIM_TIMEOUT_SECONDS);
         } catch (RuntimeException e) {
             log.error("Queue claim not extended: item={}, error={}", item.getUid(), e.getMessage());
+            QueueMetrics.incrementClaimRenewalError();
+            holdIfExtended(relayQueue, item, now + CLAIM_TIMEOUT_SECONDS);
             return true;
+        }
+    }
+
+    /**
+     * Holds the claim as extended when an extension that failed was applied all the same, such as
+     * when the database's reply was lost, so the delivery's outcome is still committed under it.
+     */
+    private static void holdIfExtended(PersistentQueue<RelaySession> relayQueue, QueueItem<RelaySession> item,
+                                       long claimUntil) {
+        try {
+            QueueItem<RelaySession> stored = relayQueue.getByUID(item.getUid());
+            if (stored != null && stored.getState() == QueueItemState.CLAIMED
+                    && item.getHeldClaimOwner().equals(stored.getClaimOwner())
+                    && stored.getClaimedUntilEpochSeconds() == claimUntil) {
+                item.renewHeldClaim(claimUntil);
+                log.info("Queue claim extended although its extension failed: item={}", item.getUid());
+            }
+        } catch (RuntimeException e) {
+            log.warn("Queue claim not checked after its extension failed: item={}, error={}", item.getUid(),
+                    e.getMessage());
         }
     }
 
@@ -375,6 +406,7 @@ public class RelayQueueService {
             }
             if (!stale.isEmpty()) {
                 log.warn("Discarded queue outcomes the queue did not apply, their claim expired or the item was set aside: uids={}", stale);
+                QueueMetrics.incrementDiscardedOutcomes(stale.size());
             }
             for (PendingCleanup cleanup : pendingCleanupPaths) {
                 if (cleanup.uid() != null && stale.contains(cleanup.uid())) {

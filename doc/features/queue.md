@@ -309,6 +309,22 @@ a node's ID, `GET /client/queue/list?node=<id>` lists a node's rows, and
 `GET /client/queue/list?unowned=true` the rows no node owns; both list ready and
 claimed rows unless `state=READY,CLAIMED,DEAD` asks for dead rows too.
 
+### Queue metrics
+
+Each node publishes these on `/metrics/prometheus` and to Graphite:
+
+| Metric | Meaning |
+|--------|---------|
+| `robin_queue_rows{node,state}` | Rows by owning node and state (`ready`, `claimed`, `dead`), counted during housekeeping across every node sharing the queue; rows no node owns have `node="none"`. A node left with no rows is shown at `0` once, then removed. |
+| `robin_queue_outcome_discarded_total` | Delivery outcomes not applied because their claim expired or the item was set aside. |
+| `robin_queue_claim_lost_total` | Claims that expired while their item was being delivered; the item may be delivered twice. |
+| `robin_queue_claim_renewal_error_total` | Claim extensions the backend failed. |
+| `robin_queue_claim_released_total` | Expired claims released by housekeeping. |
+
+Every node sharing a table reports the same rows, so aggregate them with `max`,
+not `sum`. Rows owned by a node that no longer runs show which rows to adopt.
+Backends that do not record owners report every row under `node="none"`.
+
 ## Backend Selection Priority
 
 The queue backend is selected based on which backend is enabled, in the following priority order:

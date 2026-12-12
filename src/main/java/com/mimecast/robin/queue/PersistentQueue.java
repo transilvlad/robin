@@ -130,6 +130,13 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
         return database.stats();
     }
 
+    /**
+     * Counts the items in each state by the node that owns them, across every node sharing the queue.
+     */
+    public List<QueueOwnerCount> countByOwner() {
+        return database.countByOwner();
+    }
+
     public QueuePage<T> list(int offset, int limit, QueueListFilter filter) {
         return database.list(offset, limit, filter);
     }

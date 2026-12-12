@@ -1,0 +1,185 @@
+package com.mimecast.robin.queue.metrics;
+
+import com.mimecast.robin.metrics.MetricsRegistry;
+import com.mimecast.robin.queue.QueueItemState;
+import com.mimecast.robin.queue.QueueOwnerCount;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Relay queue Micrometer metrics.
+ *
+ * <p>Counts the claims and outcomes the dispatcher loses or gives up, and gauges the queue rows
+ * each node owns.
+ * <p>Uses a composite registry to write metrics to both Prometheus and Graphite simultaneously.
+ */
+public final class QueueMetrics {
+    private static final Logger log = LogManager.getLogger(QueueMetrics.class);
+
+    /**
+     * Node tag of rows no node owns.
+     */
+    public static final String UNOWNED_NODE = "none";
+
+    private static final String ROWS = "robin.queue.rows";
+
+    /**
+     * Counted queue events.
+     */
+    private enum Event {
+        DISCARDED_OUTCOMES("robin.queue.outcome.discarded", "Number of delivery outcomes the queue did not apply"),
+        LOST_CLAIMS("robin.queue.claim.lost", "Number of queue claims that expired during delivery"),
+        CLAIM_RENEWAL_ERRORS("robin.queue.claim.renewal.error", "Number of queue claim extensions the backend failed"),
+        RELEASED_CLAIMS("robin.queue.claim.released", "Number of expired queue claims released by housekeeping");
+
+        private final String name;
+        private final String description;
+
+        Event(String name, String description) {
+            this.name = name;
+            this.description = description;
+        }
+    }
+
+    // Gauge values by node and state, kept for the life of the process.
+    private static final Map<List<String>, AtomicLong> rows = new ConcurrentHashMap<>();
+
+    /**
+     * Private constructor for utility class.
+     */
+    private QueueMetrics() {
+    }
+
+    /**
+     * Initialize the counters with zero values.
+     * <p>This should be called during application startup to ensure metrics appear in endpoints
+     * even before the queue is used.
+     */
+    public static void initialize() {
+        for (Event event : Event.values()) {
+            increment(event, 0);
+        }
+    }
+
+    /**
+     * Count outcomes the queue did not apply, because their claim expired or the item was set aside.
+     */
+    public static void incrementDiscardedOutcomes(int count) {
+        increment(Event.DISCARDED_OUTCOMES, count);
+    }
+
+    /**
+     * Count a claim that expired while its item was being delivered.
+     */
+    public static void incrementLostClaim() {
+        increment(Event.LOST_CLAIMS, 1);
+    }
+
+    /**
+     * Count a claim extension that failed with a backend error.
+     */
+    public static void incrementClaimRenewalError() {
+        increment(Event.CLAIM_RENEWAL_ERRORS, 1);
+    }
+
+    /**
+     * Count expired claims released by housekeeping.
+     */
+    public static void incrementReleasedClaims(int count) {
+        increment(Event.RELEASED_CLAIMS, count);
+    }
+
+    /**
+     * Records the rows each node owns, by state.
+     * <p>A state missing from the counts is recorded as zero. A node recorded before and missing now
+     * is recorded as zero once, so its graph drops, and is then removed, so node IDs that change
+     * on restart do not add series without end.
+     *
+     * @param counts Counts from {@code PersistentQueue.countByOwner()}.
+     */
+    public static void recordRows(List<QueueOwnerCount> counts) {
+        try {
+            MeterRegistry registry = MetricsRegistry.getCompositeRegistry();
+            if (registry == null) {
+                return;
+            }
+
+            Map<List<String>, Long> current = new HashMap<>();
+            Set<String> present = new HashSet<>();
+            for (QueueOwnerCount count : counts) {
+                String node = count.ownerNode() != null ? count.ownerNode() : UNOWNED_NODE;
+                present.add(node);
+                for (QueueItemState state : QueueItemState.values()) {
+                    current.merge(List.of(node, state.name().toLowerCase(Locale.ROOT)),
+                            state == count.state() ? count.count() : 0L, Long::sum);
+                }
+            }
+            Set<String> reportedAtZero = new HashSet<>();
+            rows.forEach((key, value) -> {
+                if (!present.contains(key.get(0)) && value.get() != 0) {
+                    reportedAtZero.add(key.get(0));
+                }
+            });
+            for (List<String> key : List.copyOf(rows.keySet())) {
+                if (present.contains(key.get(0))) {
+                    continue;
+                }
+                if (reportedAtZero.contains(key.get(0))) {
+                    current.put(key, 0L);
+                } else {
+                    rows.remove(key);
+                    Gauge gauge = registry.find(ROWS).tag("node", key.get(0)).tag("state", key.get(1)).gauge();
+                    if (gauge != null) {
+                        registry.remove(gauge);
+                    }
+                }
+            }
+            current.forEach((key, value) -> {
+                AtomicLong gaugeValue = rows.computeIfAbsent(key, k -> new AtomicLong());
+                gaugeValue.set(value);
+                Gauge.builder(ROWS, gaugeValue, AtomicLong::get)
+                        .description("Number of queue rows by owning node and state")
+                        .tag("node", key.get(0))
+                        .tag("state", key.get(1))
+                        .strongReference(true)
+                        .register(registry);
+            });
+        } catch (Exception e) {
+            log.warn("Failed to record queue rows: {}", e.getMessage());
+        }
+    }
+
+    private static void increment(Event event, double amount) {
+        try {
+            MeterRegistry registry = MetricsRegistry.getCompositeRegistry();
+            if (registry == null) {
+                return;
+            }
+            Counter.builder(event.name)
+                    .description(event.description)
+                    .register(registry)
+                    .increment(amount);
+        } catch (Exception e) {
+            log.warn("Failed to increment {}: {}", event.name, e.getMessage());
+        }
+    }
+
+    /**
+     * Forget the recorded rows (for testing purposes).
+     */
+    static void resetRows() {
+        rows.clear();
+    }
+}

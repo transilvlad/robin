@@ -11,6 +11,7 @@ import com.mimecast.robin.endpoints.RobinServiceEndpoint;
 import com.mimecast.robin.metrics.MetricsCron;
 import com.mimecast.robin.queue.RelayQueueService;
 import com.mimecast.robin.queue.PersistentQueue;
+import com.mimecast.robin.queue.metrics.QueueMetrics;
 import com.mimecast.robin.scanners.DkimSigningLookup;
 import com.mimecast.robin.smtp.SmtpListener;
 import com.mimecast.robin.smtp.audit.SecurityRecordWriter;
@@ -238,6 +239,7 @@ public class Server extends Foundation {
             RobinServiceEndpoint serviceEndpoint = new RobinServiceEndpoint();
             serviceEndpoint.start(Config.getServer().getService());
             SmtpMetrics.initialize();
+            QueueMetrics.initialize();
         } catch (IOException e) {
             log.error("Unable to start monitoring endpoint: {}", e.getMessage());
         }

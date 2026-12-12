@@ -513,6 +513,23 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     @Override
+    public List<QueueOwnerCount> countByOwner() {
+        String sql = "SELECT owner_node, state, COUNT(*) FROM " + tableName + " GROUP BY owner_node, state";
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql);
+             ResultSet rs = statement.executeQuery()) {
+            List<QueueOwnerCount> counts = new ArrayList<>();
+            while (rs.next()) {
+                counts.add(new QueueOwnerCount(rs.getString(1), QueueItemState.valueOf(rs.getString(2)), rs.getLong(3)));
+            }
+            return counts;
+        } catch (SQLException e) {
+            log.error("Failed to count queue items by owner: {}", e.getMessage(), e);
+            throw new RuntimeException("Failed to count queue items by owner", e);
+        }
+    }
+
+    @Override
     public QueuePage<T> list(int offset, int limit, QueueListFilter filter) {
         QueueListFilter effectiveFilter = filter != null ? filter : QueueListFilter.activeOnly();
         String where = buildWhereClause(effectiveFilter);

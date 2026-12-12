@@ -120,7 +120,7 @@ Notes on metrics mapping
 
 Robin Custom Metrics
 --------------------
-Robin exposes the following custom SMTP and storage metrics:
+Robin exposes the following custom SMTP, storage and queue metrics:
 
 ### Email Receipt Metrics
 - `robin_email_receipt_start` - Number of email receipt connections started
@@ -137,6 +137,15 @@ Robin exposes the following custom SMTP and storage metrics:
 
 ### Exception Metrics
 - `robin_email_receipt_exception` - Tagged by `exception_type`, tracks exceptions during email receipt processing
+
+### Queue Metrics
+- `robin_queue_rows` - Queue rows, tagged by owning `node` (`none` for rows no node owns) and `state`
+- `robin_queue_outcome_discarded` - Delivery outcomes the queue did not apply, their claim expired or the item was set aside
+- `robin_queue_claim_lost` - Queue claims that expired while their item was being delivered
+- `robin_queue_claim_renewal_error` - Queue claim extensions the backend failed
+- `robin_queue_claim_released` - Expired queue claims released by housekeeping
+
+See [Queue metrics](queue.md#queue-metrics) for how to read them across several nodes.
 
 These metrics help monitor email security filtering effectiveness and system stability.
 

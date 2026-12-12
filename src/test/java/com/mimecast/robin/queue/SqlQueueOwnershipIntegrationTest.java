@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -102,6 +103,10 @@ class SqlQueueOwnershipIntegrationTest {
                     QueueMutation.acknowledge(claimed).withDerivedItems(List.of("notification"))), List.of()));
             assertEquals(1, count(jdbcUrl, table, "owner_node = 'node-a'"),
                     "Items a node derives are owned by that node");
+            assertEquals(Set.of(new QueueOwnerCount(null, QueueItemState.CLAIMED, 1),
+                            new QueueOwnerCount("node-a", QueueItemState.READY, 1),
+                            new QueueOwnerCount("node-b", QueueItemState.READY, 1)),
+                    Set.copyOf(legacy.countByOwner()), "Any node counts every node's rows");
 
             // Retiring a node: another node takes rows it owned, once their files are there.
             OwnedQueue nodeC = open.apply("node-c");
