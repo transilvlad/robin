@@ -277,6 +277,34 @@ class SubmissionLimitsTest {
     }
 
     @Test
+    void aLargeUploadWaitsForAHungRedisOnceNotOnEveryWrite() throws Exception {
+        // Accepts connections and never answers, as a hung Redis does.
+        try (var hung = new java.net.ServerSocket(0)) {
+            SharedLimitStore.configure(new DistributedRateConfig(Map.of("enabled", true, "host", "127.0.0.1",
+                    "port", hung.getLocalPort(), "timeoutMillis", 200, "retrySeconds", 60)));
+            try {
+                policy(Map.of("bytes", 20_000_000L), Map.of());
+                var connection = new ConnectionMock(new StringBuilder());
+                connection.getSession().setUsername("stream-" + java.util.UUID.randomUUID() + "@example.com").setAuth(true);
+                var received = new ByteArrayOutputStream();
+                long started = System.nanoTime();
+                try (var stream = SubmissionLimits.receivingStream(connection, received)) {
+                    // 10 MB in 8 KB writes, each needing more than the shared block reserved.
+                    byte[] chunk = new byte[8 * 1024];
+                    for (int i = 0; i < 1280; i++) {
+                        stream.write(chunk);
+                    }
+                }
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+                assertEquals(1280 * 8 * 1024, received.size());
+                assertTrue(elapsed < 5000, "A few timeouts of 200 ms at most, not one per write: " + elapsed);
+            } finally {
+                SharedLimitStore.configure(null);
+            }
+        }
+    }
+
+    @Test
     void messagesWhileSharedLimitsAreUnreachableAreChargedWhatTheyUse() throws Exception {
         SharedLimitStore.configure(new DistributedRateConfig(Map.of("enabled", true, "host", "localhost",
                 "port", 1)));

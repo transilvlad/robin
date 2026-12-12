@@ -102,4 +102,25 @@ public class DistributedRateConfig {
         Object value = map.get("leaseSeconds");
         return value instanceof Number ? Math.max(3, ((Number) value).intValue()) : 60;
     }
+
+    /**
+     * How long each step of a Redis call may take: the wait for a pooled connection, connecting,
+     * and each reply.
+     *
+     * @return Timeout milliseconds (default: {@code 500}, minimum {@code 50}).
+     */
+    public int getTimeoutMillis() {
+        Object value = map.get("timeoutMillis");
+        return value instanceof Number ? Math.max(50, ((Number) value).intValue()) : 500;
+    }
+
+    /**
+     * How long calls fail at once, using process-local limits, after Redis was found unavailable.
+     *
+     * @return Retry seconds (default: {@code 5}, minimum {@code 1}).
+     */
+    public int getRetrySeconds() {
+        Object value = map.get("retrySeconds");
+        return value instanceof Number ? Math.max(1, ((Number) value).intValue()) : 5;
+    }
 }

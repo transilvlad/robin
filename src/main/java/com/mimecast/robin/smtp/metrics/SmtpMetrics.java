@@ -219,7 +219,7 @@ public final class SmtpMetrics {
 
     /**
      * Increment the distributed store error counter.
-     * <p>Called when a Redis operation in {@link com.mimecast.robin.smtp.security.RedisConnectionStore} fails.
+     * <p>Called when a call to the distributed rate limiting Redis fails, see {@link com.mimecast.robin.smtp.security.DistributedRedis}.
      */
     public static void incrementDistributedStoreError() {
         incrementCounter(() -> distributedStoreErrorCounter, "distributed store error counter");
@@ -501,7 +501,7 @@ public final class SmtpMetrics {
                 .register(registry);
 
         distributedStoreErrorCounter = Counter.builder("robin.distributed.store.error")
-                .description("Number of errors encountered by the Redis connection store")
+                .description("Number of failed calls to the distributed rate limiting Redis")
                 .register(registry);
 
         Counter.builder("robin.email.receipt.exception")

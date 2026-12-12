@@ -189,6 +189,37 @@ smtpConfig: {
 }
 ```
 
+### Sharing limits between nodes
+
+With `enabled: true` in `distributed-rate.json5`, every node using the same
+Redis shares its connection counts and rate windows, submission limits and
+queue destination concurrency. Without it, each node limits on its own.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `host`, `port`, `password` | `localhost`, `6379`, empty | The Redis to share |
+| `keyPrefix` | `robin:conn:` | Prefix of every key written |
+| `poolMaxTotal` | `10` | Pooled Redis connections, per store |
+| `keyTtlSeconds` | `600` | Expiry of connection counts and windows |
+| `leaseSeconds` | `60` | How long a stopped node's slots stay taken |
+| `timeoutMillis` | `500` | Longest wait for a pooled connection, to connect, and for each reply |
+| `retrySeconds` | `5` | How long Redis is left alone after a call failed |
+
+For submission limits and destination concurrency, Redis being down, unreachable
+or hung does not stop mail. Each step of a Redis call waits at most
+`timeoutMillis`: for a pooled connection, to connect, and for each reply, so a
+check of a few commands against a hung Redis takes a few times `timeoutMillis`
+at most. Once one call fails, calls use each node's own limits at once, without
+trying Redis, and after `retrySeconds` a single call tries it again. The outage
+is logged when it starts and when it ends, and each failed call is counted in
+`robin_distributed_store_error_total`. While it lasts, limits hold per node, so
+a cluster of N nodes allows up to N times a limit.
+
+A call that finds every pooled connection in use for `timeoutMillis` uses the
+node's own limits for that call alone, since Redis is answering, just not fast
+enough for the load. It is counted as a failed call and logged at most once a
+minute; raise `poolMaxTotal` if it recurs.
+
 ## Protection Mechanisms
 
 ### 1. Connection Flood Protection

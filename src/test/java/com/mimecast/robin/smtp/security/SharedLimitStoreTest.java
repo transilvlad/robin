@@ -130,11 +130,11 @@ class SharedLimitStoreTest {
         SharedLimitStore down = new SharedLimitStore(new DistributedRateConfig(Map.of(
                 "enabled", true, "host", "localhost", "port", 1, "keyPrefix", prefix)));
         try {
-            assertThrows(SharedLimitStore.Unavailable.class,
+            assertThrows(DistributedRedis.Unavailable.class,
                     () -> down.charge(List.of(new SharedLimitStore.Charge("account:a", 1, 1)), 60));
-            assertThrows(SharedLimitStore.Unavailable.class, () -> down.count("account:a"));
-            assertThrows(SharedLimitStore.Unavailable.class, () -> down.refund(List.of("account:a"), 1));
-            assertThrows(SharedLimitStore.Unavailable.class, () -> down.acquire(Map.of("destination:x", 1)));
+            assertThrows(DistributedRedis.Unavailable.class, () -> down.count("account:a"));
+            assertThrows(DistributedRedis.Unavailable.class, () -> down.refund(List.of("account:a"), 1));
+            assertThrows(DistributedRedis.Unavailable.class, () -> down.acquire(Map.of("destination:x", 1)));
         } finally {
             down.close();
         }

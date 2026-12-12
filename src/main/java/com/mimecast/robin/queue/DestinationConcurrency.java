@@ -1,6 +1,7 @@
 package com.mimecast.robin.queue;
 
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.smtp.security.DistributedRedis;
 import com.mimecast.robin.smtp.security.SharedLimitStore;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -69,8 +70,9 @@ final class DestinationConcurrency {
                 // Counted here too, so this node's own limit holds its deliveries while Redis cannot be reached.
                 keys.forEach(key -> active.merge(key, 1, Integer::sum));
                 return Optional.of(new Lease(keys, leaseId));
-            } catch (SharedLimitStore.Unavailable e) {
-                log.warn("Destination concurrency is process-local while shared limits are unavailable: {}",
+            } catch (DistributedRedis.Unavailable e) {
+                // The outage is logged once by the shared Redis client.
+                log.debug("Destination concurrency is process-local while shared limits are unavailable: {}",
                         e.getMessage());
             }
         }

@@ -147,8 +147,9 @@ public final class SubmissionLimits {
         this.shared = shared;
     }
 
-    private static void sharedUnavailable(SharedLimitStore.Unavailable e) {
-        log.warn("Submission limits are process-local while shared limits are unavailable: {}", e.getMessage());
+    // The outage is logged once by the shared Redis client.
+    private static void sharedUnavailable(DistributedRedis.Unavailable e) {
+        log.debug("Submission limits are process-local while shared limits are unavailable: {}", e.getMessage());
     }
 
     private static long windowSeconds(Policy policy) {
@@ -195,7 +196,7 @@ public final class SubmissionLimits {
         if (store != null) {
             try {
                 return store.count("submission:failures:" + key) < policy.account.authFailures;
-            } catch (SharedLimitStore.Unavailable e) {
+            } catch (DistributedRedis.Unavailable e) {
                 sharedUnavailable(e);
             }
         }
@@ -217,7 +218,7 @@ public final class SubmissionLimits {
                 store.charge(List.of(new SharedLimitStore.Charge("submission:failures:" + key, 1, 0)),
                         windowSeconds(policy));
                 return;
-            } catch (SharedLimitStore.Unavailable e) {
+            } catch (DistributedRedis.Unavailable e) {
                 sharedUnavailable(e);
             }
         }
@@ -268,7 +269,7 @@ public final class SubmissionLimits {
         if (store != null) {
             try {
                 return admitShared(store, accountKey, sessionId, policy);
-            } catch (SharedLimitStore.Unavailable e) {
+            } catch (DistributedRedis.Unavailable e) {
                 sharedUnavailable(e);
             }
         }
@@ -383,7 +384,7 @@ public final class SubmissionLimits {
             try {
                 List<SharedLimitStore.Charge> charges = sharedCharges(normalized, resource, amount, policy);
                 return charges.isEmpty() || store.charge(charges, windowSeconds(policy)) ? Charged.SHARED : Charged.REFUSED;
-            } catch (SharedLimitStore.Unavailable e) {
+            } catch (DistributedRedis.Unavailable e) {
                 sharedUnavailable(e);
             }
         }
@@ -419,8 +420,8 @@ public final class SubmissionLimits {
                 .map(SharedLimitStore.Charge::name).toList();
         try {
             if (!names.isEmpty()) store.refund(names, amount);
-        } catch (SharedLimitStore.Unavailable e) {
-            log.warn("Unused shared submission bytes not given back, they expire with their window: {}",
+        } catch (DistributedRedis.Unavailable e) {
+            log.debug("Unused shared submission bytes not given back, they expire with their window: {}",
                     e.getMessage());
         }
     }

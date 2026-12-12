@@ -21,5 +21,11 @@
   keyTtlSeconds: 600,
 
   // How long (seconds) a stopped node's shared concurrency slots stay taken.
-  leaseSeconds: 60
+  leaseSeconds: 60,
+
+  // Longest wait (milliseconds) for a pooled Redis connection, to connect, and for each reply.
+  timeoutMillis: 500,
+
+  // How long (seconds) limits stay process-local, without trying Redis, after a call failed.
+  retrySeconds: 5
 }

@@ -1,12 +1,8 @@
 package com.mimecast.robin.smtp.security;
 
 import com.mimecast.robin.config.server.DistributedRateConfig;
-import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import redis.clients.jedis.Jedis;
-import redis.clients.jedis.JedisPool;
-import redis.clients.jedis.JedisPoolConfig;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,8 +25,9 @@ import java.util.concurrent.TimeUnit;
  *   renews the leases it holds, so a node that stops frees its slots once their leases expire.</li>
  * </ul>
  *
- * <p>Every operation throws {@link Unavailable} when Redis cannot be reached, so callers can fall
- * back to process-local limits instead of dropping them.
+ * <p>Every operation throws {@link DistributedRedis.Unavailable} when Redis cannot be reached, at
+ * once while it is known to be down, so callers can fall back to process-local limits instead of
+ * dropping them or waiting.
  */
 public class SharedLimitStore implements AutoCloseable {
     private static final Logger log = LogManager.getLogger(SharedLimitStore.class);
@@ -85,7 +82,7 @@ public class SharedLimitStore implements AutoCloseable {
             end
             return 1""";
 
-    private final JedisPool jedisPool;
+    private final DistributedRedis redis;
     private final String prefix;
     private final long leaseSeconds;
     private final Map<String, List<String>> leases = new ConcurrentHashMap<>();
@@ -97,13 +94,7 @@ public class SharedLimitStore implements AutoCloseable {
      * @param config Distributed rate limiting configuration.
      */
     public SharedLimitStore(DistributedRateConfig config) {
-        JedisPoolConfig poolConfig = new JedisPoolConfig();
-        poolConfig.setMaxTotal(config.getPoolMaxTotal());
-        poolConfig.setTestOnBorrow(true);
-        String password = config.getPassword();
-        this.jedisPool = password == null || password.isEmpty()
-                ? new JedisPool(poolConfig, config.getHost(), config.getPort())
-                : new JedisPool(poolConfig, config.getHost(), config.getPort(), 2000, password);
+        this.redis = new DistributedRedis(config);
         this.prefix = config.getKeyPrefix();
         this.leaseSeconds = config.getLeaseSeconds();
         this.renewer = Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -136,15 +127,6 @@ public class SharedLimitStore implements AutoCloseable {
      */
     public static SharedLimitStore get() {
         return instance;
-    }
-
-    /**
-     * Thrown when Redis cannot be reached.
-     */
-    public static final class Unavailable extends RuntimeException {
-        Unavailable(String operation, Exception cause) {
-            super("Shared limit " + operation + " unavailable: " + cause.getMessage(), cause);
-        }
     }
 
     /**
@@ -192,12 +174,8 @@ public class SharedLimitStore implements AutoCloseable {
      * @return A window counter's total, 0 when it has not been charged in its window.
      */
     public long count(String name) {
-        try (Jedis jedis = jedisPool.getResource()) {
-            String value = jedis.get(prefix + "limit:" + name);
-            return value == null ? 0 : Long.parseLong(value);
-        } catch (Exception e) {
-            throw unavailable("count", e);
-        }
+        String value = redis.call("count", jedis -> jedis.get(prefix + "limit:" + name));
+        return value == null ? 0 : Long.parseLong(value);
     }
 
     /**
@@ -230,13 +208,15 @@ public class SharedLimitStore implements AutoCloseable {
         if (keys == null) {
             return;
         }
-        try (Jedis jedis = jedisPool.getResource()) {
-            for (String key : keys) {
-                jedis.zrem(key, leaseId);
-            }
-        } catch (Exception e) {
-            SmtpMetrics.incrementDistributedStoreError();
-            log.warn("Shared limit slots not released, they expire in {} seconds: {}", leaseSeconds, e.getMessage());
+        try {
+            redis.call("release", jedis -> {
+                for (String key : keys) {
+                    jedis.zrem(key, leaseId);
+                }
+                return null;
+            });
+        } catch (DistributedRedis.Unavailable e) {
+            log.debug("Shared limit slots not released, they expire in {} seconds: {}", leaseSeconds, e.getMessage());
         }
     }
 
@@ -247,29 +227,20 @@ public class SharedLimitStore implements AutoCloseable {
         leases.forEach((leaseId, keys) -> {
             try {
                 eval("renew", RENEW, keys, List.of(leaseId, Long.toString(leaseSeconds)));
-            } catch (Unavailable e) {
-                log.warn(e.getMessage());
+            } catch (DistributedRedis.Unavailable e) {
+                log.debug("Shared limit lease not renewed: {}", e.getMessage());
             }
         });
     }
 
     private Object eval(String operation, String script, List<String> keys, List<String> args) {
-        try (Jedis jedis = jedisPool.getResource()) {
-            return jedis.eval(script, keys, args);
-        } catch (Exception e) {
-            throw unavailable(operation, e);
-        }
-    }
-
-    private Unavailable unavailable(String operation, Exception e) {
-        SmtpMetrics.incrementDistributedStoreError();
-        return new Unavailable(operation, e);
+        return redis.call(operation, jedis -> jedis.eval(script, keys, args));
     }
 
     @Override
     public void close() {
         renewer.shutdownNow();
         List.copyOf(leases.keySet()).forEach(this::release);
-        jedisPool.close();
+        redis.close();
     }
 }
