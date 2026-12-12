@@ -256,7 +256,8 @@ public class QueueOperationsHandler {
      * <p>Bounces queue items by UID or UIDs: each sender gets a delivery status notification for
      * every remaining recipient and the item moves to the dead state. Items a worker is delivering,
      * dead or missing items are listed under "notReady" and left alone; items whose notification
-     * could not be prepared are listed under "notNotified" and stay queued.
+     * could not be prepared are listed under "notNotified" and stay queued. Items another node
+     * owns are listed under "otherNode" with that node's ID, to be bounced through that node.
      * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings).
      */
     public void handleBounce(HttpExchange exchange) throws IOException {
@@ -298,6 +299,7 @@ public class QueueOperationsHandler {
             int bouncedCount = 0;
             List<String> notReady = new ArrayList<>();
             List<String> notNotified = new ArrayList<>();
+            Map<String, String> otherNode = new LinkedHashMap<>();
             for (String uid : targetUIDs) {
                 if (uid == null || uid.isBlank()) {
                     continue;
@@ -306,15 +308,25 @@ public class QueueOperationsHandler {
                     case BOUNCED -> bouncedCount++;
                     case NOT_READY -> notReady.add(uid);
                     case NOT_NOTIFIED -> notNotified.add(uid);
+                    case OTHER_NODE -> {
+                        QueueItem<RelaySession> item = queue.getByUID(uid);
+                        if (item != null && item.getOwnerNode() != null) {
+                            otherNode.put(uid, item.getOwnerNode());
+                        } else {
+                            notReady.add(uid);
+                        }
+                    }
                 }
             }
-            log.info("Bounced {} queue items, notReady={}, notNotified={}", bouncedCount, notReady, notNotified);
+            log.info("Bounced {} queue items, notReady={}, notNotified={}, otherNode={}",
+                    bouncedCount, notReady, notNotified, otherNode);
 
             Map<String, Object> response = new HashMap<>();
             response.put("status", "OK");
             response.put("bouncedCount", bouncedCount);
             response.put("notReady", notReady);
             response.put("notNotified", notNotified);
+            response.put("otherNode", otherNode);
             response.put("queueSize", queue.size());
 
             String json = gson.toJson(response);

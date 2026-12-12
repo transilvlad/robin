@@ -37,6 +37,13 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
     }
 
     /**
+     * Wraps the given queue database instead of the configured one.
+     */
+    PersistentQueue(QueueDatabase<T> database) {
+        this.database = database;
+    }
+
+    /**
      * Enqueues a payload as a ready queue item.
      */
     public QueueItem<T> enqueue(T item) {

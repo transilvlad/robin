@@ -244,7 +244,9 @@ public class RelayDequeue {
         /** Missing, dead or being delivered by a worker; left untouched. */
         NOT_READY,
         /** A notification could not be prepared; nothing was sent and the item stays queued. */
-        NOT_NOTIFIED
+        NOT_NOTIFIED,
+        /** Owned by another node, which holds its files; left untouched. */
+        OTHER_NODE
     }
 
     /**
@@ -254,19 +256,28 @@ public class RelayDequeue {
      * under it. Every remaining recipient's sender then gets a delivery status notification, and
      * the notifications and the dead item are committed in one mutation batch. If any notification
      * cannot be prepared, the prepared ones are discarded and the claim is released unchanged.
+     * An item another node owns is left to that node, since only it can read the message.
      */
     public AdminBounce bounceByAdmin(String uid, String reason) {
+        QueueItem<RelaySession> stored = queue.getByUID(uid);
+        if (stored != null && isOtherNodes(stored)) {
+            return AdminBounce.OTHER_NODE;
+        }
         long now = java.time.Instant.now().getEpochSecond();
         QueueItem<RelaySession> item = queue.claimByUID(uid, ADMIN_CONSUMER_ID, now + ADMIN_CLAIM_SECONDS);
         if (item == null) {
             return AdminBounce.NOT_READY;
         }
+        if (isOtherNodes(item)) {
+            // Adopted by another node since it was looked up; the claim keeps it there now.
+            releaseAdminClaim(item);
+            return AdminBounce.OTHER_NODE;
+        }
         RelayQueueWorkResult result;
         try (var context = QueueLogContext.enter(item)) {
             result = bounceClaimedItem(item, reason);
         } catch (RuntimeException e) {
-            queue.applyMutations(new QueueMutationBatch<>(List.of(QueueMutation.reschedule(
-                    item, item.getNextAttemptAtEpochSeconds(), item.getLastError())), List.of()));
+            releaseAdminClaim(item);
             throw e;
         }
         Set<String> stale = queue.applyMutations(new QueueMutationBatch<>(
@@ -457,6 +468,18 @@ public class RelayDequeue {
                 relaySession.getSession().getEnvelopes().size(),
                 successfulEnvelopes
         );
+    }
+
+    private boolean isOtherNodes(QueueItem<RelaySession> item) {
+        return item.getOwnerNode() != null && !item.getOwnerNode().equals(queue.getNodeId());
+    }
+
+    /**
+     * Returns an item claimed for an administrator bounce to the queue unchanged.
+     */
+    private void releaseAdminClaim(QueueItem<RelaySession> item) {
+        queue.applyMutations(new QueueMutationBatch<>(List.of(QueueMutation.reschedule(
+                item, item.getNextAttemptAtEpochSeconds(), item.getLastError())), List.of()));
     }
 
     /**

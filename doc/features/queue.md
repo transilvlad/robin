@@ -285,10 +285,11 @@ to another node and reassign its rows:
 UPDATE robin_queue SET owner_node = 'mta-2' WHERE owner_node = 'mta-1';
 ```
 
-Administrator retry, delete and bounce act on any row, through whichever node
-receives the request. A bounce reads the original message, so send it to the
-node that owns the row. `GET /client/queue/info` reports a node's ID, and
-`GET /client/queue/list?node=<id>` lists a node's rows and
+Administrator retry and delete act on any row, through whichever node receives
+the request. A bounce reads the original message, so a node bounces only its own
+rows and rows with no owner; it lists other nodes' rows under `otherNode` with
+their owner, to be bounced through that node. `GET /client/queue/info` reports
+a node's ID, `GET /client/queue/list?node=<id>` lists a node's rows, and
 `GET /client/queue/list?unowned=true` the rows no node owns.
 
 ## Backend Selection Priority

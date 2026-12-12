@@ -237,13 +237,15 @@ The item is claimed first, so a bounce never races a delivery:
   under `notReady`. Retry the request to bounce an item once its delivery attempt ends.
 - If a notification cannot be prepared (for example the queue disk is full), nothing is
   sent, the item stays queued unchanged and it is listed under `notNotified`.
+- An item another node owns is left alone and listed under `otherNode` with that node's
+  ID, because only that node holds the message. Send the bounce to that node.
 
 Body (JSON):
 - `uid` (string, single UID to bounce), or
 - `uids` (array of strings, multiple UIDs to bounce)
 
 Response:
-- `200`: `{"status":"OK","bouncedCount":1,"notReady":[],"notNotified":[],"queueSize":11}`
+- `200`: `{"status":"OK","bouncedCount":1,"notReady":[],"notNotified":[],"otherNode":{},"queueSize":11}`
 - `400`: `"Missing 'uid' or 'uids' parameter"`
 
 ### 3.5 Queue node information
