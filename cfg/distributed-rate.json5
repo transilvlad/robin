@@ -1,7 +1,7 @@
 {
   // Distributed rate limiting via Redis.
-  // When enabled, connection state and queue destination concurrency are
-  // shared across all Robin cluster nodes.
+  // When enabled, connection state, submission limits and queue destination
+  // concurrency are shared across all Robin cluster nodes.
   enabled: false,
 
   // Redis host and port.

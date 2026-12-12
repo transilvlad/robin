@@ -129,13 +129,32 @@ controls.
 
 Concurrent sessions are admitted only after password verification and released
 on disconnect, independent of message-spool auto-deletion. Window rollover does
-not forget still-active sessions. Quotas are process-local, not persistent or
-shared across Robin instances; process restart resets rate counters. Both
-counter maps and active-session tracking are bounded to 10,000 entries each;
-capacity exhaustion defers affected operations rather than silently bypassing
-limits. Activate admission limits with a listener restart: already-authenticated
-connections are not retroactively admitted. SMTP device credentials, distributed
-Redis quotas, and domain-wide failed-login lockouts are not implemented here.
+not forget still-active sessions.
+
+With distributed rate limiting enabled (`distributed-rate.json5`), every node
+sharing its Redis shares these budgets, sessions and failed-login counts, so N
+nodes do not give an account N times its budget. A session holds a slot in Redis
+that its node renews, and a stopped node's slots are freed after `leaseSeconds`
+(default `60`). Uploaded bytes are reserved in blocks of 64 KiB, and what a
+message did not use is given back when it ends. While that Redis cannot be
+reached, each node falls back to its own counts, which include the sessions it
+admitted through Redis, charges uploads by the byte, and counts the failures in
+`robin_distributed_store_error_total`.
+
+Failed logins are counted per login name, which the client may make up, so
+each node counts at most 10,000 names a window in Redis and the failures of
+further names in its own bounded map, logging a warning at most once a window.
+A flood of made-up names then cannot fill Redis, but an account first attacked
+after one is locked on each node separately, not across the cluster, until the
+window ends.
+
+Without it, quotas are process-local and not persistent; process restart resets
+rate counters. Both local counter maps and active-session tracking are bounded
+to 10,000 entries each; capacity exhaustion defers affected operations rather
+than silently bypassing limits. Activate admission limits with a listener
+restart: already-authenticated connections are not retroactively admitted. SMTP
+device credentials and domain-wide failed-login lockouts are not implemented
+here.
 
 ### DoS Protection Parameters
 

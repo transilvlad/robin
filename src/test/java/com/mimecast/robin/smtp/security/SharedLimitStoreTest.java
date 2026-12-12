@@ -64,6 +64,19 @@ class SharedLimitStoreTest {
     }
 
     @Test
+    void refundsNeverTakeACounterBelowZeroOrStartAWindow() {
+        assertTrue(nodeA.charge(List.of(new SharedLimitStore.Charge("account:r", 5, 10)), 60));
+        nodeB.refund(List.of("account:r", "account:unused"), 3);
+        assertEquals(2, nodeA.count("account:r"));
+        nodeB.refund(List.of("account:r"), 3);
+        assertEquals(0, nodeA.count("account:r"));
+        try (Jedis jedis = new Jedis("localhost", 6379)) {
+            assertFalse(jedis.exists(prefix + "limit:account:unused"), "A refund creates no counter");
+            assertTrue(jedis.ttl(prefix + "limit:account:r") > 0, "A refund keeps the window");
+        }
+    }
+
+    @Test
     void concurrentChargesCannotPassTheMaximum() throws Exception {
         try (var executor = Executors.newFixedThreadPool(8)) {
             List<Callable<Boolean>> charges = new java.util.ArrayList<>();
@@ -120,6 +133,7 @@ class SharedLimitStoreTest {
             assertThrows(SharedLimitStore.Unavailable.class,
                     () -> down.charge(List.of(new SharedLimitStore.Charge("account:a", 1, 1)), 60));
             assertThrows(SharedLimitStore.Unavailable.class, () -> down.count("account:a"));
+            assertThrows(SharedLimitStore.Unavailable.class, () -> down.refund(List.of("account:a"), 1));
             assertThrows(SharedLimitStore.Unavailable.class, () -> down.acquire(Map.of("destination:x", 1)));
         } finally {
             down.close();

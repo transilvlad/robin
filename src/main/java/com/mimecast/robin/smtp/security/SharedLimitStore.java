@@ -51,6 +51,15 @@ public class SharedLimitStore implements AutoCloseable {
             end
             return 1""";
 
+    // KEYS: counters. ARGV: amount. Takes the amount back, never below zero. A refund after its
+    // window ended takes it from the next window, if that has started, which gains at most the refund.
+    private static final String REFUND = """
+            for i = 1, #KEYS do
+              local used = tonumber(redis.call('GET', KEYS[i]) or '0')
+              if used > 0 then redis.call('DECRBY', KEYS[i], math.min(used, tonumber(ARGV[1]))) end
+            end
+            return 1""";
+
     // KEYS: slot sets. ARGV: lease ID, lease seconds, then a maximum per set.
     // Takes a slot in every set, or none when one is full; a lease already holding a slot keeps it.
     private static final String ACQUIRE = """
@@ -163,6 +172,20 @@ public class SharedLimitStore implements AutoCloseable {
             args.add(Long.toString(charge.maximum()));
         }
         return Long.valueOf(1).equals(eval("charge", CHARGE, keys, args));
+    }
+
+    /**
+     * Takes an amount back from counters still in their window, never below zero.
+     *
+     * @param names  Counter names.
+     * @param amount Amount to take back.
+     */
+    public void refund(List<String> names, long amount) {
+        List<String> keys = new ArrayList<>();
+        for (String name : names) {
+            keys.add(prefix + "limit:" + name);
+        }
+        eval("refund", REFUND, keys, List.of(Long.toString(amount)));
     }
 
     /**

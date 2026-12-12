@@ -240,6 +240,14 @@ the old table. Back up and explicitly migrate/drain pending mail using compatibl
 software; adding empty columns or choosing a new table is not a migration.
 See [queue upgrades](../features/queue.md#sql-startup-and-upgrades).
 
+Nodes with `distributed-rate.json5` enabled used to share their connection
+counts only. They now also share the `submissionLimits` budgets and
+`queue.maxConcurrentPerDestination`, with the numbers as configured: a cluster
+of five nodes with `maxConcurrentPerDestination: 2` delivered ten messages at a
+time to a destination and now delivers two. Before upgrading such a cluster, set
+these limits to what all its nodes together are to allow. See
+[sharing limits between nodes](../features/dos-protection.md#sharing-limits-between-nodes).
+
 Rollback is not just changing an image tag after schema migrations. If the new
 release mutated state, stop it and recover the coherent pre-upgrade snapshot
 onto a fresh target. Account for mail accepted since that snapshot: restoring

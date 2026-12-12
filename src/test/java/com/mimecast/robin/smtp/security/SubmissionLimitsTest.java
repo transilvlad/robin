@@ -3,6 +3,7 @@ package com.mimecast.robin.smtp.security;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import com.mimecast.robin.config.ConfigLoader;
+import com.mimecast.robin.config.server.DistributedRateConfig;
 import com.mimecast.robin.config.server.RspamdConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.sasl.RecipientDirectory;
@@ -36,6 +37,27 @@ class SubmissionLimitsTest {
     private void policy(Map<String, Object> account, Map<String, Object> domain) {
         Config.getServer().getMap().put("submissionLimits",
                 Map.of("enabled", true, "windowSeconds", 60L, "account", account, "domain", domain));
+    }
+
+    @Test
+    void unreachableSharedLimitsFallBackToProcessLocalBudgets() {
+        var store = new SharedLimitStore(new DistributedRateConfig(Map.of("enabled", true, "host", "localhost",
+                "port", 1)));
+        try {
+            var fallback = new SubmissionLimits(time::get, 100, () -> store);
+            policy(Map.of("messages", 1L, "concurrentConnections", 1L, "authFailures", 1L), Map.of());
+            assertTrue(fallback.consume("alice@example.com", SubmissionLimits.Resource.MESSAGES, 1));
+            assertFalse(fallback.consume("alice@example.com", SubmissionLimits.Resource.MESSAGES, 1),
+                    "The limit still holds while Redis is down");
+            assertTrue(fallback.admit("alice@example.com", "a1"));
+            assertFalse(fallback.admit("alice@example.com", "a2"));
+            fallback.release("a1");
+            assertTrue(fallback.admit("alice@example.com", "a2"));
+            fallback.recordFailure("bob@example.com");
+            assertFalse(fallback.canAuthenticate("bob@example.com"));
+        } finally {
+            store.close();
+        }
     }
 
     @Test
@@ -142,6 +164,53 @@ class SubmissionLimitsTest {
     }
 
     @Test
+    void madeUpLoginNamesCannotFillTheSharedStore() {
+        policy(Map.of("authFailures", 2L), Map.of());
+        try (var store = new CountingStore()) {
+            var bounded = new SubmissionLimits(time::get, 2, () -> store);
+            bounded.recordFailure("alice@example.com");
+            bounded.recordFailure("unknown1@example.com");
+            bounded.recordFailure("unknown2@example.com");
+            assertEquals(Map.of("submission:failures:alice@example.com", 1L,
+                    "submission:failures:unknown1@example.com", 1L), store.counters, "Two names a window");
+            assertTrue(bounded.canAuthenticate("unknown2@example.com"));
+
+            bounded.recordFailure("alice@example.com");
+            assertFalse(bounded.canAuthenticate("alice@example.com"), "A name counted in Redis stays counted there");
+            assertEquals(2L, store.counters.get("submission:failures:alice@example.com"));
+            bounded.recordFailure("unknown2@example.com");
+            assertFalse(bounded.canAuthenticate("unknown2@example.com"), "Further names are counted on the node");
+            assertFalse(bounded.admit("unknown2@example.com", "u2"));
+
+            time.set(TimeUnit.SECONDS.toNanos(60));
+            store.counters.clear();
+            bounded.recordFailure("unknown3@example.com");
+            assertEquals(Map.of("submission:failures:unknown3@example.com", 1L), store.counters,
+                    "The next window counts new names in Redis again");
+        }
+    }
+
+    /**
+     * A shared store holding window counters in memory.
+     */
+    private static final class CountingStore extends SharedLimitStore {
+        final Map<String, Long> counters = new java.util.concurrent.ConcurrentHashMap<>();
+
+        CountingStore() {
+            super(new DistributedRateConfig(Map.of("enabled", true, "host", "localhost", "port", 1)));
+        }
+
+        @Override public boolean charge(List<Charge> charges, long windowSeconds) {
+            charges.forEach(charge -> counters.merge(charge.name(), charge.amount(), Long::sum));
+            return true;
+        }
+
+        @Override public long count(String name) {
+            return counters.getOrDefault(name, 0L);
+        }
+    }
+
+    @Test
     void sessionTrackingIsBoundedEvenWhenConcurrentConnectionQuotasAreUnlimited() {
         policy(Map.of(), Map.of());
         var bounded = new SubmissionLimits(time::get, 2);
@@ -185,5 +254,46 @@ class SubmissionLimitsTest {
         assertThrows(IOException.class, () -> stream.write(6));
         assertEquals(5, received.size());
         stream.close();
+    }
+
+    @Test
+    void uploadStreamKeepsTheByteLimitWhileSharedLimitsAreUnreachable() throws Exception {
+        SharedLimitStore.configure(new DistributedRateConfig(Map.of("enabled", true, "host", "localhost",
+                "port", 1)));
+        try {
+            policy(Map.of("bytes", 100_000L), Map.of());
+            var connection = new ConnectionMock(new StringBuilder());
+            connection.getSession().setUsername("stream-" + java.util.UUID.randomUUID() + "@example.com").setAuth(true);
+            var received = new ByteArrayOutputStream();
+            var stream = SubmissionLimits.receivingStream(connection, received);
+            stream.write(new byte[10]);
+            stream.write(new byte[99_990]);
+            assertThrows(IOException.class, () -> stream.write(1));
+            assertEquals(100_000, received.size());
+            stream.close();
+        } finally {
+            SharedLimitStore.configure(null);
+        }
+    }
+
+    @Test
+    void messagesWhileSharedLimitsAreUnreachableAreChargedWhatTheyUse() throws Exception {
+        SharedLimitStore.configure(new DistributedRateConfig(Map.of("enabled", true, "host", "localhost",
+                "port", 1)));
+        try {
+            policy(Map.of("bytes", 100_000L), Map.of());
+            String username = "stream-" + java.util.UUID.randomUUID() + "@example.com";
+            for (int message = 0; message < 2; message++) {
+                var connection = new ConnectionMock(new StringBuilder());
+                connection.getSession().setUsername(username).setAuth(true);
+                var received = new ByteArrayOutputStream();
+                try (var stream = SubmissionLimits.receivingStream(connection, received)) {
+                    stream.write(new byte[40_000]);
+                }
+                assertEquals(40_000, received.size(), "Two messages fit in the hour's budget");
+            }
+        } finally {
+            SharedLimitStore.configure(null);
+        }
     }
 }
