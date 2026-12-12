@@ -79,6 +79,21 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
     }
 
     /**
+     * Gives this node an item another node owns, or no node owns, once this node holds that item's
+     * files.
+     *
+     * <p>The item is taken only while {@code fromNode} still owns it, or with a null
+     * {@code fromNode} while no node owns it, and no live claim holds it; an expired claim is
+     * released, so the item is ready again.
+     *
+     * @return False when the item is gone, owned by another node or claimed past now.
+     * @throws UnsupportedOperationException When this queue does not scope rows to a node.
+     */
+    default boolean adopt(String uid, String fromNode, long nowEpochSeconds) {
+        throw new UnsupportedOperationException(getBackendName() + " queue rows are not owned by nodes");
+    }
+
+    /**
      * Marks an item as dead.
      */
     boolean markDead(String uid, String lastError);

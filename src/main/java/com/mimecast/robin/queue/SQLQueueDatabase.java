@@ -392,6 +392,50 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     @Override
+    public boolean adopt(String uid, String fromNode, long nowEpochSeconds) {
+        if (nodeId == null) {
+            throw new UnsupportedOperationException("queue.nodeId is not set, so this node cannot own queue rows");
+        }
+        // The claim columns come before state: MariaDB evaluates SET assignments in order,
+        // so they must still see the old state.
+        String sql = "UPDATE " + tableName + " SET"
+                + " claim_owner = CASE WHEN state = ? THEN NULL ELSE claim_owner END,"
+                + " claimed_until = CASE WHEN state = ? THEN 0 ELSE claimed_until END,"
+                + " next_attempt_at = CASE WHEN state = ? THEN ? ELSE next_attempt_at END,"
+                + " state = CASE WHEN state = ? THEN ? ELSE state END,"
+                + " owner_node = ?, updated_epoch = ?"
+                + " WHERE queue_uid = ? AND " + (fromNode == null ? "owner_node IS NULL" : "owner_node = ?")
+                + " AND (state <> ? OR claimed_until <= ?)";
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            String claimed = QueueItemState.CLAIMED.name();
+            statement.setString(1, claimed);
+            statement.setString(2, claimed);
+            statement.setString(3, claimed);
+            statement.setLong(4, nowEpochSeconds);
+            statement.setString(5, claimed);
+            statement.setString(6, QueueItemState.READY.name());
+            statement.setString(7, nodeId);
+            statement.setLong(8, nowEpochSeconds);
+            statement.setString(9, uid);
+            int index = 10;
+            if (fromNode != null) {
+                statement.setString(index++, fromNode);
+            }
+            statement.setString(index++, claimed);
+            statement.setLong(index, nowEpochSeconds);
+            boolean adopted = statement.executeUpdate() > 0;
+            if (adopted) {
+                cachedStats = null;
+            }
+            return adopted;
+        } catch (SQLException e) {
+            log.error("Failed to adopt queue item {}: {}", uid, e.getMessage(), e);
+            throw new RuntimeException("Failed to adopt queue item", e);
+        }
+    }
+
+    @Override
     public boolean markDead(String uid, String lastError) {
         // Direct UPDATE avoids fetching and re-serializing the payload just to change state.
         String sql = "UPDATE " + tableName + " SET state = ?, claim_owner = NULL, claimed_until = 0,"
@@ -490,7 +534,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             try (ResultSet rs = statement.executeQuery()) {
                 List<QueueItem<T>> items = new ArrayList<>();
                 while (rs.next()) {
-                    items.add(readItem(rs));
+                    items.add(readListedItem(rs));
                 }
                 return new QueuePage<>(total, items);
             }
@@ -833,11 +877,28 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     protected QueueItem<T> readItem(ResultSet rs) throws SQLException {
-        QueueItem<T> item = QueueItem.restore(
+        return readFields(rs, QueueItem.restore(
                 rs.getString("queue_uid"),
                 rs.getLong("created_epoch"),
                 QueuePayloadCodec.deserialize(rs.getBytes("data"))
-        );
+        ));
+    }
+
+    /**
+     * Reads a listed row, one whose payload cannot be read included, so such a row does not fail
+     * every listing it falls in and can be found, and deleted, by its UID.
+     */
+    private QueueItem<T> readListedItem(ResultSet rs) throws SQLException {
+        try {
+            return readItem(rs);
+        } catch (QueuePayloadException e) {
+            String uid = rs.getString("queue_uid");
+            log.warn("Queue item {} listed without its payload, which cannot be read: {}", uid, e.getMessage());
+            return readFields(rs, QueueItem.unreadable(uid, rs.getLong("created_epoch")));
+        }
+    }
+
+    private QueueItem<T> readFields(ResultSet rs, QueueItem<T> item) throws SQLException {
         item.setState(QueueItemState.valueOf(rs.getString("state")));
         item.setNextAttemptAtEpochSeconds(rs.getLong("next_attempt_at"));
         item.setClaimedUntilEpochSeconds(rs.getLong("claimed_until"));
@@ -893,6 +954,9 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         if (filter.getMaxRetryCount() != null) {
             conditions.add("retry_count <= ?");
         }
+        if (filter.getAfterUid() != null) {
+            conditions.add("(created_epoch > ? OR created_epoch = ? AND queue_uid > ?)");
+        }
         if (filter.getOwnerNode() != null) {
             conditions.add("owner_node = ?");
         }
@@ -917,6 +981,11 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         }
         if (filter.getMaxRetryCount() != null) {
             statement.setInt(index++, filter.getMaxRetryCount());
+        }
+        if (filter.getAfterUid() != null) {
+            statement.setLong(index++, filter.getAfterCreatedEpochSeconds());
+            statement.setLong(index++, filter.getAfterCreatedEpochSeconds());
+            statement.setString(index++, filter.getAfterUid());
         }
         if (filter.getOwnerNode() != null) {
             statement.setString(index++, filter.getOwnerNode());

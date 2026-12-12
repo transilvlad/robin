@@ -390,6 +390,12 @@ Endpoints
   - Returns a confirmation with queue size, the queue item `uid` (for `/client/queue/delete`, `retry` and `bounce`) and the filtered Session object
   - HTTP status: `202 Accepted`
 
+- **`POST /client/queue/adopt`** — Gives this node the queue rows a retired node owns, or the rows no node owns.
+  - Body: `{"fromNode":"mta-1","dryRun":true}` or `{"unowned":true}`; `dryRun` defaults to false
+  - Takes only rows whose files exist on this node and that no live claim holds
+  - Response: `application/json; charset=utf-8`, listing rows `adopted`, rows with
+    `missingFiles` and rows `notReady`; `409` when this node has no `queue.nodeId`
+
 - **`GET /client/queue/info`** — Describes the queue this node uses.
   - Response: `application/json; charset=utf-8`
   - Returns the node ID (`null` when rows are not scoped to a node), the backend, the claim
@@ -593,7 +599,7 @@ The API endpoint functionality is organized into focused handler classes followi
 | `ApiEndpoint` | `/`, `/health` | Server setup, landing page, health check |
 | `ClientSendHandler` | `/client/send` | Immediate SMTP message sending |
 | `ClientQueueHandler` | `/client/queue` | Enqueueing messages for later relay |
-| `QueueOperationsHandler` | `/client/queue/*` | Queue info, listing, delete, retry, bounce |
+| `QueueOperationsHandler` | `/client/queue/*` | Queue info, listing, delete, retry, bounce, adopt |
 | `UsersHandler` | `/users/*` | User listing, existence, authentication |
 | `StoreHandler` | `/store/*` | Storage browsing and mutation |
 | `LogsHandler` | `/logs` | Log file searching |

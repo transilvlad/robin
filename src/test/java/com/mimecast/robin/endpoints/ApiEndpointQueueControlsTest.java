@@ -334,6 +334,20 @@ class ApiEndpointQueueControlsTest {
         assertEquals(Set.of("json-1", "json-2"), paged, "Each page holds a different item");
     }
 
+    @Test
+    void testQueueAdoptNeedsANodeIdAndASourceNode() throws Exception {
+        assertEquals(400, postAdopt("{}").statusCode());
+        HttpResponse<String> response = postAdopt("{\"fromNode\":\"node-a\",\"dryRun\":true}");
+        assertEquals(409, response.statusCode(), "A queue whose rows have no owners cannot adopt rows");
+    }
+
+    private HttpResponse<String> postAdopt(String body) throws Exception {
+        return httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/client/queue/adopt"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     private String listJson(String query) throws Exception {
         HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/client/queue/list" + query))

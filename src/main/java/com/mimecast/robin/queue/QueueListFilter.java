@@ -8,6 +8,9 @@ import java.util.Set;
  */
 public class QueueListFilter {
     private Set<QueueItemState> states = EnumSet.of(QueueItemState.READY, QueueItemState.CLAIMED);
+    // Creation time and UID of the item listings start after, for paging by key.
+    private long afterCreatedEpochSeconds;
+    private String afterUid;
     private String protocol;
     private Integer minRetryCount;
     private Integer maxRetryCount;
@@ -54,6 +57,24 @@ public class QueueListFilter {
         return this;
     }
 
+    public long getAfterCreatedEpochSeconds() {
+        return afterCreatedEpochSeconds;
+    }
+
+    public String getAfterUid() {
+        return afterUid;
+    }
+
+    /**
+     * Lists only the items after this one in creation order, ties broken by UID, so pages follow
+     * on from the last item listed even while items leave the listing.
+     */
+    public QueueListFilter setAfter(QueueItem<?> item) {
+        this.afterCreatedEpochSeconds = item.getCreatedAtEpochSeconds();
+        this.afterUid = item.getUid();
+        return this;
+    }
+
     public String getOwnerNode() {
         return ownerNode;
     }
@@ -92,6 +113,10 @@ public class QueueListFilter {
             return false;
         }
         if (maxRetryCount != null && item.getRetryCount() > maxRetryCount) {
+            return false;
+        }
+        if (afterUid != null && (item.getCreatedAtEpochSeconds() < afterCreatedEpochSeconds
+                || item.getCreatedAtEpochSeconds() == afterCreatedEpochSeconds && item.getUid().compareTo(afterUid) <= 0)) {
             return false;
         }
         if (ownerNode != null && !ownerNode.equals(item.getOwnerNode())) {

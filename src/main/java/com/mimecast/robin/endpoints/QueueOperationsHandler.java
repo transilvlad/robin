@@ -3,6 +3,7 @@ package com.mimecast.robin.endpoints;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.mimecast.robin.queue.PersistentQueue;
+import com.mimecast.robin.queue.QueueAdoption;
 import com.mimecast.robin.queue.QueueItem;
 import com.mimecast.robin.queue.QueueItemState;
 import com.mimecast.robin.queue.QueueListFilter;
@@ -20,6 +21,7 @@ import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
 import java.nio.file.Paths;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.EnumSet;
@@ -38,6 +40,7 @@ import java.util.Map;
  *   <li>Queue item deletion (/client/queue/delete)</li>
  *   <li>Queue item retry (/client/queue/retry)</li>
  *   <li>Queue item bouncing (/client/queue/bounce)</li>
+ *   <li>Adopting a retired node's queue rows (/client/queue/adopt)</li>
  * </ul>
  */
 public class QueueOperationsHandler {
@@ -333,6 +336,81 @@ public class QueueOperationsHandler {
             endpoint.sendJson(exchange, 200, json);
         } catch (Exception e) {
             log.error("Error processing /client/queue/bounce: {}", e.getMessage(), e);
+            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Handles <b>POST /client/queue/adopt</b> requests.
+     *
+     * <p>Gives this node the queue rows another node owns, for retiring that node after its queue
+     * files were moved here, or with "unowned": true the rows no node owns, which were created
+     * before node ownership. Accepts a JSON body with either "fromNode" or "unowned": true, and an
+     * optional "dryRun" (default false). Rows whose files are not on this node are listed under
+     * "missingFiles"; rows still claimed, or changed meanwhile, under "notReady"; rows whose
+     * payload cannot be read under "unreadable".
+     */
+    public void handleAdopt(HttpExchange exchange) throws IOException {
+        if (!checkMethodAndAuth(exchange, "POST")) {
+            return;
+        }
+
+        log.info("POST /client/queue/adopt from {}", exchange.getRemoteAddress());
+        try {
+            String body = ApiEndpointUtils.readBody(exchange.getRequestBody());
+            if (body.isBlank()) {
+                endpoint.sendText(exchange, 400, "Empty request body");
+                return;
+            }
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> payload = gson.fromJson(body, Map.class);
+            if (payload == null) {
+                endpoint.sendText(exchange, 400, "Invalid JSON body");
+                return;
+            }
+            Object from = payload.get("fromNode");
+            Object unowned = payload.getOrDefault("unowned", false);
+            Object dryRunValue = payload.getOrDefault("dryRun", false);
+            if (!(unowned instanceof Boolean adoptUnowned) || !(dryRunValue instanceof Boolean dryRun)) {
+                endpoint.sendText(exchange, 400, "'unowned' and 'dryRun' must be true or false");
+                return;
+            }
+            String fromNode = from instanceof String text && !text.isBlank() ? text.trim() : null;
+            if (adoptUnowned ? fromNode != null : fromNode == null) {
+                endpoint.sendText(exchange, 400, "Give either 'fromNode' or 'unowned': true");
+                return;
+            }
+
+            PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+            String nodeId = queue.getNodeId();
+            if (nodeId == null) {
+                endpoint.sendText(exchange, 409, "This node's queue rows are not owned by nodes; set queue.nodeId on a MariaDB or PostgreSQL queue");
+                return;
+            }
+            if (nodeId.equals(fromNode)) {
+                endpoint.sendText(exchange, 400, "A node cannot adopt its own rows");
+                return;
+            }
+
+            QueueAdoption.Result result = QueueAdoption.adopt(queue, fromNode, dryRun, Instant.now().getEpochSecond());
+
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("status", "OK");
+            response.put("nodeId", nodeId);
+            response.put("fromNode", fromNode);
+            response.put("unowned", adoptUnowned);
+            response.put("dryRun", dryRun);
+            response.put("adoptedCount", result.adopted().size());
+            response.put("adopted", result.adopted());
+            response.put("missingFiles", result.missingFiles());
+            response.put("notReady", result.notReady());
+            response.put("unreadable", result.unreadable());
+            response.put("queueSize", queue.size());
+
+            endpoint.sendJson(exchange, 200, reportGson.toJson(response));
+        } catch (Exception e) {
+            log.error("Error processing /client/queue/adopt: {}", e.getMessage(), e);
             endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
         }
     }

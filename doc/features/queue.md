@@ -270,27 +270,44 @@ Rows with no owner were created before node ownership or by a node without an
 ID, and any node may claim them. Nodes running a release without node ownership
 ignore `owner_node` and claim every row, so upgrade every node before setting
 `nodeId` on any of them. Before adding a second node, give the existing
-rows to the node that holds their files:
+rows to the node that holds their files, once it has its `nodeId`:
 
-```sql
-UPDATE robin_queue SET owner_node = 'mta-1' WHERE owner_node IS NULL;
+```bash
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"unowned":true}' http://mta-1:8090/client/queue/adopt
 ```
 
 A node's rows wait for that node. Its expired claims are released only when it
 runs again, so keep its `nodeId` and storage across restarts and container
-replacements. To retire a node, drain its queue first, or move its queue files
-to another node and reassign its rows:
+replacements. To retire a node, drain its queue first, or hand its rows to
+another node:
 
-```sql
-UPDATE robin_queue SET owner_node = 'mta-2' WHERE owner_node = 'mta-1';
+1. Stop the retired node, so it holds no live claims.
+2. Copy its `<storage.path>/queue/` folder to the same path on the receiving
+   node; rows record their files' full paths.
+3. Ask the receiving node what it would take, then take it:
+
+```bash
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"fromNode":"mta-1","dryRun":true}' http://mta-2:8090/client/queue/adopt
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"fromNode":"mta-1"}' http://mta-2:8090/client/queue/adopt
 ```
+
+The receiving node takes only rows whose files it holds, dead rows included, and
+releases the expired claims of those it takes. Rows still claimed under a live
+claim are listed under `notReady`, and rows whose files are missing under
+`missingFiles`; both stay with the retired node until they can be taken. A
+request that fails part way leaves the rows taken so far with the receiving
+node; run it again to take the rest.
 
 Administrator retry and delete act on any row, through whichever node receives
 the request. A bounce reads the original message, so a node bounces only its own
 rows and rows with no owner; it lists other nodes' rows under `otherNode` with
 their owner, to be bounced through that node. `GET /client/queue/info` reports
 a node's ID, `GET /client/queue/list?node=<id>` lists a node's rows, and
-`GET /client/queue/list?unowned=true` the rows no node owns.
+`GET /client/queue/list?unowned=true` the rows no node owns; both list ready and
+claimed rows unless `state=READY,CLAIMED,DEAD` asks for dead rows too.
 
 ## Backend Selection Priority
 

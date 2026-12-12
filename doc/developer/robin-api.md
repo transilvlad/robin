@@ -270,6 +270,39 @@ they own.
 backend is one of `InMemory`, `MapDB`, `Redis`, `MariaDB` or `PostgreSQL`. Counts cover
 the whole queue, which several nodes may share.
 
+### 3.6 Adopt a retired node's queue
+
+`POST /client/queue/adopt`
+
+Gives the node receiving the request the queue rows another node owns, to retire that
+node. Copy the retired node's queue folder to the same path on this node first; see
+[Running several nodes](../features/queue.md#running-several-nodes). With `unowned`, it
+takes the rows no node owns, which were created before node ownership, instead.
+
+Body (JSON), with either `fromNode` or `unowned`:
+- `fromNode` (string, the retired node's `queue.nodeId`)
+- `unowned` (boolean, optional, default `false`: take the rows no node owns)
+- `dryRun` (boolean, optional, default `false`: only report what would be adopted)
+
+A row is adopted when every file it references exists on this node and no live claim
+holds it; an expired claim is released, so the row is ready again. Rows still claimed
+are listed under `notReady`, rows whose files are missing under `missingFiles`, and rows
+whose stored payload cannot be read, so their files cannot be known, under `unreadable`;
+delete those once you have checked them.
+
+```bash
+curl -s -X POST \
+  -H "Content-Type: application/json" \
+  -d '{"fromNode":"mta-1","dryRun":true}' \
+  http://localhost:8090/client/queue/adopt
+```
+
+Response:
+- `200`: `{"status":"OK","nodeId":"mta-2","fromNode":"mta-1","unowned":false,"dryRun":true,"adoptedCount":2,"adopted":["abc123","def456"],"missingFiles":[],"notReady":[],"unreadable":[],"queueSize":12}`
+- `400`: an empty or invalid body, neither or both of `fromNode` and `unowned`, a
+  `dryRun` or `unowned` that is not `true` or `false`, or the node's own ID
+- `409`: this node has no `queue.nodeId`, or its backend does not record owners
+
 ## 4) Log search
 
 `GET /logs`
@@ -716,7 +749,7 @@ Notes:
 | `ApiEndpoint` | `/`, `/health` | Landing page, health check |
 | `ClientSendHandler` | `/client/send` | Immediate SMTP message sending |
 | `ClientQueueHandler` | `/client/queue` | Enqueueing messages for relay |
-| `QueueOperationsHandler` | `/client/queue/*` | Queue info, list, delete, retry, bounce |
+| `QueueOperationsHandler` | `/client/queue/*` | Queue info, list, delete, retry, bounce, adopt |
 | `UsersHandler` | `/users/*` | User listing, existence, authentication |
 | `StoreHandler` | `/store/*` | Storage browsing and mutations |
 | `LogsHandler` | `/logs` | Log file searching |

@@ -22,7 +22,7 @@ import java.io.IOException;
  *   <li><b>POST /client/queue</b> — Queue messages ({@link ClientQueueHandler})</li>
  *   <li><b>GET /client/queue/info</b> — Queue node information ({@link QueueOperationsHandler})</li>
  *   <li><b>GET /client/queue/list</b> — List queue ({@link QueueOperationsHandler})</li>
- *   <li><b>POST /client/queue/delete|retry|bounce</b> — Queue operations ({@link QueueOperationsHandler})</li>
+ *   <li><b>POST /client/queue/delete|retry|bounce|adopt</b> — Queue operations ({@link QueueOperationsHandler})</li>
  *   <li><b>GET /logs</b> — Search logs ({@link LogsHandler})</li>
  *   <li><b>GET|POST|PATCH|DELETE /users/...</b> — User management ({@link UsersHandler})</li>
  *   <li><b>GET|POST|PATCH|DELETE /store/...</b> — Storage browser ({@link StoreHandler})</li>
@@ -86,6 +86,7 @@ public class ApiEndpoint extends HttpEndpoint {
         this.server.createContext("/client/queue/delete", queueHandler::handleDelete);
         this.server.createContext("/client/queue/retry", queueHandler::handleRetry);
         this.server.createContext("/client/queue/bounce", queueHandler::handleBounce);
+        this.server.createContext("/client/queue/adopt", queueHandler::handleAdopt);
 
         // Logs search endpoint.
         this.server.createContext("/logs", this::handleLogs);
@@ -118,6 +119,7 @@ public class ApiEndpoint extends HttpEndpoint {
         log.info("Queue delete available at http://localhost:{}/client/queue/delete", apiPort);
         log.info("Queue retry available at http://localhost:{}/client/queue/retry", apiPort);
         log.info("Queue bounce available at http://localhost:{}/client/queue/bounce", apiPort);
+        log.info("Queue adopt available at http://localhost:{}/client/queue/adopt", apiPort);
         log.info("Logs available at http://localhost:{}/logs", apiPort);
         log.info("Users available at http://localhost:{}/users", apiPort);
         if (Config.getServer().getDovecot().getProxyAuth().isEnabled()) {

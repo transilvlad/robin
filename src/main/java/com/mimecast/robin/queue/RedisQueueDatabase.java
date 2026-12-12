@@ -367,7 +367,7 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
             List<String> ids = jedis.zrange(createdKey(), 0, -1);
             List<QueueItem<T>> matches = new ArrayList<>();
             for (String uid : ids) {
-                QueueItem<T> item = getByUID(uid);
+                QueueItem<T> item = getListed(jedis, uid);
                 if (item != null && effectiveFilter.matches(item)) {
                     matches.add(item);
                 }
@@ -392,9 +392,26 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
                 return null;
             }
             return decodeItem(meta, payload);
+        } catch (QueuePayloadException e) {
+            throw e; // Not a queue that does not answer.
         } catch (Exception e) {
             log.error("Failed to get queue item {}: {}", uid, e.getMessage(), e);
             throw new RuntimeException("Failed to get queue item", e);
+        }
+    }
+
+    /**
+     * Gets a listed item, one whose payload cannot be read included, so such an item does not
+     * fail every listing it falls in and can be found, and deleted, by its UID.
+     */
+    private QueueItem<T> getListed(Jedis jedis, String uid) {
+        try {
+            return getByUID(uid);
+        } catch (QueuePayloadException e) {
+            log.warn("Queue item {} listed without its payload, which cannot be read: {}", uid, e.getMessage());
+            Map<String, String> meta = jedis.hgetAll(metaKey(uid));
+            return meta == null || meta.isEmpty() ? null
+                    : applyMeta(QueueItem.unreadable(meta.get("uid"), parseLong(meta.get("createdAt"))), meta);
         }
     }
 
@@ -505,7 +522,10 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     private QueueItem<T> decodeMeta(Map<String, String> meta, T payload) {
-        QueueItem<T> item = QueueItem.restore(meta.get("uid"), parseLong(meta.get("createdAt")), payload);
+        return applyMeta(QueueItem.restore(meta.get("uid"), parseLong(meta.get("createdAt")), payload), meta);
+    }
+
+    private QueueItem<T> applyMeta(QueueItem<T> item, Map<String, String> meta) {
         item.setState(QueueItemState.valueOf(meta.getOrDefault("state", QueueItemState.READY.name())));
         item.setUpdatedAtEpochSeconds(parseLong(meta.get("updatedAt")));
         item.setNextAttemptAtEpochSeconds(parseLong(meta.get("nextAttemptAt")));

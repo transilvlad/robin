@@ -105,6 +105,14 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
     }
 
     /**
+     * Gives this node an item another node owns, or with a null {@code fromNode} no node owns, once
+     * this node holds that item's files.
+     */
+    public boolean adopt(String uid, String fromNode, long nowEpochSeconds) {
+        return database.adopt(uid, fromNode, nowEpochSeconds);
+    }
+
+    /**
      * Marks an item as dead.
      */
     public boolean markDead(String uid, String lastError) {

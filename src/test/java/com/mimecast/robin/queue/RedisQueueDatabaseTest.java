@@ -90,6 +90,26 @@ class RedisQueueDatabaseTest {
     }
 
     @Test
+    void anItemWhosePayloadCannotBeReadIsListedAndDeleted() {
+        QueueItem<RelaySession> corrupt = database.enqueue(QueueItem.ready(relaySession("session-corrupt")));
+        database.enqueue(QueueItem.ready(relaySession("session-readable")));
+        try (var admin = new redis.clients.jedis.Jedis("localhost", 6379)) {
+            admin.set(("robin:queue:" + corrupt.getUid() + ":payload").getBytes(), new byte[]{9});
+        }
+
+        assertThrows(QueuePayloadException.class, () -> database.getByUID(corrupt.getUid()));
+        List<QueueItem<RelaySession>> listed = database.list(0, 10, QueueListFilter.activeOnly()).items();
+        assertEquals(2, listed.size(), "One unreadable item does not fail the listing");
+        QueueItem<RelaySession> unreadable = listed.stream().filter(QueueItem::isUnreadable).findFirst().orElseThrow();
+        assertEquals(corrupt.getUid(), unreadable.getUid());
+        assertNull(unreadable.getPayload());
+        assertEquals(QueueItemState.READY, unreadable.getState());
+
+        assertTrue(database.deleteByUID(corrupt.getUid()));
+        assertEquals(1, database.size());
+    }
+
+    @Test
     void testRescheduleMakesClaimedItemReadyAgain() {
         RelaySession relaySession = relaySession("retry");
         QueueItem<RelaySession> item = database.enqueue(QueueItem.ready(relaySession));

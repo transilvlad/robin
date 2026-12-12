@@ -34,6 +34,8 @@ public class QueueItem<T extends Serializable> implements Serializable {
     private transient volatile long heldClaimUntilEpochSeconds;
     // Node whose spool holds the item's files, as read from a backend that scopes rows to a node.
     private transient String ownerNode;
+    // Set when the stored payload could not be read, so the item has none.
+    private transient boolean unreadable;
 
     private QueueItem(String uid, long nowEpochSeconds, T payload) {
         this.uid = uid;
@@ -57,6 +59,24 @@ public class QueueItem<T extends Serializable> implements Serializable {
      */
     public static <T extends Serializable> QueueItem<T> restore(String uid, long createdAtEpochSeconds, T payload) {
         return new QueueItem<>(uid, createdAtEpochSeconds, payload).syncFromPayload();
+    }
+
+    /**
+     * Restores a persisted queue item whose payload cannot be read, so a listing can still show it
+     * by its stored metadata.
+     */
+    public static <T extends Serializable> QueueItem<T> unreadable(String uid, long createdAtEpochSeconds) {
+        QueueItem<T> item = new QueueItem<>(uid, createdAtEpochSeconds, null);
+        item.unreadable = true;
+        return item;
+    }
+
+    /**
+     * Checks whether the stored payload could not be read, so the item has none and cannot be
+     * delivered.
+     */
+    public boolean isUnreadable() {
+        return unreadable;
     }
 
     private static <T extends Serializable> String extractUid(T payload) {

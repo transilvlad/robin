@@ -102,6 +102,37 @@ class SqlQueueOwnershipIntegrationTest {
                     QueueMutation.acknowledge(claimed).withDerivedItems(List.of("notification"))), List.of()));
             assertEquals(1, count(jdbcUrl, table, "owner_node = 'node-a'"),
                     "Items a node derives are owned by that node");
+
+            // Retiring a node: another node takes rows it owned, once their files are there.
+            OwnedQueue nodeC = open.apply("node-c");
+            queues.add(nodeC);
+            assertThrows(UnsupportedOperationException.class, () -> legacy.adopt("b", "node-b", 50),
+                    "A node without an ID cannot own rows");
+            assertFalse(nodeC.adopt("b", "node-a", 50), "Only the named node's rows are taken");
+            assertEquals(List.of("b"), uids(nodeB.claimReady(10, 50, "worker-b", 100)));
+            assertFalse(nodeC.adopt("b", "node-b", 60), "A row under a live claim is left to its node");
+            assertTrue(nodeC.adopt("b", "node-b", 100), "An expired claim is released and the row taken");
+            QueueItem<String> adopted = nodeC.getByUID("b");
+            assertEquals("node-c", adopted.getOwnerNode());
+            assertEquals(QueueItemState.READY, adopted.getState());
+            assertNull(adopted.getClaimOwner());
+            assertEquals(0, adopted.getClaimedUntilEpochSeconds());
+            assertEquals(100, adopted.getNextAttemptAtEpochSeconds());
+
+            String notification = nodeC.list(0, 10, QueueListFilter.activeOnly().setOwnerNode("node-a"))
+                    .items().getFirst().getUid();
+            assertTrue(nodeC.adopt(notification, "node-a", 60));
+            assertEquals(QueueItemState.READY, nodeC.getByUID(notification).getState(), "A ready row stays ready");
+
+            // Rows created before node ownership go to the node that holds their files.
+            assertFalse(nodeC.adopt("legacy", null, 35), "A row with no owner under a live claim is left alone");
+            assertTrue(nodeC.adopt("legacy", null, 41));
+            assertEquals("node-c", owner(jdbcUrl, table, "legacy"));
+            assertFalse(nodeC.adopt("b", null, 200), "Only rows with no owner are taken");
+
+            long now = System.currentTimeMillis() / 1000 + 1;
+            assertEquals(List.of("legacy", "b", notification), uids(nodeC.claimReady(10, now, "worker-c", now + 60)),
+                    "The node delivers the rows it took");
         } finally {
             queues.forEach(OwnedQueue::close);
             try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");

@@ -43,7 +43,7 @@ final class QueuePayloadCodec {
     @SuppressWarnings("unchecked")
     static <T extends Serializable> T deserialize(byte[] data) {
         if (data == null || data.length == 0) {
-            throw new RuntimeException("Queue payload is empty");
+            throw new QueuePayloadException("Queue payload is empty");
         }
 
         try (ByteArrayInputStream bis = new ByteArrayInputStream(data);
@@ -55,9 +55,12 @@ final class QueuePayloadCodec {
             if (format == JAVA_OBJECT_FORMAT) {
                 return (T) deserializeJavaPayload(input);
             }
-            throw new RuntimeException("Unsupported queue payload format: " + format);
-        } catch (IOException | ClassNotFoundException e) {
-            throw new RuntimeException("Failed to deserialize queue payload", e);
+            throw new QueuePayloadException("Unsupported queue payload format: " + format);
+        } catch (QueuePayloadException e) {
+            throw e;
+        } catch (IOException | ClassNotFoundException | RuntimeException e) {
+            // Corrupt data may fail anywhere in decoding.
+            throw new QueuePayloadException("Failed to deserialize queue payload", e);
         }
     }
 
