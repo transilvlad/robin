@@ -18,6 +18,7 @@ import com.mimecast.robin.smtp.audit.SecurityRecordWriter;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 import com.mimecast.robin.smtp.security.ConnectionStoreFactory;
 import com.mimecast.robin.smtp.security.ConnectionTracker;
+import com.mimecast.robin.smtp.security.SharedLimitStore;
 import com.mimecast.robin.storage.LmtpConnectionPool;
 import com.mimecast.robin.storage.StorageCleaner;
 import com.mimecast.robin.util.VaultClient;
@@ -215,6 +216,7 @@ public class Server extends Foundation {
 
         // Wire the connection store (local or Redis) before any connections are accepted.
         ConnectionTracker.setStore(ConnectionStoreFactory.create(Config.getServer().getDistributedRateConfig()));
+        SharedLimitStore.configure(Config.getServer().getDistributedRateConfig());
 
         // Initialize Vault integration for secrets management.
         initializeVault();
@@ -408,6 +410,13 @@ public class Server extends Foundation {
                 ConnectionTracker.shutdown();
             } catch (Exception e) {
                 log.warn("Error shutting down connection tracker: {}", e.getMessage());
+            }
+
+            // Release shared limit slots, so other nodes need not wait for them to expire.
+            try {
+                SharedLimitStore.configure(null);
+            } catch (Exception e) {
+                log.warn("Error closing shared limits: {}", e.getMessage());
             }
 
             log.info("Shutdown complete.");

@@ -91,4 +91,15 @@ public class DistributedRateConfig {
         Object value = map.get("keyTtlSeconds");
         return value instanceof Number ? ((Number) value).intValue() : 600;
     }
+
+    /**
+     * How long a shared concurrency slot is held without renewal, such as after its node stops.
+     * The node renews the slots it holds every third of this time.
+     *
+     * @return Lease seconds (default: {@code 60}).
+     */
+    public int getLeaseSeconds() {
+        Object value = map.get("leaseSeconds");
+        return value instanceof Number ? Math.max(3, ((Number) value).intValue()) : 60;
+    }
 }

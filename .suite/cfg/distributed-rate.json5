@@ -1,6 +1,7 @@
 {
   // Distributed rate limiting via Redis.
-  // When enabled, connection state is shared across all Robin cluster nodes.
+  // When enabled, connection state and queue destination concurrency are
+  // shared across all Robin cluster nodes.
   enabled: false,
 
   // Redis host and port.
@@ -17,5 +18,8 @@
   poolMaxTotal: 10,
 
   // TTL (seconds) applied to Redis keys to prevent unbounded memory growth.
-  keyTtlSeconds: 600
+  keyTtlSeconds: 600,
+
+  // How long (seconds) a stopped node's shared concurrency slots stay taken.
+  leaseSeconds: 60
 }

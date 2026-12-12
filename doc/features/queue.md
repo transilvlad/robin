@@ -68,8 +68,14 @@ age; already-expired jobs bypass destination leases to produce terminal DSNs
 exceptions and executor rejection release destination leases. The active map
 retains only destinations with admitted work.
 
-Limits are process-local, not fleet-wide or per-IP Internet-MX limits across
-unrelated domains. They do not add destination-aware database claiming: saturated
+With distributed rate limiting enabled (`distributed-rate.json5`), every node
+sharing its Redis shares each destination's limit: a delivery holds a slot in
+Redis that its node renews, and a stopped node's slots are freed after
+`leaseSeconds` (default `60`). While that Redis cannot be reached, each node
+falls back to its own limit and counts the failures in
+`robin_distributed_store_error_total`. Without it, limits are process-local.
+
+Limits are not per-IP Internet-MX limits across unrelated domains. They do not add destination-aware database claiming: saturated
 rows are claimed then rescheduled. Large-backlog fairness and database throughput
 require measured production-scale acceptance, not just these bounded regressions.
 Queue-service settings require a service/process restart; no live production

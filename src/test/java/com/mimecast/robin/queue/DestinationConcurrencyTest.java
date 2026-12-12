@@ -3,7 +3,9 @@ package com.mimecast.robin.queue;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import com.mimecast.robin.config.ConfigLoader;
+import com.mimecast.robin.config.server.DistributedRateConfig;
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.smtp.security.SharedLimitStore;
 import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,6 +40,23 @@ class DestinationConcurrencyTest {
                 return new RelayQueueWorkResult(QueueMutation.acknowledge(item), List.of(), List.of());
             }
         };
+    }
+
+    @Test
+    void unreachableSharedLimitsFallBackToProcessLocalLeases() {
+        var store = new SharedLimitStore(new DistributedRateConfig(Map.of("enabled", true, "host", "localhost",
+                "port", 1)));
+        try {
+            var limits = new DestinationConcurrency(1, 5, store);
+            try (var lease = limits.tryAcquire(item("mx", "hot.example"), 1000, 0).orElseThrow()) {
+                assertTrue(limits.tryAcquire(item("mx", "hot.example"), 1000, 0).isEmpty(),
+                        "The limit still holds while Redis is down");
+                assertEquals(1, limits.activeDestinations());
+            }
+            assertEquals(0, limits.activeDestinations());
+        } finally {
+            store.close();
+        }
     }
 
     @Test
