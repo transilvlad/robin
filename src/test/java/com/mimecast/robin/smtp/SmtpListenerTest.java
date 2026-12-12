@@ -3,19 +3,32 @@ package com.mimecast.robin.smtp;
 import com.mimecast.robin.config.ConfigLoader;
 import com.mimecast.robin.config.server.ListenerConfig;
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.smtp.security.ConnectionStore;
+import com.mimecast.robin.smtp.security.ConnectionTracker;
+import com.mimecast.robin.smtp.security.LocalConnectionStore;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -67,6 +80,242 @@ class SmtpListenerTest {
             }
         } finally {
             ConfigLoader.load("src/test/resources/cfg/");
+        }
+    }
+
+    @Test
+    void aSlowConnectionStoreDoesNotHoldUpConnectionsFromOtherAddresses() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+             Socket probe = new Socket()) {
+            probe.bind(new InetSocketAddress("127.0.0.2", 0));
+            probe.connect(server.getLocalSocketAddress(), 1000);
+        } catch (IOException e) {
+            Assumptions.abort("This platform cannot connect from 127.0.0.2");
+        }
+        // Each limit check takes as long as a hung Redis's timeout, adaptive limits' included.
+        withListener(new SlowStore(500), Map.of("maxConnectionsPerIp", 100L), "adaptiveRate:{enabled:true}", port -> {
+            try (var executor = Executors.newFixedThreadPool(8)) {
+                List<Future<String>> greetings = new ArrayList<>();
+                for (int i = 0; i < 8; i++) {
+                    String address = "127.0.0." + (i + 2);
+                    greetings.add(executor.submit(() -> greeting(address, port)));
+                }
+                // Checked one after another, as the accept loop did, the last would wait 8 x 1.5 seconds.
+                for (Future<String> greeting : greetings) {
+                    assertTrue(greeting.get(5, TimeUnit.SECONDS).startsWith("220"));
+                }
+            }
+        });
+    }
+
+    @Test
+    void thePerIpLimitHoldsWhenConnectionsArriveTogether() throws Exception {
+        withListener(new SlowStore(100), Map.of("maxConnectionsPerIp", 3L), port -> {
+            List<Socket> sockets = new ArrayList<>();
+            try (var executor = Executors.newFixedThreadPool(12)) {
+                List<Future<Socket>> opened = new ArrayList<>();
+                for (int i = 0; i < 12; i++) {
+                    opened.add(executor.submit(() -> new Socket("127.0.0.1", port)));
+                }
+                for (Future<Socket> socket : opened) {
+                    sockets.add(socket.get(5, TimeUnit.SECONDS));
+                }
+                int greeted = 0;
+                for (Socket socket : sockets) {
+                    socket.setSoTimeout(5000);
+                    String line = new BufferedReader(new InputStreamReader(socket.getInputStream(),
+                            StandardCharsets.US_ASCII)).readLine();
+                    if (line != null && line.startsWith("220")) {
+                        greeted++;
+                    }
+                }
+                assertEquals(3, greeted, "Greeted of 12 with a limit of 3");
+            } finally {
+                for (Socket socket : sockets) {
+                    socket.close();
+                }
+            }
+        });
+    }
+
+    @Test
+    void connectionsPastTheLimitOnThisNodeAreRejectedWithoutWaitingForAWorker() throws Exception {
+        // Each limit check takes as long as a slow Redis.
+        withListener(new SlowStore(300), Map.of("maxConnectionsPerIp", 2L), port -> {
+            List<Socket> held = new ArrayList<>();
+            try {
+                for (int i = 0; i < 2; i++) {
+                    Socket socket = new Socket("127.0.0.1", port);
+                    socket.setSoTimeout(5000);
+                    held.add(socket);
+                    assertTrue(new BufferedReader(new InputStreamReader(socket.getInputStream(),
+                            StandardCharsets.US_ASCII)).readLine().startsWith("220"));
+                }
+                long started = System.nanoTime();
+                for (int i = 0; i < 10; i++) {
+                    try (Socket rejected = new Socket("127.0.0.1", port)) {
+                        rejected.setSoTimeout(5000);
+                        assertEquals(-1, rejected.getInputStream().read());
+                    }
+                }
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+                assertTrue(elapsed < 1500, "Rejected without the slow checks: " + elapsed + " ms");
+            } finally {
+                for (Socket socket : held) {
+                    socket.close();
+                }
+            }
+        });
+    }
+
+    @Test
+    void theGlobalLimitHoldsWhenConnectionsFromManyAddressesArriveTogether() throws Exception {
+        Files.writeString(directory.resolve("server.json5"),
+                "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:false}}");
+        Config.initServer(directory.resolve("server.json5").toString());
+        var config = new ListenerConfig(Map.of("dosProtectionEnabled", true, "maxTotalConnections", 3L,
+                "maxConnectionsPerIp", 100L, "maxConnectionsPerWindow", 1000L));
+        var listener = new SmtpListener(0, "127.0.0.1", config, false, false);
+        ConnectionTracker.setStore(new LateReplyStore(100));
+        try (var executor = Executors.newFixedThreadPool(12)) {
+            List<Future<Boolean>> admitted = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                String address = "10.0.0." + i;
+                admitted.add(executor.submit(() -> listener.admitConnection(new Socket(), address, false, config)));
+            }
+            int count = 0;
+            for (Future<Boolean> admission : admitted) {
+                count += admission.get(10, TimeUnit.SECONDS) ? 1 : 0;
+            }
+            assertEquals(3, count, "Admitted of 12 with a limit of 3");
+            assertEquals(3, ConnectionTracker.getTotalActiveConnections());
+        } finally {
+            ConnectionTracker.setStore(new LocalConnectionStore());
+            ConfigLoader.load("src/test/resources/cfg/");
+        }
+    }
+
+    private interface PortTest {
+        void run(int port) throws Exception;
+    }
+
+    private void withListener(ConnectionStore store, Map<String, Object> limits, PortTest test) throws Exception {
+        withListener(store, limits, "", test);
+    }
+
+    /**
+     * @param server Further server settings, such as {@code adaptiveRate:{enabled:true}}.
+     */
+    private void withListener(ConnectionStore store, Map<String, Object> limits, String server, PortTest test)
+            throws Exception {
+        Files.writeString(directory.resolve("server.json5"),
+                "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:false}"
+                        + (server.isEmpty() ? "" : "," + server) + "}");
+        Config.initServer(directory.resolve("server.json5").toString());
+        Map<String, Object> settings = new HashMap<>(Map.of("minimumPoolSize", 1L, "maximumPoolSize", 16L,
+                "dosProtectionEnabled", true, "maxTotalConnections", 100L, "maxConnectionsPerWindow", 1000L));
+        settings.putAll(limits);
+        var listener = new SmtpListener(0, "127.0.0.1", new ListenerConfig(settings), false, false);
+        ConnectionTracker.setStore(store);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var serving = executor.submit(listener::listen);
+            try {
+                assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                    while (listener.getListener() == null) {
+                        Thread.sleep(10);
+                    }
+                });
+                test.run(listener.getListener().getLocalPort());
+            } finally {
+                listener.serverShutdown();
+                serving.get();
+            }
+        } finally {
+            ConnectionTracker.setStore(new LocalConnectionStore());
+            ConfigLoader.load("src/test/resources/cfg/");
+        }
+    }
+
+    private static String greeting(String address, int port) throws Exception {
+        try (Socket socket = new Socket()) {
+            socket.bind(new InetSocketAddress(address, 0));
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+            socket.setSoTimeout(5000);
+            return new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))
+                    .readLine();
+        }
+    }
+
+    /**
+     * Counts connections in process, and answers each count as it was when asked, a while later,
+     * as Redis does over a slow network.
+     */
+    private static final class LateReplyStore extends LocalConnectionStore {
+        private final long delayMillis;
+
+        LateReplyStore(long delayMillis) {
+            this.delayMillis = delayMillis;
+        }
+
+        private int late(int count) {
+            try {
+                Thread.sleep(delayMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return count;
+        }
+
+        @Override
+        public int getActiveConnections(String ipAddress) {
+            return late(super.getActiveConnections(ipAddress));
+        }
+
+        @Override
+        public int getTotalActiveConnections() {
+            return late(super.getTotalActiveConnections());
+        }
+
+        @Override
+        public int getRecentConnectionCount(String ipAddress, int windowSeconds) {
+            return late(super.getRecentConnectionCount(ipAddress, windowSeconds));
+        }
+    }
+
+    /**
+     * Counts connections in process, and takes a while to answer each count, as a slow Redis does.
+     */
+    private static final class SlowStore extends LocalConnectionStore {
+        private final long delayMillis;
+
+        SlowStore(long delayMillis) {
+            this.delayMillis = delayMillis;
+        }
+
+        private void pause() {
+            try {
+                Thread.sleep(delayMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        @Override
+        public int getActiveConnections(String ipAddress) {
+            pause();
+            return super.getActiveConnections(ipAddress);
+        }
+
+        @Override
+        public int getTotalActiveConnections() {
+            pause();
+            return super.getTotalActiveConnections();
+        }
+
+        @Override
+        public int getRecentConnectionCount(String ipAddress, int windowSeconds) {
+            pause();
+            return super.getRecentConnectionCount(ipAddress, windowSeconds);
         }
     }
 }

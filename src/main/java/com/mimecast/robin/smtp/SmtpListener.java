@@ -18,6 +18,9 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.util.Map;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -53,6 +56,40 @@ public class SmtpListener {
      */
     private final ThreadPoolExecutor executor;
 
+    // Admission of connections from one IP is serialised by the lock its address hashes to.
+    private final Object[] admissionLocks = new Object[64];
+
+    // Connections on this node, over every listener, from each tracked IP, from accept until they end.
+    private static final Map<String, Integer> connectionsOnNode = new ConcurrentHashMap<>();
+
+    // Connections on this node that passed their per-IP limits and are being recorded.
+    private static final Admissions admissions = new Admissions();
+
+    /**
+     * Connections being recorded, in the order they started.
+     */
+    private static final class Admissions {
+        private final TreeSet<Long> recording = new TreeSet<>();
+        private long next;
+
+        synchronized long start() {
+            long ticket = next++;
+            recording.add(ticket);
+            return ticket;
+        }
+
+        /**
+         * @return Connections that started being recorded before this one and still are.
+         */
+        synchronized int before(long ticket) {
+            return recording.headSet(ticket).size();
+        }
+
+        synchronized void end(long ticket) {
+            recording.remove(ticket);
+        }
+    }
+
     /**
      * Flag to indicate a server shutdown is in progress.
      * This is used to gracefully stop the connection acceptance loop.
@@ -82,6 +119,9 @@ public class SmtpListener {
         this.submission = submission;
 
         // Initialize and configure the thread pool executor.
+        for (int i = 0; i < admissionLocks.length; i++) {
+            admissionLocks[i] = new Object();
+        }
         this.executor = new ThreadPoolExecutor(
                 config.getMinimumPoolSize(),
                 config.getMaximumPoolSize(),
@@ -165,41 +205,22 @@ public class SmtpListener {
                     }
                 }
 
-                // Apply DoS protections if enabled and IP is not whitelisted.
-                if (config.isDosProtectionEnabled() && !whitelisted) {
-                    if (!checkConnectionLimits(sock, remoteIp, geoLimited)) {
-                        continue; // Connection rejected due to limits.
-                    }
+                // DoS protections apply unless the IP is whitelisted.
+                final boolean tracked = config.isDosProtectionEnabled() && !whitelisted;
+                // Adaptive limits read the connections of every node, so they apply on the worker.
+                if (tracked && !reserveOnNode(sock, remoteIp, maxPerIp(config, geoLimited))) {
+                    continue;
                 }
-
-                log.info("Accepted connection from {}:{} on port {}.", remoteIp, sock.getPort(), port);
-
-                // Record connection for tracking (skipped for whitelisted IPs).
-                if (config.isDosProtectionEnabled() && !whitelisted) {
-                    ConnectionTracker.recordConnection(remoteIp);
-                }
-
                 final boolean isWhitelisted = whitelisted;
+                final boolean isGeoLimited = geoLimited;
                 try {
-                    executor.execute(() -> {
-                        try {
-                            new EmailReceipt(sock, config, secure, submission, isWhitelisted).run();
-                        } catch (Exception e) {
-                            SmtpMetrics.incrementEmailReceiptException(e.getClass().getSimpleName());
-                            log.error("Email receipt unexpected exception: {}", e.getMessage());
-                        } finally {
-                            closeSocket(sock);
-                            if (config.isDosProtectionEnabled() && !isWhitelisted) {
-                                ConnectionTracker.recordDisconnection(remoteIp);
-                            }
-                        }
-                    });
+                    executor.execute(() -> serve(sock, remoteIp, tracked, isGeoLimited, isWhitelisted));
                 } catch (RejectedExecutionException e) {
                     log.warn("SMTP listener overloaded on port {}; closing unserved connection", port);
                     SmtpMetrics.incrementDosConnectionLimitRejection();
                     closeSocket(sock);
-                    if (config.isDosProtectionEnabled() && !isWhitelisted) {
-                        ConnectionTracker.recordDisconnection(remoteIp);
+                    if (tracked) {
+                        releaseOnNode(remoteIp);
                     }
                 }
             } while (!serverShutdown);
@@ -214,34 +235,158 @@ public class SmtpListener {
     }
 
     /**
-     * Checks connection limits for DoS protection.
-     * <p>Applies adaptive rate limiting if configured, which may reduce limits under high server load.
-     * <p>If {@code geoLimited} is true, per-IP and per-window limits are additionally halved.
+     * Counts a connection from an IP on this node, unless the IP already has as many connections
+     * on this node as the per-IP limit allows in all.
+     * <p>Checked on the accept thread, in process, so connections from an IP flooding this node
+     * are rejected at once, without each taking a worker to be checked.
      *
-     * @param sock       The socket to potentially close.
+     * @param sock     The socket, closed when rejected.
+     * @param remoteIp The remote IP address.
+     * @param maxPerIp The per-IP connection limit, or 0 for none.
+     * @return True if the connection is counted, and must be released when it ends.
+     */
+    private boolean reserveOnNode(Socket sock, String remoteIp, int maxPerIp) {
+        boolean[] reserved = new boolean[1];
+        connectionsOnNode.compute(remoteIp, (ip, count) -> {
+            int current = count == null ? 0 : count;
+            if (maxPerIp > 0 && current >= maxPerIp) {
+                return count;
+            }
+            reserved[0] = true;
+            return current + 1;
+        });
+        if (!reserved[0]) {
+            log.warn("Rejecting connection from {}: per-IP connection limit reached on this node ({} connections)",
+                    remoteIp, maxPerIp);
+            SmtpMetrics.incrementDosConnectionLimitRejection();
+            closeSocket(sock);
+        }
+        return reserved[0];
+    }
+
+    private static void releaseOnNode(String remoteIp) {
+        connectionsOnNode.computeIfPresent(remoteIp, (ip, count) -> count == 1 ? null : count - 1);
+    }
+
+    /**
+     * Serves an accepted connection on a worker thread.
+     * <p>Connection limits are checked here rather than in the accept loop, since they may consult
+     * the distributed rate limiting Redis, whose latency must never hold up accepting connections.
+     *
+     * @param sock        The accepted socket.
+     * @param remoteIp    The remote IP address.
+     * @param tracked     True if DoS protections apply to the connection.
+     * @param geoLimited  True if the connection originates from a GeoIP-limited country.
+     * @param whitelisted True if the IP is whitelisted.
+     */
+    private void serve(Socket sock, String remoteIp, boolean tracked, boolean geoLimited, boolean whitelisted) {
+        try {
+            if (tracked && !admitConnection(sock, remoteIp, geoLimited,
+                    AdaptiveRateLimiter.applyAdaptiveLimits(config, Config.getServer().getAdaptiveRateConfig()))) {
+                return;
+            }
+            log.info("Accepted connection from {}:{} on port {}.", remoteIp, sock.getPort(), port);
+            try {
+                new EmailReceipt(sock, config, secure, submission, whitelisted).run();
+            } catch (Exception e) {
+                SmtpMetrics.incrementEmailReceiptException(e.getClass().getSimpleName());
+                log.error("Email receipt unexpected exception: {}", e.getMessage());
+            } finally {
+                closeSocket(sock);
+                if (tracked) {
+                    ConnectionTracker.recordDisconnection(remoteIp);
+                }
+            }
+        } finally {
+            if (tracked) {
+                releaseOnNode(remoteIp);
+            }
+        }
+    }
+
+    /**
+     * Checks the connection limits and records the connection.
+     * <p>Connections from one IP are checked and recorded one at a time, so the per-IP limits hold
+     * exactly on this node, as when the accept loop checked them; connections from other IPs are
+     * checked meanwhile.
+     * <p>The global limit counts the connections already being recorded as taken, so connections
+     * from different IPs admitted together cannot pass it either.
+     *
+     * @param sock       The socket, closed when rejected.
      * @param remoteIp   The remote IP address.
      * @param geoLimited True if the connection originates from a GeoIP-limited country.
-     * @return True if connection should be accepted, false if rejected.
+     * @param effective  The effective listener limits.
+     * @return True if the connection is admitted.
      */
-    private boolean checkConnectionLimits(Socket sock, String remoteIp, boolean geoLimited) {
-        // Apply adaptive rate limiting if configured.
-        ListenerConfig effective = AdaptiveRateLimiter.applyAdaptiveLimits(
-                config, Config.getServer().getAdaptiveRateConfig());
+    boolean admitConnection(Socket sock, String remoteIp, boolean geoLimited, ListenerConfig effective) {
+        synchronized (admissionLocks[Math.floorMod(remoteIp.hashCode(), admissionLocks.length)]) {
+            if (!checkConnectionLimits(sock, remoteIp, geoLimited, effective)) {
+                return false;
+            }
+            long ticket = admissions.start();
+            try {
+                if (!checkTotalConnections(sock, remoteIp, effective, ticket)) {
+                    return false;
+                }
+                ConnectionTracker.recordConnection(remoteIp);
+                return true;
+            } finally {
+                admissions.end(ticket);
+            }
+        }
+    }
 
-        // Check global connection limit.
+    /**
+     * Checks the global connection limit.
+     * <p>Connections that started being recorded earlier, and still are, are counted as taken; one
+     * that has finished was recorded first, so the total read after counting them holds it. So of
+     * two connections admitted together the later always counts the earlier, and the limit is not
+     * passed. One recorded while the total is read may be counted twice, which only errs on the
+     * side of the limit.
+     *
+     * @param sock      The socket, closed when rejected.
+     * @param remoteIp  The remote IP address.
+     * @param effective The effective listener limits.
+     * @param ticket    The connection's place among those being recorded.
+     * @return True if the connection is within the limit.
+     */
+    private boolean checkTotalConnections(Socket sock, String remoteIp, ListenerConfig effective, long ticket) {
         int maxTotal = effective.getMaxTotalConnections();
-        if (maxTotal > 0 && ConnectionTracker.getTotalActiveConnections() >= maxTotal) {
+        if (maxTotal <= 0) {
+            return true;
+        }
+        int earlier = admissions.before(ticket);
+        if (ConnectionTracker.getTotalActiveConnections() + earlier >= maxTotal) {
             log.warn("Rejecting connection from {}: global connection limit reached ({} connections)",
                     remoteIp, maxTotal);
             SmtpMetrics.incrementDosConnectionLimitRejection();
             closeSocket(sock);
             return false;
         }
+        return true;
+    }
 
-        // Check per-IP connection limit (halved for GeoIP-limited countries).
-        int maxPerIp = geoLimited
+    private static int maxPerIp(ListenerConfig effective, boolean geoLimited) {
+        return geoLimited
                 ? Math.max(1, effective.getMaxConnectionsPerIp() / 2)
                 : effective.getMaxConnectionsPerIp();
+    }
+
+    /**
+     * Checks the per-IP connection limits for DoS protection.
+     * <p>The effective limits apply adaptive rate limiting if configured, which may reduce limits
+     * under high server load.
+     * <p>If {@code geoLimited} is true, per-IP and per-window limits are additionally halved.
+     *
+     * @param sock       The socket to potentially close.
+     * @param remoteIp   The remote IP address.
+     * @param geoLimited True if the connection originates from a GeoIP-limited country.
+     * @param effective  The effective listener limits.
+     * @return True if connection should be accepted, false if rejected.
+     */
+    private boolean checkConnectionLimits(Socket sock, String remoteIp, boolean geoLimited, ListenerConfig effective) {
+        // Check per-IP connection limit (halved for GeoIP-limited countries).
+        int maxPerIp = maxPerIp(effective, geoLimited);
         int currentConnections = ConnectionTracker.getActiveConnections(remoteIp);
         if (maxPerIp > 0 && currentConnections >= maxPerIp) {
             log.warn("Rejecting connection from {}: per-IP connection limit reached ({}/{} connections)",

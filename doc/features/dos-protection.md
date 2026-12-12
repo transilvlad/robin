@@ -38,7 +38,8 @@ controls are disabled.
    - Integrated with both Prometheus and Graphite registries
 
 4. **SmtpListener Connection Admission Control** (`SmtpListener.java`)
-   - Pre-connection validation before thread pool submission
+   - Validation on the connection's worker before the session starts, after an in-process
+     per-IP check before thread pool submission
    - Enforces three levels of protection:
      - **Global connection limit** - Total concurrent connections across all IPs
      - **Per-IP connection limit** - Concurrent connections from single IP
@@ -229,6 +230,20 @@ node's own limits for that call alone, since Redis is answering, just not fast
 enough for the load. It is counted as a failed call and logged at most once a
 minute; raise `poolMaxTotal` if it recurs.
 
+A call Redis answers with an error, such as `WRONGTYPE` for a key of another
+type, a script error or `OOM` when Redis is out of memory, also uses the node's
+own limits for that call alone, since Redis is reachable. It is counted as a
+failed call and logged at most once a minute.
+
+Connection limits, adaptive ones included, are checked on the worker that serves
+the connection, not on the thread accepting connections, so a slow Redis never
+holds up accepting connections from other addresses. Connections from one address are checked
+one at a time, so the per-IP limit holds exactly on each node, and connections
+being admitted together count against the global limit, so it holds on each
+node too. An address that already has as many connections on the node as its
+configured per-IP limit allows is rejected by the accepting thread at once, so a
+flood from one address cannot take every worker.
+
 ## Protection Mechanisms
 
 ### 1. Connection Flood Protection
@@ -238,7 +253,7 @@ minute; raise `poolMaxTotal` if it recurs.
 **Defense**:
 - Global connection limit prevents total resource exhaustion
 - Per-IP connection limit prevents single source from monopolizing resources
-- Connections exceeding limits are rejected immediately without entering thread pool
+- Connections from an address already at its per-IP limit on the node are rejected immediately, without taking a worker
 - Metrics track rejection rates for monitoring
 
 **Example Scenario**:
