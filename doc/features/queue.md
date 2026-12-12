@@ -287,7 +287,9 @@ UPDATE robin_queue SET owner_node = 'mta-2' WHERE owner_node = 'mta-1';
 
 Administrator retry, delete and bounce act on any row, through whichever node
 receives the request. A bounce reads the original message, so send it to the
-node that owns the row.
+node that owns the row. `GET /client/queue/info` reports a node's ID, and
+`GET /client/queue/list?node=<id>` lists a node's rows and
+`GET /client/queue/list?unowned=true` the rows no node owns.
 
 ## Backend Selection Priority
 

@@ -390,9 +390,16 @@ Endpoints
   - Returns a confirmation with queue size, the queue item `uid` (for `/client/queue/delete`, `retry` and `bounce`) and the filtered Session object
   - HTTP status: `202 Accepted`
 
+- **`GET /client/queue/info`** — Describes the queue this node uses.
+  - Response: `application/json; charset=utf-8`
+  - Returns the node ID (`null` when rows are not scoped to a node), the backend, the claim
+    timeout and the item counts of the whole queue
+
 - **`GET /client/queue/list`** — Lists all items currently in the relay queue.
-  - Response: `text/html; charset=utf-8`
-  - Returns an HTML table showing queued sessions with details:
+  - Filters: `state`, `protocol`, `retryMin`, `retryMax`, `node` (the owning node) and `unowned=true` (no owner)
+  - With `Accept: application/json`, returns the items as JSON, including each item's state,
+    owning node and claim
+  - Otherwise returns an HTML table (`text/html; charset=utf-8`) showing queued sessions with details:
     - Session UID
     - Enqueue date
     - Protocol
@@ -586,7 +593,7 @@ The API endpoint functionality is organized into focused handler classes followi
 | `ApiEndpoint` | `/`, `/health` | Server setup, landing page, health check |
 | `ClientSendHandler` | `/client/send` | Immediate SMTP message sending |
 | `ClientQueueHandler` | `/client/queue` | Enqueueing messages for later relay |
-| `QueueOperationsHandler` | `/client/queue/*` | Queue listing, delete, retry, bounce |
+| `QueueOperationsHandler` | `/client/queue/*` | Queue info, listing, delete, retry, bounce |
 | `UsersHandler` | `/users/*` | User listing, existence, authentication |
 | `StoreHandler` | `/store/*` | Storage browsing and mutation |
 | `LogsHandler` | `/logs` | Log file searching |

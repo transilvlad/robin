@@ -32,6 +32,8 @@ public class QueueItem<T extends Serializable> implements Serializable {
     private transient String heldClaimOwner;
     // Renewed by the dispatcher while a worker delivers the item.
     private transient volatile long heldClaimUntilEpochSeconds;
+    // Node whose spool holds the item's files, as read from a backend that scopes rows to a node.
+    private transient String ownerNode;
 
     private QueueItem(String uid, long nowEpochSeconds, T payload) {
         this.uid = uid;
@@ -162,6 +164,19 @@ public class QueueItem<T extends Serializable> implements Serializable {
 
     public QueueItem<T> setLastError(String lastError) {
         this.lastError = lastError;
+        return this;
+    }
+
+    /**
+     * Node that owns the item, or null when the backend does not scope rows to a node or no node
+     * owns it.
+     */
+    public String getOwnerNode() {
+        return ownerNode;
+    }
+
+    public QueueItem<T> setOwnerNode(String ownerNode) {
+        this.ownerNode = ownerNode;
         return this;
     }
 

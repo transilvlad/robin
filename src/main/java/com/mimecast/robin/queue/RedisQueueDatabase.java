@@ -450,6 +450,11 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     @Override
+    public String getBackendName() {
+        return "Redis";
+    }
+
+    @Override
     public void close() {
         if (jedisPool != null && !jedisPool.isClosed()) {
             jedisPool.close();

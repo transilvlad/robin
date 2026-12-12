@@ -72,6 +72,16 @@ class SqlQueueOwnershipIntegrationTest {
             assertEquals("node-b", owner(jdbcUrl, table, "b"), "The node ID is trimmed");
             assertNull(owner(jdbcUrl, table, "legacy"));
 
+            assertEquals("node-b", nodeB.getNodeId());
+            assertNull(legacy.getNodeId());
+            assertEquals(type, nodeB.getBackendName());
+            assertEquals("node-a", nodeB.getByUID("a").getOwnerNode(), "Any node reports a row's owner");
+            assertNull(nodeB.getByUID("legacy").getOwnerNode());
+            assertEquals(List.of("a"), uids(nodeB.list(0, 10,
+                    QueueListFilter.activeOnly().setOwnerNode("node-a")).items()), "Rows can be listed by owner");
+            assertEquals(List.of("legacy"), uids(nodeB.list(0, 10,
+                    QueueListFilter.activeOnly().setUnowned(true)).items()), "Rows no node owns can be listed");
+
             assertEquals(List.of("legacy", "b"), uids(nodeB.claimReady(10, 5, "worker-b", 10)),
                     "A node claims its own rows and rows created before node ownership");
             assertTrue(legacy.claimReady(10, 5, "worker", 10).isEmpty(),

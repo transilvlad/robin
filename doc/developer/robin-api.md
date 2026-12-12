@@ -143,9 +143,41 @@ Lists all items in the relay queue with pagination.
 Query params:
 - `page` (optional, 1-based page number, default `1`)
 - `limit` (optional, items per page, default `50`, max `1000`)
+- `state` (optional, comma-separated states, default `READY,CLAIMED`)
+- `protocol`, `retryMin`, `retryMax` (optional)
+- `node` (optional, only items this node owns; see [Running several nodes](../features/queue.md#running-several-nodes))
+- `unowned` (optional, `true` lists only items no node owns)
+
+Only MariaDB and PostgreSQL queues record owners; on the other backends no item has one.
 
 Response:
 - `200`: HTML table with queue items (Session UID, date, protocol, retry count, envelopes, recipients, files)
+- `200` with `Accept: application/json`: the page as JSON. `ownerNode` and `claimOwner` are
+  `null` when not set, and times are epoch seconds.
+
+```json
+{
+  "total": 1,
+  "page": 1,
+  "limit": 50,
+  "items": [
+    {
+      "uid": "abc123",
+      "state": "CLAIMED",
+      "ownerNode": "mta-1",
+      "claimOwner": "robin-4f6c...",
+      "claimedUntilEpochSeconds": 1797076750,
+      "nextAttemptAtEpochSeconds": 1797076400,
+      "createdAtEpochSeconds": 1797076400,
+      "updatedAtEpochSeconds": 1797076450,
+      "retryCount": 0,
+      "protocol": "ESMTP",
+      "sessionUid": "def456",
+      "lastError": null
+    }
+  ]
+}
+```
 
 ### 3.2 Delete queue items
 
@@ -213,6 +245,28 @@ Body (JSON):
 Response:
 - `200`: `{"status":"OK","bouncedCount":1,"notReady":[],"notNotified":[],"queueSize":11}`
 - `400`: `"Missing 'uid' or 'uids' parameter"`
+
+### 3.5 Queue node information
+
+`GET /client/queue/info`
+
+Describes the queue this node uses, so an administration tool can match nodes to the rows
+they own.
+
+```json
+{
+  "nodeId": "mta-1",
+  "backend": "PostgreSQL",
+  "claimTimeoutSeconds": 300,
+  "counts": {"ready": 10, "claimed": 2, "dead": 1, "active": 12},
+  "oldestReadyAtEpochSeconds": 1797076400,
+  "oldestClaimedUntilEpochSeconds": 1797076750
+}
+```
+
+`nodeId` is `null` unless `queue.nodeId` is set on a MariaDB or PostgreSQL queue. The
+backend is one of `InMemory`, `MapDB`, `Redis`, `MariaDB` or `PostgreSQL`. Counts cover
+the whole queue, which several nodes may share.
 
 ## 4) Log search
 
@@ -660,7 +714,7 @@ Notes:
 | `ApiEndpoint` | `/`, `/health` | Landing page, health check |
 | `ClientSendHandler` | `/client/send` | Immediate SMTP message sending |
 | `ClientQueueHandler` | `/client/queue` | Enqueueing messages for relay |
-| `QueueOperationsHandler` | `/client/queue/*` | Queue list, delete, retry, bounce |
+| `QueueOperationsHandler` | `/client/queue/*` | Queue info, list, delete, retry, bounce |
 | `UsersHandler` | `/users/*` | User listing, existence, authentication |
 | `StoreHandler` | `/store/*` | Storage browsing and mutations |
 | `LogsHandler` | `/logs` | Log file searching |

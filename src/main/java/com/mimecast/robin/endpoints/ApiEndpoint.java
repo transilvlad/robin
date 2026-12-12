@@ -20,6 +20,7 @@ import java.io.IOException;
  *   <li><b>GET /</b> — Landing page ({@link ApiEndpoint})</li>
  *   <li><b>POST /client/send</b> — Send messages ({@link ClientSendHandler})</li>
  *   <li><b>POST /client/queue</b> — Queue messages ({@link ClientQueueHandler})</li>
+ *   <li><b>GET /client/queue/info</b> — Queue node information ({@link QueueOperationsHandler})</li>
  *   <li><b>GET /client/queue/list</b> — List queue ({@link QueueOperationsHandler})</li>
  *   <li><b>POST /client/queue/delete|retry|bounce</b> — Queue operations ({@link QueueOperationsHandler})</li>
  *   <li><b>GET /logs</b> — Search logs ({@link LogsHandler})</li>
@@ -75,6 +76,9 @@ public class ApiEndpoint extends HttpEndpoint {
         // Client queue submission endpoint.
         this.server.createContext("/client/queue", clientQueueHandler::handle);
 
+        // Queue node information endpoint.
+        this.server.createContext("/client/queue/info", queueHandler::handleInfo);
+
         // Queue listing endpoint.
         this.server.createContext("/client/queue/list", queueHandler::handleList);
 
@@ -109,6 +113,7 @@ public class ApiEndpoint extends HttpEndpoint {
         log.info("Landing available at http://localhost:{}/", apiPort);
         log.info("Send endpoint available at http://localhost:{}/client/send", apiPort);
         log.info("Queue endpoint available at http://localhost:{}/client/queue", apiPort);
+        log.info("Queue info available at http://localhost:{}/client/queue/info", apiPort);
         log.info("Queue list available at http://localhost:{}/client/queue/list", apiPort);
         log.info("Queue delete available at http://localhost:{}/client/queue/delete", apiPort);
         log.info("Queue retry available at http://localhost:{}/client/queue/retry", apiPort);

@@ -11,6 +11,8 @@ public class QueueListFilter {
     private String protocol;
     private Integer minRetryCount;
     private Integer maxRetryCount;
+    private String ownerNode;
+    private boolean unowned;
 
     public static QueueListFilter activeOnly() {
         return new QueueListFilter();
@@ -52,6 +54,30 @@ public class QueueListFilter {
         return this;
     }
 
+    public String getOwnerNode() {
+        return ownerNode;
+    }
+
+    /**
+     * Lists only the items this node owns.
+     */
+    public QueueListFilter setOwnerNode(String ownerNode) {
+        this.ownerNode = ownerNode;
+        return this;
+    }
+
+    public boolean isUnowned() {
+        return unowned;
+    }
+
+    /**
+     * Lists only the items no node owns.
+     */
+    public QueueListFilter setUnowned(boolean unowned) {
+        this.unowned = unowned;
+        return this;
+    }
+
     public boolean matches(QueueItem<?> item) {
         if (item == null) {
             return false;
@@ -66,6 +92,12 @@ public class QueueListFilter {
             return false;
         }
         if (maxRetryCount != null && item.getRetryCount() > maxRetryCount) {
+            return false;
+        }
+        if (ownerNode != null && !ownerNode.equals(item.getOwnerNode())) {
+            return false;
+        }
+        if (unowned && item.getOwnerNode() != null) {
             return false;
         }
         return true;

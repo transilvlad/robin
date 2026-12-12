@@ -248,6 +248,11 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
     }
 
     @Override
+    public String getBackendName() {
+        return "InMemory";
+    }
+
+    @Override
     public synchronized void close() {
         clear();
     }

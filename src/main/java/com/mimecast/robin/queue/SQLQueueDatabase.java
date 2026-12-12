@@ -571,6 +571,16 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     @Override
+    public String getBackendName() {
+        return getDatabaseType();
+    }
+
+    @Override
+    public String getNodeId() {
+        return nodeId;
+    }
+
+    @Override
     public void close() {
         if (dataSource != null) {
             try {
@@ -837,6 +847,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         item.setProtocol(rs.getString("protocol"));
         item.setSessionUid(rs.getString("session_uid"));
         item.setLastError(rs.getString("last_error"));
+        item.setOwnerNode(rs.getString("owner_node"));
         return item;
     }
 
@@ -882,6 +893,12 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         if (filter.getMaxRetryCount() != null) {
             conditions.add("retry_count <= ?");
         }
+        if (filter.getOwnerNode() != null) {
+            conditions.add("owner_node = ?");
+        }
+        if (filter.isUnowned()) {
+            conditions.add("owner_node IS NULL");
+        }
         return conditions.isEmpty() ? "" : " WHERE " + String.join(" AND ", conditions);
     }
 
@@ -900,6 +917,9 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         }
         if (filter.getMaxRetryCount() != null) {
             statement.setInt(index++, filter.getMaxRetryCount());
+        }
+        if (filter.getOwnerNode() != null) {
+            statement.setString(index++, filter.getOwnerNode());
         }
         return index;
     }

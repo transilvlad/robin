@@ -438,6 +438,10 @@ public class RelayQueueService {
         }
     }
 
+    public static int getClaimTimeoutSeconds() {
+        return CLAIM_TIMEOUT_SECONDS;
+    }
+
     public static long getQueueSize() {
         PersistentQueue<RelaySession> q = queue != null ? queue : PersistentQueue.getInstance();
         return q.size();

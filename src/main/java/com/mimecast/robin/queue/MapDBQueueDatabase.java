@@ -358,6 +358,11 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     @Override
+    public String getBackendName() {
+        return "MapDB";
+    }
+
+    @Override
     public synchronized void close() {
         if (db != null) {
             try {

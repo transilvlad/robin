@@ -117,4 +117,18 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
      * Clears the full queue state, including dead items.
      */
     void clear();
+
+    /**
+     * Backend name reported to administrators.
+     */
+    default String getBackendName() {
+        return getClass().getSimpleName();
+    }
+
+    /**
+     * Node whose rows this queue claims, or null when its rows are not scoped to a node.
+     */
+    default String getNodeId() {
+        return null;
+    }
 }

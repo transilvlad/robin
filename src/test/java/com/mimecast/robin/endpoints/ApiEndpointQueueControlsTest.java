@@ -21,11 +21,15 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -264,6 +268,80 @@ class ApiEndpointQueueControlsTest {
 
         assertEquals(400, response.statusCode());
         assertTrue(response.body().contains("Empty request body"));
+    }
+
+    @Test
+    void testQueueInfoDescribesTheNodesQueue() throws Exception {
+        PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+        queue.enqueue(new RelaySession(new Session().setUID("info-1")));
+        queue.enqueue(new RelaySession(new Session().setUID("info-2")));
+
+        HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/client/queue/info")).GET().build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, response.statusCode());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> info = gson.fromJson(response.body(), Map.class);
+        assertTrue(info.containsKey("nodeId"), "A node without an ID reports null");
+        assertNull(info.get("nodeId"));
+        assertEquals("InMemory", info.get("backend"));
+        assertEquals(300.0, info.get("claimTimeoutSeconds"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> counts = (Map<String, Object>) info.get("counts");
+        assertEquals(2.0, counts.get("ready"));
+        assertEquals(2.0, counts.get("active"));
+    }
+
+    @Test
+    void testQueueListReturnsJsonWhenAsked() throws Exception {
+        PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+        queue.enqueue(new RelaySession(new Session().setUID("json-1")).setProtocol("esmtp"));
+        queue.enqueue(new RelaySession(new Session().setUID("json-2")).setProtocol("lmtp"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> listing = gson.fromJson(listJson("?protocol=lmtp"), Map.class);
+        assertEquals(1.0, listing.get("total"));
+        assertEquals(1.0, listing.get("page"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = (List<Map<String, Object>>) listing.get("items");
+        assertEquals(1, items.size());
+        Map<String, Object> item = items.getFirst();
+        assertEquals("json-2", item.get("sessionUid"));
+        assertEquals("READY", item.get("state"));
+        assertEquals("lmtp", item.get("protocol"));
+        assertTrue(item.containsKey("ownerNode"));
+        assertNull(item.get("ownerNode"));
+        assertNotNull(item.get("uid"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> owned = gson.fromJson(listJson("?node=node-a"), Map.class);
+        assertEquals(0.0, owned.get("total"), "This queue has no rows owned by a node");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> unowned = gson.fromJson(listJson("?unowned=true"), Map.class);
+        assertEquals(2.0, unowned.get("total"));
+
+        Set<String> paged = new HashSet<>();
+        for (int page = 1; page <= 2; page++) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> onePage = gson.fromJson(listJson("?limit=1&page=" + page), Map.class);
+            assertEquals(2.0, onePage.get("total"));
+            assertEquals((double) page, onePage.get("page"));
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> pageItems = (List<Map<String, Object>>) onePage.get("items");
+            assertEquals(1, pageItems.size());
+            paged.add((String) pageItems.getFirst().get("sessionUid"));
+        }
+        assertEquals(Set.of("json-1", "json-2"), paged, "Each page holds a different item");
+    }
+
+    private String listJson(String query) throws Exception {
+        HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/client/queue/list" + query))
+                .header("Accept", "application/json")
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode());
+        assertTrue(response.headers().firstValue("Content-Type").orElse("").contains("application/json"));
+        return response.body();
     }
 
     private Set<String> activeSessionUids(PersistentQueue<RelaySession> queue) {

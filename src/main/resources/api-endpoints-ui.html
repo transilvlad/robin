@@ -51,8 +51,12 @@
         <span class="description">- Same inputs as <code>/client/send</code>, but enqueues the built session for relay instead of sending immediately. Optional overrides: <code>?protocol=</code>, <code>?mailbox=</code> (overrides dovecot.json5 folders).</span>
     </li>
     <li>
+        <a href="/client/queue/info"><code>/client/queue/info</code></a>
+        <span class="description">- Describes this node's queue as JSON: node ID, backend, claim timeout and item counts.</span>
+    </li>
+    <li>
         <a href="/client/queue/list"><code>/client/queue/list</code></a>
-        <span class="description">- View the current relay queue as an HTML table (session UID, protocol, mailbox, retries, recipients, files).</span>
+        <span class="description">- View the current relay queue as an HTML table (session UID, protocol, mailbox, retries, recipients, files), or as JSON with <code>Accept: application/json</code>. Filter by owning node with <code>?node=</code>, or list rows no node owns with <code>?unowned=true</code>.</span>
     </li>
     <li>
         <a href="/logs"><code>/logs</code></a>

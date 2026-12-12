@@ -1,12 +1,15 @@
 package com.mimecast.robin.endpoints;
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueItem;
 import com.mimecast.robin.queue.QueueItemState;
 import com.mimecast.robin.queue.QueueListFilter;
 import com.mimecast.robin.queue.QueuePage;
+import com.mimecast.robin.queue.QueueStats;
 import com.mimecast.robin.queue.RelayDequeue;
+import com.mimecast.robin.queue.RelayQueueService;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.SmtpResponses;
@@ -21,6 +24,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -29,6 +33,7 @@ import java.util.Map;
  *
  * <p>This class encapsulates all queue management functionality including:
  * <ul>
+ *   <li>Queue node information (/client/queue/info)</li>
  *   <li>Queue listing with pagination (/client/queue/list)</li>
  *   <li>Queue item deletion (/client/queue/delete)</li>
  *   <li>Queue item retry (/client/queue/retry)</li>
@@ -38,6 +43,8 @@ import java.util.Map;
 public class QueueOperationsHandler {
     private static final Logger log = LogManager.getLogger(QueueOperationsHandler.class);
     private final Gson gson = new Gson();
+    // Reports name every field, null or not.
+    private final Gson reportGson = new GsonBuilder().serializeNulls().create();
     private final HttpEndpoint endpoint;
     private final HttpAuth auth;
 
@@ -73,6 +80,43 @@ public class QueueOperationsHandler {
         }
 
         return true;
+    }
+
+    /**
+     * Handles <b>GET /client/queue/info</b> requests.
+     *
+     * <p>Describes the queue this node uses: its node ID, which is null when its rows are not
+     * scoped to a node, the backend, the claim timeout and the item counts of the whole queue.
+     */
+    public void handleInfo(HttpExchange exchange) throws IOException {
+        if (!checkMethodAndAuth(exchange, "GET")) {
+            return;
+        }
+
+        log.debug("GET /client/queue/info from {}", exchange.getRemoteAddress());
+        try {
+            PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+            QueueStats stats = queue.stats();
+
+            Map<String, Object> counts = new LinkedHashMap<>();
+            counts.put("ready", stats.readyCount());
+            counts.put("claimed", stats.claimedCount());
+            counts.put("dead", stats.deadCount());
+            counts.put("active", stats.totalCount());
+
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("nodeId", queue.getNodeId());
+            response.put("backend", queue.getBackendName());
+            response.put("claimTimeoutSeconds", RelayQueueService.getClaimTimeoutSeconds());
+            response.put("counts", counts);
+            response.put("oldestReadyAtEpochSeconds", stats.oldestReadyAtEpochSeconds());
+            response.put("oldestClaimedUntilEpochSeconds", stats.oldestClaimedAtEpochSeconds());
+
+            endpoint.sendJson(exchange, 200, reportGson.toJson(response));
+        } catch (Exception e) {
+            log.error("Error processing /client/queue/info: {}", e.getMessage(), e);
+            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+        }
     }
 
     /**
@@ -284,8 +328,11 @@ public class QueueOperationsHandler {
     /**
      * Handles <b>GET /client/queue/list</b> requests.
      *
-     * <p>Lists the relay queue contents in a simple HTML table.
-     * <p>Supports pagination via query parameters: page (1-based) and limit (default 50).
+     * <p>Lists the relay queue contents in a simple HTML table, or as JSON when the Accept header
+     * asks for application/json.
+     * <p>Supports pagination via query parameters: page (1-based) and limit (default 50), and
+     * filters: state, protocol, retryMin, retryMax, node (the owning node) and unowned=true (rows
+     * no node owns).
      */
     public void handleList(HttpExchange exchange) throws IOException {
         log.debug("GET /client/queue/list from {}", exchange.getRemoteAddress());
@@ -336,6 +383,10 @@ public class QueueOperationsHandler {
             if (queryParams.containsKey("retryMax")) {
                 filter.setMaxRetryCount(Integer.parseInt(queryParams.get("retryMax")));
             }
+            if (queryParams.containsKey("node")) {
+                filter.setOwnerNode(queryParams.get("node"));
+            }
+            filter.setUnowned(Boolean.parseBoolean(queryParams.get("unowned")));
 
             // Calculate pagination.
             int offset = (page - 1) * limit;
@@ -347,6 +398,20 @@ public class QueueOperationsHandler {
 
             // Get page items.
             List<QueueItem<RelaySession>> items = listing.items();
+
+            if (ApiEndpointUtils.acceptsJson(exchange)) {
+                List<Map<String, Object>> rows = new ArrayList<>(items.size());
+                for (QueueItem<RelaySession> item : items) {
+                    rows.add(queueItemJson(item));
+                }
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("total", total);
+                response.put("page", page);
+                response.put("limit", limit);
+                response.put("items", rows);
+                endpoint.sendJson(exchange, 200, reportGson.toJson(response));
+                return;
+            }
 
             // Load HTML template from resources.
             String template = endpoint.readResourceFile("queue-list-ui.html");
@@ -375,6 +440,26 @@ public class QueueOperationsHandler {
             log.error("Error processing /client/queue/list: {}", e.getMessage());
             endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
         }
+    }
+
+    /**
+     * Builds the JSON fields of a queue item in the queue list.
+     */
+    private Map<String, Object> queueItemJson(QueueItem<RelaySession> item) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("uid", item.getUid());
+        row.put("state", item.getState().name());
+        row.put("ownerNode", item.getOwnerNode());
+        row.put("claimOwner", item.getClaimOwner());
+        row.put("claimedUntilEpochSeconds", item.getClaimedUntilEpochSeconds());
+        row.put("nextAttemptAtEpochSeconds", item.getNextAttemptAtEpochSeconds());
+        row.put("createdAtEpochSeconds", item.getCreatedAtEpochSeconds());
+        row.put("updatedAtEpochSeconds", item.getUpdatedAtEpochSeconds());
+        row.put("retryCount", item.getRetryCount());
+        row.put("protocol", item.getProtocol());
+        row.put("sessionUid", item.getSessionUid());
+        row.put("lastError", item.getLastError());
+        return row;
     }
 
     /**

@@ -135,6 +135,20 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
         database.clear();
     }
 
+    /**
+     * Backend name reported to administrators.
+     */
+    public String getBackendName() {
+        return database.getBackendName();
+    }
+
+    /**
+     * Node whose rows this queue claims, or null when its rows are not scoped to a node.
+     */
+    public String getNodeId() {
+        return database.getNodeId();
+    }
+
     public boolean isEmpty() {
         return size() == 0;
     }
