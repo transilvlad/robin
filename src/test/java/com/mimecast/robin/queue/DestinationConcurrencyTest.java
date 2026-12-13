@@ -158,6 +158,121 @@ class DestinationConcurrencyTest {
         assertEquals(1, limits.failingDestinations(), "A server that never greeted is failing");
     }
 
+    /** An MX item for a domain whose delivery used the given MX host. */
+    private QueueItem<RelaySession> hosted(String domain, String mxHost) {
+        var item = item("mx", domain);
+        item.getPayload().getSession().setFriendRdns(mxHost);
+        return item;
+    }
+
+    private static void deliver(DestinationConcurrency limits, QueueItem<RelaySession> item, String error, long now) {
+        try (var lease = limits.tryAcquire(item, now, 0).orElseThrow()) {
+            lease.record(outcome(item, error), now);
+        }
+    }
+
+    @Test
+    void aProviderIsTriedByOneDeliveryOnceTwoOfItsDomainsGetNoReply() {
+        var limits = new DestinationConcurrency(0, 5);
+        var a = hosted("a.example", "a-example.mail.protection.outlook.com");
+        var b = hosted("b.example", "b-example.mail.protection.outlook.com");
+        var c = hosted("c.example", "c-example.mail.protection.outlook.com");
+        var elsewhere = hosted("d.example", "aspmx.l.google.com");
+        deliver(limits, c, null, 1000);
+        deliver(limits, elsewhere, null, 1000);
+
+        deliver(limits, a, "101 Connection timed out", 1001);
+        assertFalse(limits.isFailing("mx-provider:outlook.com"), "One domain is not enough");
+        deliver(limits, b, "101 Connection timed out", 1002);
+        assertTrue(limits.isFailing("mx-provider:outlook.com"));
+
+        try (var probe = limits.tryAcquire(a, 1003, 0).orElseThrow()) {
+            assertEquals("451 4.4.1 Destination not responding: 101 Connection timed out",
+                    limits.suspension(c, 1003, 0).orElseThrow(), "A domain of the provider that never failed waits");
+            assertTrue(limits.suspension(elsewhere, 1003, 0).isEmpty(), "Another provider is tried");
+            probe.record(outcome(a, null), 1004);
+        }
+        assertFalse(limits.isFailing("mx-provider:outlook.com"), "Any of its domains replying clears it");
+        assertTrue(limits.suspension(c, 1004, 0).isEmpty());
+    }
+
+    @Test
+    void aSingleDeadServerAtAProviderFailsOnlyItsOwnDomain() {
+        var limits = new DestinationConcurrency(0, 5);
+        var dead = hosted("dead.example", "mail.dead-example.hosting.example.net");
+        var other = hosted("other.example", "mail.other-example.hosting.example.net");
+        deliver(limits, other, null, 1000);
+        deliver(limits, dead, "101 Connection refused", 1001);
+        deliver(limits, dead, "101 Connection refused", 1002);
+        assertFalse(limits.isFailing("mx-provider:example.net"));
+        try (var probe = limits.tryAcquire(dead, 1003, 0).orElseThrow()) {
+            assertTrue(limits.suspension(dead, 1003, 0).isPresent());
+            assertTrue(limits.suspension(other, 1003, 0).isEmpty(), "Its other customers are tried");
+        }
+    }
+
+    @Test
+    void domainsThatGetNoReplyAMinuteOrMoreApartDoNotFailTheirProvider() {
+        var limits = new DestinationConcurrency(0, 5);
+        var first = hosted("first.example", "server1.hosting.example.net");
+        var second = hosted("second.example", "server2.hosting.example.net");
+        var third = hosted("third.example", "server3.hosting.example.net");
+        deliver(limits, first, "101 Connection refused", 1000);
+        deliver(limits, second, "101 Connection refused", 1000 + DestinationConcurrency.SILENT_DOMAINS_WINDOW_SECONDS);
+        assertFalse(limits.isFailing("mx-provider:example.net"), "Dead servers of unrelated customers");
+        deliver(limits, third, "101 Connection refused", 1001 + DestinationConcurrency.SILENT_DOMAINS_WINDOW_SECONDS);
+        assertTrue(limits.isFailing("mx-provider:example.net"), "Two within a minute");
+    }
+
+    @Test
+    void aProviderStaysFailingWhileTheDeliveriesTryingItOneAtATimeGetNoReply() {
+        for (var limits : List.of(new DestinationConcurrency(0, 5))) {
+            var a = hosted("a.example", "a-example.mail.protection.outlook.com");
+            var b = hosted("b.example", "b-example.mail.protection.outlook.com");
+            var c = hosted("c.example", "c-example.mail.protection.outlook.com");
+            deliver(limits, c, null, 1000);
+            deliver(limits, a, "101 Connect timed out", 1001);
+            deliver(limits, b, "101 Connect timed out", 1002);
+
+            // Each delivery trying it waits on several dead MX hosts, for over a minute.
+            long now = 1002;
+            while (now < 1002 + 2 * DestinationConcurrency.FAILING_MEMORY_SECONDS) {
+                try (var probe = limits.tryAcquire(a, now, 0).orElseThrow()) {
+                    assertTrue(limits.suspension(b, now, 0).isPresent(), "Its other failing domain waits at " + now);
+                    assertTrue(limits.suspension(c, now, 0).isPresent(), "Its domain that replied waits at " + now);
+                    now += 2 * DestinationConcurrency.SILENT_DOMAINS_WINDOW_SECONDS;
+                    probe.record(outcome(a, "101 Connect timed out"), now);
+                }
+            }
+            assertTrue(limits.isFailing("mx-provider:outlook.com"));
+        }
+    }
+
+    @Test
+    void aFailureBeforeReachingAnyServerNeitherFailsNorClearsADestination() {
+        var limits = new DestinationConcurrency(0, 5);
+        var dead = item("mx", "dead.example");
+        deliver(limits, dead, "101 Connection refused", 1000);
+        var dns = item("mx", "dead.example");
+        dns.getPayload().getSession().getSessionTransactionList()
+                .addTransaction("DNS", "451 4.4.3 No reachable MX address", true);
+        deliver(limits, dns, "451 4.4.3 No reachable MX address", 1001);
+        assertTrue(limits.isFailing("mx-domain:dead.example"));
+        var unresolved = item("mx", "new.example");
+        unresolved.getPayload().getSession().getSessionTransactionList()
+                .addTransaction("DNS", "451 4.4.3 Temporary DNS failure", true);
+        deliver(limits, unresolved, "451 4.4.3 Temporary DNS failure", 1001);
+        assertFalse(limits.isFailing("mx-domain:new.example"));
+    }
+
+    @Test
+    void theProviderOfAnMxHostIsItsRegistrableDomain() {
+        assertEquals("outlook.com", DestinationConcurrency.provider("contoso-com.mail.protection.outlook.com."));
+        assertEquals("google.com", DestinationConcurrency.provider("ASPMX.L.GOOGLE.COM"));
+        assertEquals("example.co.uk", DestinationConcurrency.provider("mx1.example.co.uk"));
+        assertEquals("mx.provider.test", DestinationConcurrency.provider("mx.provider.test"), "No public suffix");
+    }
+
     @Test
     void anExpiredAttemptIsNeverSuspendedSoItBouncesOnTime() {
         var limits = new DestinationConcurrency(0, 5);

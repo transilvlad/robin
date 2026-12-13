@@ -81,15 +81,31 @@ Whatever `maxConcurrentPerDestination` is set to, a destination whose last
 delivery got no reply from its server, not even its greeting, such as a
 connection or greeting timeout, is treated as not responding. A connection
 error after the server replied, such as a reset while sending a large message,
-does not count. Each node then tries it with one delivery
-at a time, and every other attempt is suspended without being tried: it fails
-with `451 4.4.1 Destination not responding: <last error>` and follows its retry
+does not count, and neither does a failure before reaching any server, such
+as on DNS. Each node then tries it with one delivery at a time, and every other
+attempt is suspended without being tried: it fails with
+`451 4.4.1 Destination not responding: <last error>` and follows its retry
 schedule, maximum age and bounce as if it had been tried. A delivery that gets
-any reply, accepted or not, ends this. So a provider that is down holds one
+any reply, accepted or not, ends this. So a destination that is down holds one
 worker per node instead of all of them, and mail to other destinations keeps
 flowing. Suspended attempts are counted in
 `robin_queue_delivery_suspended_total`, and the node logs a warning when a
 destination stops responding and when it responds again.
+
+MX destinations are also grouped by mail provider: the registrable domain of the
+MX host their last delivery used, such as `outlook.com` for every domain hosted
+by Microsoft 365 or `google.com` for Google Workspace. Once deliveries to two of
+a provider's domains got no reply within a minute of each other, with none of
+its domains replying since, the provider is not responding: each node tries it
+with one delivery at a time, for whichever of its domains, and suspends attempts
+to all its other domains as above, until one of those deliveries gets a reply,
+however long each takes. So a provider that is down holds one worker
+per node however many domains it hosts, while one customer's dead server at a
+hosting provider fails only that customer's domain, and dead servers of
+unrelated customers, whose retries rarely fail within the same minute, rarely
+fail the hosting provider. Each node learns a domain's provider from its own
+deliveries to it, remembering up to 100,000 domains, so a domain it has not
+delivered to yet is tried once before it is grouped.
 
 Before the first delivery to it has failed, a destination that just went down
 can still hold every worker for up to one timeout. Setting

@@ -1,5 +1,6 @@
 package com.mimecast.robin.queue;
 
+import com.google.common.net.InternetDomainName;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.smtp.security.DistributedRedis;
 import com.mimecast.robin.smtp.security.SharedLimitStore;
@@ -9,6 +10,7 @@ import org.apache.logging.log4j.Logger;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
@@ -20,9 +22,16 @@ import java.util.Set;
  * <p>With a shared limit store the leases are shared by every node; while the store cannot be
  * reached, and without one, they are process-local.
  * <p>A destination whose last delivery got no reply from its server, not even its greeting, such
- * as a connection or greeting timeout, is failing: one delivery at a time tries it, on each node, and the other
- * attempts are suspended without being tried, until a delivery gets a reply. So a destination that
- * is down holds one worker, not all of them, whatever the concurrency limit.
+ * as a connection or greeting timeout, is failing: one delivery at a time tries it, on each node,
+ * and the other attempts are suspended without being tried, until a delivery gets a reply. So a
+ * destination that is down holds one worker, not all of them, whatever the concurrency limit.
+ * <p>Recipient domains are also grouped by mail provider, the registrable domain of the MX host
+ * their deliveries used, such as {@code outlook.com} for every domain hosted by Microsoft 365. A
+ * provider is failing once deliveries to two of its domains got no reply within a minute of each
+ * other, and none of its domains replied since; then it is tried by one delivery at a time too,
+ * whichever domain it is for, and stays failing while those get no reply. So a provider that is
+ * down holds one worker however many domains it hosts, while a single dead server at a provider
+ * fails only its own domain.
  */
 final class DestinationConcurrency {
     private static final Logger log = LogManager.getLogger(DestinationConcurrency.class);
@@ -31,17 +40,35 @@ final class DestinationConcurrency {
     private final int deferSeconds;
     private final SharedLimitStore shared;
     private final Map<String, Integer> active = new HashMap<>();
-    // Failing destinations, with their last delivery that got no reply.
+    // Failing destinations and providers, with their last delivery that got no reply.
     private final Map<String, Failure> failing = new HashMap<>();
-    // Deliveries trying failing destinations.
+    // Deliveries trying failing destinations and providers.
     private final Map<String, Integer> probing = new HashMap<>();
+    // The provider of each MX destination, learned from its deliveries, least recently used first.
+    private final Map<String, String> providers = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > MAX_PROVIDER_DESTINATIONS;
+        }
+    };
+    // Destinations of each provider whose last delivery got no reply, since it last replied, with when.
+    private final Map<String, Map<String, Long>> silent = new HashMap<>();
     private long nextSweep;
 
     // A destination not tried for this long is no longer remembered as failing.
     static final long FAILING_MEMORY_SECONDS = 3600;
     private static final long SWEEP_SECONDS = 60;
+    // Destinations whose provider is remembered.
+    static final int MAX_PROVIDER_DESTINATIONS = 100_000;
+    // Domains of a provider that must get no reply for the provider to be failing.
+    private static final int SILENT_DOMAINS_FOR_PROVIDER = 2;
+    // How close together those must get no reply: a provider that is down fails its domains at
+    // once, while dead servers of unrelated customers at a hosting provider fail them apart.
+    static final long SILENT_DOMAINS_WINDOW_SECONDS = 60;
 
     private record Failure(long since, String error) {}
+
+    // Whether a delivery got a reply from its server.
+    private enum Reply { ANSWERED, UNANSWERED, UNKNOWN }
 
     DestinationConcurrency(int maximum, int deferSeconds) {
         this(maximum, deferSeconds, null);
@@ -81,12 +108,24 @@ final class DestinationConcurrency {
         if (isExpired(item, now, maximumAge) || item.getPayload() == null || item.getPayload().getSession() == null) {
             return Optional.empty();
         }
-        for (String key : keys(item.getPayload())) {
+        for (String key : healthKeys(keys(item.getPayload()))) {
             if (isFailing(key, now) && probing.getOrDefault(key, 0) > 0) {
                 return Optional.of("451 4.4.1 Destination not responding: " + failing.get(key).error());
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * @return The destinations, and the providers of those whose provider is known.
+     */
+    private Set<String> healthKeys(Set<String> destinations) {
+        Set<String> keys = new LinkedHashSet<>(destinations);
+        for (String destination : destinations) {
+            String provider = providers.get(destination);
+            if (provider != null) keys.add(provider);
+        }
+        return keys;
     }
 
     private boolean isFailing(String key, long now) {
@@ -103,7 +142,7 @@ final class DestinationConcurrency {
             return Optional.of(new Lease(Set.of(), Set.of(), Set.of(), null));
         }
         Set<String> keys = keys(item.getPayload());
-        Set<String> probes = Set.copyOf(keys.stream().filter(key -> isFailing(key, now)).toList());
+        Set<String> probes = Set.copyOf(healthKeys(keys).stream().filter(key -> isFailing(key, now)).toList());
         if (maximum == 0) {
             return Optional.of(probe(keys, probes, Set.of(), null));
         }
@@ -134,51 +173,146 @@ final class DestinationConcurrency {
 
     /**
      * Records whether a delivery got a reply from its destination.
-     * <p>A delivery that failed without a reply marks its destinations failing; any other outcome
-     * means the server answered, and clears them.
+     * <p>A delivery that failed without a reply marks its destinations failing, and its provider
+     * once another of the provider's domains got no reply either; a delivery that got a reply
+     * clears both. A delivery that failed before reaching a server, such as on DNS, changes
+     * neither.
      */
     private synchronized void record(Set<String> destinations, RelayQueueWorkResult result, long now) {
         QueueMutation<RelaySession> outcome = result != null ? result.mutation() : null;
         if (outcome == null || destinations.isEmpty()) {
             return;
         }
-        boolean unanswered = unanswered(outcome);
+        learnProvider(destinations, outcome);
+        Reply reply = reply(outcome);
         if (now >= nextSweep) {
             // Forget destinations no longer tried, such as dead domains mail stopped going to.
             failing.values().removeIf(failure -> now - failure.since() >= FAILING_MEMORY_SECONDS);
+            silent.values().forEach(domains -> domains.values().removeIf(since -> now - since >= FAILING_MEMORY_SECONDS));
+            silent.values().removeIf(Map::isEmpty);
             nextSweep = now + SWEEP_SECONDS;
         }
         for (String key : destinations) {
-            if (unanswered) {
-                if (failing.put(key, new Failure(now, outcome.lastError())) == null) {
+            String provider = providers.get(key);
+            if (reply == Reply.UNANSWERED) {
+                boolean providerFailing = provider != null && recordSilent(provider, key, now, outcome.lastError());
+                if (failing.put(key, new Failure(now, outcome.lastError())) == null && !providerFailing) {
                     log.warn("Queue destination {} is not responding ({}); it is tried by one delivery at a time "
                             + "until one gets a reply, and other attempts wait for their next retry", key,
                             outcome.lastError());
                 }
-            } else if (failing.remove(key) != null) {
-                log.info("Queue destination {} is responding again", key);
+            } else if (reply == Reply.ANSWERED) {
+                if (failing.remove(key) != null) {
+                    log.info("Queue destination {} is responding again", key);
+                }
+                if (provider != null) {
+                    silent.remove(provider);
+                    if (failing.remove(provider) != null) {
+                        log.info("Mail provider {} is responding again", provider);
+                    }
+                }
             }
         }
     }
 
     /**
-     * Checks whether a delivery failed without its server replying at all.
-     * <p>Its reason is a {@code 101} connection error and the session holds no reply, not even the
-     * greeting: a connection error after the server replied, such as a reset or a read timeout
-     * while sending a large message, says nothing about the destination being down.
+     * Records a provider's domain that got no reply.
+     * <p>One already failing stays failing: only one delivery at a time tries it then, and one
+     * waiting on several dead MX hosts takes over a minute, so its domains no longer get no reply
+     * within a minute of each other.
+     *
+     * @return True if the provider is failing.
      */
-    private static boolean unanswered(QueueMutation<RelaySession> outcome) {
-        if (outcome.type() == QueueMutationType.ACK || outcome.lastError() == null
-                || !outcome.lastError().startsWith("101 ")) {
+    private boolean recordSilent(String provider, String destination, long now, String error) {
+        if (isFailing(provider, now)) {
+            failing.put(provider, new Failure(now, error));
+            return true;
+        }
+        Map<String, Long> domains = silent.computeIfAbsent(provider, ignored -> new LinkedHashMap<>());
+        domains.remove(destination);
+        domains.values().removeIf(since -> now - since >= SILENT_DOMAINS_WINDOW_SECONDS);
+        domains.put(destination, now);
+        while (domains.size() > SILENT_DOMAINS_FOR_PROVIDER) {
+            domains.remove(domains.keySet().iterator().next());
+        }
+        if (domains.size() < SILENT_DOMAINS_FOR_PROVIDER) {
             return false;
         }
+        if (failing.put(provider, new Failure(now, error)) == null) {
+            log.warn("Mail provider {} is not responding ({}): its domains {} got no reply. It is tried by one "
+                    + "delivery at a time until one gets a reply, and other attempts to its domains wait for their "
+                    + "next retry", provider, error, domains.keySet());
+        }
+        return true;
+    }
+
+    /**
+     * Learns the provider of an MX destination from the MX host its delivery used.
+     */
+    private void learnProvider(Set<String> destinations, QueueMutation<RelaySession> outcome) {
         RelaySession relay = outcome.item() != null ? outcome.item().getPayload() : null;
-        return relay == null || relay.getSession() == null
-                || relay.getSession().getSessionTransactionList().getTransactions().stream()
-                .allMatch(Transaction::isError);
+        if (relay == null || relay.getSession() == null || !"mx".equalsIgnoreCase(relay.getProtocol())) {
+            return;
+        }
+        String host = relay.getSession().getFriendRdns();
+        if (host == null || host.isBlank()) {
+            return;
+        }
+        String provider = "mx-provider:" + provider(host);
+        for (String destination : destinations) {
+            if (destination.startsWith("mx-domain:")) {
+                providers.put(destination, provider);
+            }
+        }
+    }
+
+    /**
+     * Gets the provider of an MX host: its registrable domain, or the host itself when it has none.
+     */
+    static String provider(String host) {
+        String name = host.trim().toLowerCase(Locale.ROOT);
+        while (name.endsWith(".")) name = name.substring(0, name.length() - 1);
+        try {
+            InternetDomainName domain = InternetDomainName.from(name);
+            if (domain.isUnderPublicSuffix()) {
+                return domain.topPrivateDomain().toString();
+            }
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            // Not a domain name: the host stands for itself.
+        }
+        return name;
+    }
+
+    /**
+     * Checks whether a delivery got a reply from its server.
+     * <p>It got none when its reason is a {@code 101} connection error and the session holds no
+     * reply, not even the greeting: a connection error after the server replied, such as a reset or
+     * a read timeout while sending a large message, says nothing about the destination being down.
+     * A failure before reaching any server, such as on DNS, says nothing either way.
+     */
+    private static Reply reply(QueueMutation<RelaySession> outcome) {
+        if (outcome.type() == QueueMutationType.ACK) {
+            return Reply.ANSWERED;
+        }
+        RelaySession relay = outcome.item() != null ? outcome.item().getPayload() : null;
+        if (relay != null && relay.getSession() != null) {
+            var transactions = relay.getSession().getSessionTransactionList();
+            boolean replied = !transactions.getEnvelopes().isEmpty() || transactions.getTransactions().stream()
+                    .anyMatch(transaction -> !"DNS".equals(transaction.getCommand()) && !isConnectionError(transaction));
+            if (replied) {
+                return Reply.ANSWERED;
+            }
+        }
+        return outcome.lastError() != null && outcome.lastError().startsWith("101 ") ? Reply.UNANSWERED : Reply.UNKNOWN;
+    }
+
+    private static boolean isConnectionError(Transaction transaction) {
+        return transaction.getResponse() != null && transaction.getResponse().startsWith("101 ");
     }
 
     synchronized int failingDestinations() { return failing.size(); }
+
+    synchronized boolean isFailing(String key) { return failing.containsKey(key); }
 
     static boolean isExpired(QueueItem<RelaySession> item, long now, long maximumAge) {
         return maximumAge > 0 && now - item.getCreatedAtEpochSeconds() >= maximumAge;
