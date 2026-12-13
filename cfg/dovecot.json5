@@ -123,8 +123,9 @@
   // If all retries fail it will still result in a bounce.
   failureBehaviour: "retry",
 
-  // Maximum retry count (default: 10).
-  maxRetryCount: 10,
+  // Retry count for mail queued for LDA delivery (Default: queue retry.totalRetries). Unset, it
+  // follows the retry schedule, so mail is given up at retry.maxAgeSeconds.
+  // maxRetryCount: 168,
 
   // Mail proxy authentication endpoint (GET /mail/proxy-auth on the API port).
   // Lets an nginx mail proxy (auth_http) front an IMAP/POP3 server that does not resolve aliases,

@@ -430,33 +430,46 @@ Robin checks available disk space before MapDB startup, during queue housekeepin
 
 Retry backoff configuration controls how the wait time between relay attempts grows. Uses geometric progression backoff.
 
+[RFC 5321 section 4.5.4.1](https://www.rfc-editor.org/rfc/rfc5321#section-4.5.4.1) asks for
+retries at least 30 minutes apart, while noting that variable strategies do better, and for mail to
+be given up after at least four to five days. The defaults keep the five days and retry hourly,
+but retry sooner at first, after 5, 10, 20 and 40 minutes, as common MTAs do, so short outages and
+greylisting cost little delay.
+
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `retry.totalRetries` | Integer | 30 | Total number of retries before permanent failure |
-| `retry.firstWaitMinutes` | Integer | 1 | Initial wait time in minutes for the first retry |
-| `retry.growthFactor` | Double | 1.2 | Growth factor for exponential backoff (multiplier per retry) |
-| `retry.maxWaitSeconds` | Integer | 14400 | Positive upper bound on the final retry wait |
-| `retry.jitterFraction` | Double | 0 | Symmetric randomized fraction, at least zero and less than one |
-| `retry.maxAgeSeconds` | Integer | 0 | Maximum durable queue age; zero retains legacy count-only expiry |
+| `retry.totalRetries` | Integer | 168 | Total number of retries before permanent failure |
+| `retry.firstWaitMinutes` | Integer | 5 | Initial wait time in minutes for the first retry |
+| `retry.growthFactor` | Double | 2.0 | Growth factor for exponential backoff (multiplier per retry) |
+| `retry.maxWaitSeconds` | Integer | 3600 | Positive upper bound on the final retry wait |
+| `retry.jitterFraction` | Double | 0.2 | Symmetric randomized fraction, at least zero and less than one |
+| `retry.maxAgeSeconds` | Integer | 432000 | Maximum durable queue age (five days); zero leaves only the retry counts |
+| `relay.maxRetryCount` | Integer | `retry.totalRetries` | Retries of each outbound relay item, in `relay.json5`; recorded when mail is queued |
+| `dovecot.maxRetryCount` | Integer | `retry.totalRetries` | Retries of mail queued for Dovecot LDA delivery, in `dovecot.json5`; recorded when mail is queued |
+| `stalwart.maxRetryCount` | Integer | `retry.totalRetries` | Retries of mail queued for Stalwart delivery, in `stalwart.json5`; recorded when mail is queued |
 
 **Formula:** `wait_seconds = firstWaitMinutes * 60 * (growthFactor ^ (retryCount - 1))`,
 calculated at second precision. The base is capped, jittered uniformly within
 `1 +/- jitterFraction`, then capped again and rounded to at least one second.
 
-**Example wait times** (with default configuration):
-- Retry 1: 1.00 minutes
-- Retry 2: 1.20 minutes
-- Retry 3: 1.44 minutes
-- Retry 4: 1.73 minutes
-- Retry 5: 2.07 minutes
-- Retry 30: 11,869 seconds (about 198 minutes)
+**Example wait times** (with default configuration, before jitter):
+- Retry 1: 5 minutes
+- Retry 2: 10 minutes
+- Retry 3: 20 minutes
+- Retry 4: 40 minutes
+- Retry 5 and later: 1 hour
 
-For a five-day production lifetime, explicitly set `retry.maxAgeSeconds: 432000`,
-`retry.maxWaitSeconds: 3600`, `retry.jitterFraction: 0.2`, `retry.growthFactor: 1.5`,
-and raise **both** `retry.totalRetries` and `relay.maxRetryCount` to `1000`.
-Protocol-specific mailbox retry caps remain independently applicable.
-Legacy defaults retain 30 retries and no age limit; merely setting the age does
-not override a smaller retry-count budget.
+Mail is given up by whichever comes first: `retry.maxAgeSeconds`, `retry.totalRetries`
+or the item's `relay.maxRetryCount`. Keep `retry.totalRetries` above what the age
+allows, as the default does (168 retries are about a week of hourly retries, more
+than five days even at the shortest jittered waits), so mail is given up at its
+age and a long outage does not use the count up first; `relay.maxRetryCount`
+follows it unless set, and if set, must be as high. Attempts suspended while a
+destination does not answer count as retries too. `relay.maxRetryCount` is
+recorded with each item when it is queued, so items queued under an older value
+keep it. `dovecot.maxRetryCount` and `stalwart.maxRetryCount` take its place for
+mail queued for Dovecot LDA and Stalwart delivery, and follow
+`retry.totalRetries` the same way.
 
 Age is measured from the queue's persisted creation timestamp across retries
 and restarts. A job at or beyond its limit expires before another network attempt,
@@ -513,9 +526,12 @@ reset its original age.
   maxDequeuePerTick: 10,
 
   retry: {
-    totalRetries: 30,
-    firstWaitMinutes: 1,
-    growthFactor: 1.2
+    totalRetries: 168,
+    firstWaitMinutes: 5,
+    growthFactor: 2.0,
+    maxWaitSeconds: 3600,
+    jitterFraction: 0.2,
+    maxAgeSeconds: 432000
   },
 
   queueMapDB: {
@@ -534,9 +550,12 @@ reset its original age.
   maxDequeuePerTick: 10,
 
   retry: {
-    totalRetries: 30,
-    firstWaitMinutes: 1,
-    growthFactor: 1.2
+    totalRetries: 168,
+    firstWaitMinutes: 5,
+    growthFactor: 2.0,
+    maxWaitSeconds: 3600,
+    jitterFraction: 0.2,
+    maxAgeSeconds: 432000
   },
 
   queueMapDB: {
@@ -560,9 +579,12 @@ reset its original age.
   maxDequeuePerTick: 10,
 
   retry: {
-    totalRetries: 30,
-    firstWaitMinutes: 1,
-    growthFactor: 1.2
+    totalRetries: 168,
+    firstWaitMinutes: 5,
+    growthFactor: 2.0,
+    maxWaitSeconds: 3600,
+    jitterFraction: 0.2,
+    maxAgeSeconds: 432000
   },
 
   queueMapDB: {
@@ -586,9 +608,12 @@ reset its original age.
   maxDequeuePerTick: 10,
 
   retry: {
-    totalRetries: 30,
-    firstWaitMinutes: 1,
-    growthFactor: 1.2
+    totalRetries: 168,
+    firstWaitMinutes: 5,
+    growthFactor: 2.0,
+    maxWaitSeconds: 3600,
+    jitterFraction: 0.2,
+    maxAgeSeconds: 432000
   },
 
   queueMapDB: {
@@ -613,9 +638,12 @@ reset its original age.
   maxDequeuePerTick: 10,
 
   retry: {
-    totalRetries: 30,
-    firstWaitMinutes: 1,
-    growthFactor: 1.2
+    totalRetries: 168,
+    firstWaitMinutes: 5,
+    growthFactor: 2.0,
+    maxWaitSeconds: 3600,
+    jitterFraction: 0.2,
+    maxAgeSeconds: 432000
   },
 
   queueMapDB: {
@@ -640,9 +668,12 @@ reset its original age.
   maxDequeuePerTick: 10,
 
   retry: {
-    totalRetries: 30,
-    firstWaitMinutes: 1,
-    growthFactor: 1.2
+    totalRetries: 168,
+    firstWaitMinutes: 5,
+    growthFactor: 2.0,
+    maxWaitSeconds: 3600,
+    jitterFraction: 0.2,
+    maxAgeSeconds: 432000
   },
 
   queueMapDB: {
@@ -667,9 +698,12 @@ reset its original age.
   maxDequeuePerTick: 10,
 
   retry: {
-    totalRetries: 30,
-    firstWaitMinutes: 1,
-    growthFactor: 1.2
+    totalRetries: 168,
+    firstWaitMinutes: 5,
+    growthFactor: 2.0,
+    maxWaitSeconds: 3600,
+    jitterFraction: 0.2,
+    maxAgeSeconds: 432000
   },
 
   concurrencyScale: 32,

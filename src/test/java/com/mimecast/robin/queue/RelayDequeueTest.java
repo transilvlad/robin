@@ -196,9 +196,45 @@ class RelayDequeueTest {
         RelaySession relaySession = new RelaySession(session);
         relaySession.bumpRetryCount();
 
-        long currentTime = Instant.now().getEpochSecond() + 120;
+        // Past the first retry's 5 minute wait with its most jitter.
+        long currentTime = Instant.now().getEpochSecond() + 360;
 
         assertTrue(relayDequeue.isReadyForRetry(relaySession, currentTime));
+    }
+
+    @Test
+    void anUnsetRelayRetryCountFollowsTheRetrySchedule() {
+        var server = Config.getServer().getMap();
+        Object queue = server.put("queue", java.util.Map.of("retry", java.util.Map.of("totalRetries", 500L)));
+        Object relay = server.put("relay", java.util.Map.of());
+        try {
+            assertEquals(500, new RelaySession(createTestSession()).getMaxRetryCount());
+            server.put("relay", java.util.Map.of("maxRetryCount", 40L));
+            assertEquals(40, new RelaySession(createTestSession()).getMaxRetryCount());
+        } finally {
+            if (queue == null) server.remove("queue"); else server.put("queue", queue);
+            if (relay == null) server.remove("relay"); else server.put("relay", relay);
+        }
+    }
+
+    @Test
+    void unsetMailboxRetryCountsFollowTheRetrySchedule() {
+        var server = Config.getServer().getMap();
+        Object queue = server.put("queue", java.util.Map.of("retry", java.util.Map.of("totalRetries", 500L)));
+        Object dovecot = server.put("dovecot", java.util.Map.of());
+        Object stalwart = server.put("stalwart", java.util.Map.of());
+        try {
+            assertEquals(500, new RelaySession(createTestSession()).setProtocol("dovecot-lda").getMaxRetryCount());
+            assertEquals(500, new RelaySession(createTestSession()).setProtocol("stalwart-direct").getMaxRetryCount());
+            server.put("dovecot", java.util.Map.of("maxRetryCount", 40L));
+            server.put("stalwart", java.util.Map.of("maxRetryCount", 30L));
+            assertEquals(40, new RelaySession(createTestSession()).setProtocol("dovecot-lda").getMaxRetryCount());
+            assertEquals(30, new RelaySession(createTestSession()).setProtocol("stalwart-direct").getMaxRetryCount());
+        } finally {
+            if (queue == null) server.remove("queue"); else server.put("queue", queue);
+            if (dovecot == null) server.remove("dovecot"); else server.put("dovecot", dovecot);
+            if (stalwart == null) server.remove("stalwart"); else server.put("stalwart", stalwart);
+        }
     }
 
     @Test

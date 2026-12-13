@@ -25,17 +25,21 @@
 
   // Retry backoff configuration for message relay attempts.
   // Uses second-precision geometric progression, capped after jitter.
+  // Waits of 5, 10, 20 and 40 minutes, then hourly, until mail is five days old (RFC 5321 4.5.4.1).
   retry: {
-    // Total number of retries before permanent failure (default: 30).
-    totalRetries: 30,
-    // Initial wait time in minutes for the first retry (default: 1).
-    firstWaitMinutes: 1,
-    // Growth factor for exponential backoff (default: 1.2, meaning 20% increase per retry).
-    growthFactor: 1.2,
-    maxWaitSeconds: 14400,
-    jitterFraction: 0.0,
-    // Legacy count-only lifetime. Production: 432000 (five days) plus high retry caps.
-    maxAgeSeconds: 0
+    // Total number of retries before permanent failure (default: 168). Keep relay.maxRetryCount as
+    // high, and both above what maxAgeSeconds allows, so age gives mail up, not a count.
+    totalRetries: 168,
+    // Initial wait time in minutes for the first retry (default: 5).
+    firstWaitMinutes: 5,
+    // Growth factor for exponential backoff (default: 2.0, doubling each wait).
+    growthFactor: 2.0,
+    // Longest wait between retries in seconds (default: 3600).
+    maxWaitSeconds: 3600,
+    // Each wait is spread randomly by this fraction either way (default: 0.2).
+    jitterFraction: 0.2,
+    // Age in seconds after which mail is given up (default: 432000, five days; 0 for count only).
+    maxAgeSeconds: 432000
   },
 
   // Disk-space guard for durable message and queue writes.

@@ -14,28 +14,25 @@ import java.util.concurrent.ThreadLocalRandom;
  *     wait_seconds = firstWaitMinutes * 60 * (growthFactor ^ (retry_count - 1))
  * </pre>
  * <p>Configuration is read from the queue configuration file (queue.json5) under the "retry" key.
- * Default values are:
+ * The defaults give mail up when it is five days old, as RFC 5321 section 4.5.4.1 advises, retrying
+ * soon at first, for short outages and greylisting, then hourly:
  * <ul>
- *     <li>Total retries: 30</li>
- *     <li>Initial wait time: 1 minute</li>
- *     <li>Growth factor: 1.2</li>
+ *     <li>Total retries: 168, more than five days of hourly retries</li>
+ *     <li>Initial wait time: 5 minutes</li>
+ *     <li>Growth factor: 2.0</li>
+ *     <li>Longest wait: 1 hour</li>
+ *     <li>Jitter: 20%, so retries after an outage are spread out</li>
+ *     <li>Maximum age: 5 days</li>
  * </ul>
  * <p>Characteristics:
  * <ul>
  *     <li>Wait times increase geometrically</li>
- *     <li>Wait time for the first retry: 1 minute (default)</li>
  *     <li>Waits are bounded by maxWaitSeconds, including configured jitter.</li>
  *     <li>Queue age is independently bounded when maxAgeSeconds is enabled.</li>
  *     <li>After reaching the maximum number of retries, the method returns -1 to indicate no further retries.</li>
  * </ul>
- * <p>Example wait times for the first few retries (with default configuration):
- * <ul>
- *     <li>Retry 1: 1.00 minutes</li>
- *     <li>Retry 2: 1.20 minutes</li>
- *     <li>Retry 3: 1.44 minutes</li>
- *     <li>Retry 4: 1.73 minutes</li>
- *     <li>Retry 5: 2.07 minutes</li>
- * </ul>
+ * <p>Wait times before jitter with the default configuration: 5, 10, 20 and 40 minutes, then 1 hour
+ * for every later retry.
  * <p>Example usage:
  * <pre>
  *     int waitTime = RetryScheduler.getNextRetry(currentRetryCount);

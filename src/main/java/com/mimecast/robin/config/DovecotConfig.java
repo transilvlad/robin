@@ -196,13 +196,14 @@ public class DovecotConfig extends BasicConfig {
     public String getFailureBehaviour() { return getStringProperty("failureBehaviour", "retry"); }
 
     /**
-     * Gets maximum retry count for outbound relay.
-     * <p>
-     * Applies to both LDA and LMTP backends.
+     * Gets maximum retry count for mail queued for LDA delivery.
      *
-     * @return Maximum retry count (default: 10).
+     * @param defaultCount Retry count to use when none is configured.
+     * @return Maximum retry count.
      */
-    public int getMaxRetryCount() { return Math.toIntExact(getLongProperty("maxRetryCount", 10L)); }
+    public int getMaxRetryCount(int defaultCount) {
+        return Math.toIntExact(getLongProperty("maxRetryCount", (long) defaultCount));
+    }
 
     /**
      * Checks if Dovecot socket authentication backend is enabled.

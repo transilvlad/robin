@@ -71,8 +71,8 @@ public class StalwartConfig extends BasicConfig {
         return getStringProperty("failureBehaviour", "retry");
     }
 
-    public int getMaxRetryCount() {
-        return Math.toIntExact(getLongProperty("maxRetryCount", 10L));
+    public int getMaxRetryCount(int defaultCount) {
+        return Math.toIntExact(getLongProperty("maxRetryCount", (long) defaultCount));
     }
 
     public String getInboxMailboxId() {

@@ -17,7 +17,10 @@
   maxConcurrentRequests: 32,
 
   failureBehaviour: "retry",
-  maxRetryCount: 10,
+
+  // Retry count for queued mail (Default: queue retry.totalRetries). Unset, it follows the retry
+  // schedule, so mail is given up at retry.maxAgeSeconds.
+  // maxRetryCount: 168,
 
   // Stalwart uses Inbox mailbox id 0 internally.
   inboxMailboxId: "0"

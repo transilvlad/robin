@@ -15,18 +15,35 @@ public class RetryConfig extends BasicConfig {
 
     /**
      * Default total number of retries.
+     * <p>More than the default age allows even at the shortest jittered waits, so mail is given up
+     * when it is five days old, as RFC 5321 advises, not when a count runs out first.
      */
-    public static final int DEFAULT_TOTAL_RETRIES = 30;
+    public static final int DEFAULT_TOTAL_RETRIES = 168;
 
     /**
      * Default initial wait time in minutes.
      */
-    public static final int DEFAULT_FIRST_WAIT_MINUTES = 1;
+    public static final int DEFAULT_FIRST_WAIT_MINUTES = 5;
 
     /**
      * Default growth factor for geometric progression.
      */
-    public static final double DEFAULT_GROWTH_FACTOR = 1.2;
+    public static final double DEFAULT_GROWTH_FACTOR = 2.0;
+
+    /**
+     * Default longest wait between retries in seconds.
+     */
+    public static final long DEFAULT_MAX_WAIT_SECONDS = 3600L;
+
+    /**
+     * Default jitter fraction applied to each wait.
+     */
+    public static final double DEFAULT_JITTER_FRACTION = 0.2;
+
+    /**
+     * Default age in seconds after which mail is given up: five days.
+     */
+    public static final long DEFAULT_MAX_AGE_SECONDS = 432000L;
 
     /**
      * Constructs a new RetryConfig instance with given map.
@@ -74,17 +91,19 @@ public class RetryConfig extends BasicConfig {
     }
 
     public int getMaxWaitSeconds() {
-        return Math.toIntExact(getLongProperty("maxWaitSeconds", 14400L));
+        return Math.toIntExact(getLongProperty("maxWaitSeconds", DEFAULT_MAX_WAIT_SECONDS));
     }
 
     public double getJitterFraction() {
-        return getDoubleProperty("jitterFraction", 0.0);
+        return getDoubleProperty("jitterFraction", DEFAULT_JITTER_FRACTION);
     }
 
     /**
-     * Zero preserves the legacy retry-count-only lifetime.
+     * Gets the age after which mail is given up, from when it was queued.
+     *
+     * @return Maximum age in seconds; zero leaves only the retry count to give mail up.
      */
     public long getMaxAgeSeconds() {
-        return getLongProperty("maxAgeSeconds", 0L);
+        return getLongProperty("maxAgeSeconds", DEFAULT_MAX_AGE_SECONDS);
     }
 }

@@ -106,8 +106,9 @@
   // Behaviour on email delivery failure: "retry" (default) or "bounce".
   // "retry" will attempt to redeliver later; "bounce" will send a bounce message to the sender.
   // If all retries fail it will still result in a bounce.
-  failureBehaviour: "retry",
+  failureBehaviour: "retry"
 
-  // Maximum retry count (default: 10).
-  maxRetryCount: 10
+  // Retry count for mail queued for LDA delivery (Default: queue retry.totalRetries). Unset, it
+  // follows the retry schedule, so mail is given up at retry.maxAgeSeconds.
+  // maxRetryCount: 168
 }

@@ -77,9 +77,9 @@ public class RelaySession implements Serializable {
         this.createTime = createTime;
         this.session = session;
 
-        // Default to relay config value.
+        // Default to relay config value, or as many retries as the queue's retry schedule allows.
         this.maxRetryCount = Math.toIntExact(
-            Config.getServer().getRelay().getLongProperty("maxRetryCount", 30L)
+            Config.getServer().getRelay().getLongProperty("maxRetryCount", (long) RetryScheduler.getTotalRetries())
         );
     }
 
@@ -138,7 +138,7 @@ public class RelaySession implements Serializable {
     }
 
     /**
-     * Sets protocol and updates maxRetryCount if DOVECOT-LDA.
+     * Sets protocol and updates maxRetryCount if DOVECOT-LDA or STALWART-DIRECT.
      *
      * @param protocol Protocol.
      * @return Self.
@@ -147,9 +147,9 @@ public class RelaySession implements Serializable {
         this.protocol = protocol;
 
         if ("dovecot-lda".equalsIgnoreCase(protocol)) {
-            this.maxRetryCount = Config.getServer().getDovecot().getMaxRetryCount();
+            this.maxRetryCount = Config.getServer().getDovecot().getMaxRetryCount(RetryScheduler.getTotalRetries());
         } else if ("stalwart-direct".equalsIgnoreCase(protocol)) {
-            this.maxRetryCount = Config.getServer().getStalwart().getMaxRetryCount();
+            this.maxRetryCount = Config.getServer().getStalwart().getMaxRetryCount(RetryScheduler.getTotalRetries());
         }
         return this;
     }

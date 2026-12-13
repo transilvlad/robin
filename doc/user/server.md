@@ -897,8 +897,7 @@ Example dovecot.json5 configuration:
   },
   inlineSaveMaxAttempts: 2,
   inlineSaveRetryDelay: 3,
-  failureBehaviour: "retry",
-  maxRetryCount: 10
+  failureBehaviour: "retry"
 }
 ```
 
