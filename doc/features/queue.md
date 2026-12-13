@@ -73,6 +73,8 @@ sharing its Redis shares each destination's limit: a delivery holds a slot in
 Redis that its node renews, and a stopped node's slots are freed after
 `leaseSeconds` (default `60`). While that Redis cannot be reached, each node
 falls back to its own limit, see [DoS protection](dos-protection.md#sharing-limits-between-nodes).
+Deliveries a node started meanwhile hold no slot in Redis, so once it is back
+they still count against the limit on that node until they end.
 Without it, limits are process-local.
 
 ### Destinations that do not answer
@@ -107,10 +109,19 @@ fail the hosting provider. Each node learns a domain's provider from its own
 deliveries to it, remembering up to 100,000 domains, so a domain it has not
 delivered to yet is tried once before it is grouped.
 
-Before the first delivery to it has failed, a destination that just went down
-can still hold every worker for up to one timeout. Setting
-`maxConcurrentPerDestination` also bounds that, at the cost of capping
-deliveries to a single relay host or smarthost.
+A destination that just went down cannot hold every worker before its first
+delivery has failed either. Deliveries started over a second after a
+destination's last reply, a greeting to one still running included, wait on it
+until it replies again, and at most `queue.maxSilentDestinationShare` of
+`workerThreads` (default `0.5`, at least one worker; `1` removes the bound) may
+wait on one destination, counting a provider's domains together once known.
+Attempts past that are deferred like saturated ones, without a delivery attempt
+or a retry. A destination that keeps answering, such as a single relay host or
+smarthost, is not bounded, and neither are LMTP, Dovecot LDA and Stalwart
+deliveries, which do not report their server's replies as they come. Slow deliveries that got their greeting, such as
+large messages, do not wait on it, so they neither hold it back nor keep it
+unbounded once it stops answering. After a quiet spell, a burst to it larger
+than the share waits up to `destinationDeferSeconds` for its first greeting.
 
 Limits are not per-IP Internet-MX limits across unrelated domains. They do not add destination-aware database claiming: saturated
 rows are claimed then rescheduled. Large-backlog fairness and database throughput
@@ -130,7 +141,9 @@ keep the timeout well above a few seconds; a node that stalls for longer than
 the timeout can still lose its claim, and the item can then be delivered twice.
 A delivery still running after `queue.maxDeliverySeconds` (default `3600`) is
 treated as hung: its claim is no longer extended, so once it expires another
-worker can deliver the item.
+worker can deliver the item. If it was trying a destination that does not
+answer, it is treated as failed, and the next attempt to that destination tries
+it instead of being suspended.
 
 A retry or dead-letter outcome is committed only while the item is still
 claimed under the claim the worker took. When that claim has expired, or the

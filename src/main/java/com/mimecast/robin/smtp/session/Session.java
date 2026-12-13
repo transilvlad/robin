@@ -269,6 +269,12 @@ public class Session implements Serializable, Cloneable {
     private final transient Map<ProxyRule, ProxyEmailDelivery> proxyConnections = new HashMap<>();
 
     /**
+     * Called when a server first replies to a connection, such as with its greeting.
+     * <p>This is transient and not serialized.
+     */
+    private transient Runnable replyListener;
+
+    /**
      * SessionTransactionList instance.
      */
     private SessionTransactionList sessionTransactionList = new SessionTransactionList();
@@ -686,6 +692,26 @@ public class Session implements Serializable, Cloneable {
      */
     public Session setFriendRdns(String friendRdns) {
         this.friendRdns = friendRdns;
+        return this;
+    }
+
+    /**
+     * Gets the listener called when a server first replies to a connection.
+     *
+     * @return Listener, or null.
+     */
+    public Runnable getReplyListener() {
+        return replyListener;
+    }
+
+    /**
+     * Sets the listener called when a server first replies to a connection, such as with its greeting.
+     *
+     * @param replyListener Listener, or null.
+     * @return Self.
+     */
+    public Session setReplyListener(Runnable replyListener) {
+        this.replyListener = replyListener;
         return this;
     }
 

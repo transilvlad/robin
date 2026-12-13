@@ -115,6 +115,31 @@ class DestinationConcurrencyTest {
     }
 
     @Test
+    void aHungDeliveryTryingAFailingDestinationStopsHoldingItAfterMaxDeliverySeconds() {
+        var limits = new DestinationConcurrency(0, 5, null, 0, 600);
+        var dead = item("mx", "dead.example");
+        deliver(limits, dead, "101 Connect timed out", 1000);
+        var hung = limits.tryAcquire(dead, 1001, 0).orElseThrow();
+        assertTrue(limits.suspension(dead, 1600, 0).isPresent(), "Held until maxDeliverySeconds");
+
+        assertTrue(limits.suspension(dead, 1601, 0).isEmpty(), "Then the next attempt tries it");
+        assertTrue(limits.isFailing("mx-domain:dead.example"), "The hung delivery counts as failed");
+        try (var next = limits.tryAcquire(dead, 1601, 0).orElseThrow()) {
+            assertTrue(limits.suspension(dead, 1602, 0).isPresent(), "The next attempt is the one trying it");
+            hung.close();
+            assertTrue(limits.suspension(dead, 1602, 0).isPresent(), "The hung delivery ending changes nothing");
+        }
+        assertTrue(limits.suspension(dead, 1603, 0).isEmpty());
+        // Remembered as failing from when the hung delivery was given up, not from its last failure.
+        assertTrue(limits.isFailing("mx-domain:dead.example"));
+        assertTrue(limits.suspension(dead, 1000 + DestinationConcurrency.FAILING_MEMORY_SECONDS + 1, 0).isEmpty());
+        try (var probe = limits.tryAcquire(dead, 1000 + DestinationConcurrency.FAILING_MEMORY_SECONDS + 1, 0)
+                .orElseThrow()) {
+            assertTrue(limits.suspension(dead, 1000 + DestinationConcurrency.FAILING_MEMORY_SECONDS + 1, 0).isPresent());
+        }
+    }
+
+    @Test
     void aDestinationIsFailingOnlyWhileItsDeliveriesGetNoReply() {
         var limits = new DestinationConcurrency(1, 5);
         var dead = item("mx", "dead.example");
@@ -226,7 +251,7 @@ class DestinationConcurrencyTest {
 
     @Test
     void aProviderStaysFailingWhileTheDeliveriesTryingItOneAtATimeGetNoReply() {
-        for (var limits : List.of(new DestinationConcurrency(0, 5))) {
+        for (var limits : List.of(new DestinationConcurrency(0, 5), new DestinationConcurrency(1, 5, new SlowStore()))) {
             var a = hosted("a.example", "a-example.mail.protection.outlook.com");
             var b = hosted("b.example", "b-example.mail.protection.outlook.com");
             var c = hosted("c.example", "c-example.mail.protection.outlook.com");
@@ -263,6 +288,158 @@ class DestinationConcurrencyTest {
                 .addTransaction("DNS", "451 4.4.3 Temporary DNS failure", true);
         deliver(limits, unresolved, "451 4.4.3 Temporary DNS failure", 1001);
         assertFalse(limits.isFailing("mx-domain:new.example"));
+    }
+
+    @Test
+    void aDestinationGivingNoReplyTakesAtMostItsShareOfWorkersBeforeAnyDeliveryFails() {
+        var limits = new DestinationConcurrency(0, 5, null, 2);
+        var first = limits.tryAcquire(item("mx", "silent.example"), 1000, 0).orElseThrow();
+        var second = limits.tryAcquire(item("mx", "silent.example"), 1000, 0).orElseThrow();
+        assertTrue(limits.tryAcquire(item("mx", "silent.example"), 1001, 0).isEmpty(), "Deferred, not tried");
+        assertEquals("Destination not replying yet", limits.deferReason(item("mx", "silent.example")));
+        try (var other = limits.tryAcquire(item("mx", "other.example"), 1001, 0).orElseThrow()) {
+            assertNotNull(other, "Other destinations keep their workers");
+        }
+
+        first.record(outcome(item("mx", "silent.example"), null), 1002);
+        first.close();
+        try (var third = limits.tryAcquire(item("mx", "silent.example"), 1002, 0).orElseThrow()) {
+            assertNotNull(third, "A reply lifts the bound for the deliveries started before it");
+        }
+        second.close();
+    }
+
+    @Test
+    void aBusyDestinationThatStopsAnsweringTakesAtMostItsShareOfWorkers() {
+        var limits = new DestinationConcurrency(0, 5, null, 2);
+        var relay = item("mx", "busy.example");
+        var large = limits.tryAcquire(relay, 1000, 0).orElseThrow();
+        deliver(limits, relay, null, 1001);
+
+        // It stops answering while the large message started before its last reply is still sent.
+        var first = limits.tryAcquire(relay, 1005, 0).orElseThrow();
+        var second = limits.tryAcquire(relay, 1005, 0).orElseThrow();
+        assertTrue(limits.tryAcquire(relay, 1005, 0).isEmpty(), "Deferred, not tried");
+        assertEquals("Destination not replying yet", limits.deferReason(relay));
+        large.close();
+        first.close();
+        second.close();
+    }
+
+    @Test
+    void aDeliveryThatWaitedForAWorkerWaitsOnItsDestinationFromWhenItBegins() {
+        var limits = new DestinationConcurrency(0, 5, null, 2);
+        var relay = item("mx", "busy.example");
+        // Admitted while every worker is busy, then the destination replies to another delivery.
+        var waited = limits.tryAcquire(relay, 1000, 0).orElseThrow();
+        deliver(limits, relay, null, 1001);
+
+        waited.begin(1010);
+        try (var other = limits.tryAcquire(relay, 1010, 0).orElseThrow()) {
+            assertTrue(limits.tryAcquire(relay, 1010, 0).isEmpty(),
+                    "Begun after the reply and given none since, it waits on its destination");
+        }
+        waited.close();
+        assertTrue(limits.tryAcquire(relay, 1010, 0).isPresent());
+    }
+
+    @Test
+    void aReplyFromAnEarlierServerOfTheDeliveryIsAReply() {
+        var limits = new DestinationConcurrency(0, 5);
+        var relay = item("mx", "busy.example");
+        try (var lease = limits.tryAcquire(relay, 1000, 0).orElseThrow()) {
+            lease.listen(relay);
+            // The first MX greets with 421, the next one times out.
+            relay.getPayload().getSession().getReplyListener().run();
+            lease.record(outcome(relay, "101 Connect timed out"), 1001);
+        }
+        assertFalse(limits.isFailing("mx-domain:busy.example"));
+        assertEquals(0, limits.failingDestinations());
+    }
+
+    @Test
+    void slowDeliveriesWhoseServerRepliedDoNotHoldTheirDestinationBack() {
+        var limits = new DestinationConcurrency(0, 5, null, 2);
+        var relay = item("mx", "slow.example");
+        var first = limits.tryAcquire(relay, 1000, 0).orElseThrow();
+        var second = limits.tryAcquire(relay, 1000, 0).orElseThrow();
+        assertTrue(limits.tryAcquire(relay, 1000, 0).isEmpty());
+
+        first.listen(relay);
+        assertNotNull(relay.getPayload().getSession().getReplyListener(), "The delivery's session reports its replies");
+        first.replied(1000);
+        try (var third = limits.tryAcquire(relay, 1000, 0).orElseThrow()) {
+            assertNotNull(third, "A greeting to a delivery still running is a reply");
+        }
+        first.close();
+        second.close();
+        assertNull(relay.getPayload().getSession().getReplyListener(), "A closed lease stops listening");
+        first.replied(2000);
+        var fourth = limits.tryAcquire(relay, 1999, 0).orElseThrow();
+        var fifth = limits.tryAcquire(relay, 1999, 0).orElseThrow();
+        assertTrue(limits.tryAcquire(relay, 1999, 0).isEmpty(), "A closed lease records no reply");
+        fourth.close();
+        fifth.close();
+    }
+
+    @Test
+    void aDestinationThatKeepsAnsweringCanUseEveryWorker() {
+        var limits = new DestinationConcurrency(0, 5, null, 2);
+        var relay = item("esmtp", "smarthost.example");
+        deliver(limits, relay, null, 1000);
+        List<DestinationConcurrency.Lease> leases = new java.util.ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            leases.add(limits.tryAcquire(relay, 1000 + i % 2, 0).orElseThrow());
+        }
+        leases.forEach(DestinationConcurrency.Lease::close);
+    }
+
+    @Test
+    void localDeliveriesThatDoNotReportRepliesAreNotBoundedWhileTheirBackendIsSlow() {
+        var limits = new DestinationConcurrency(0, 5, null, 2);
+        for (String protocol : List.of("lmtp", "dovecot-lda", "stalwart-direct")) {
+            var relay = item(protocol, "mailstore.example");
+            List<DestinationConcurrency.Lease> leases = new java.util.ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                // Started long after any reply, as pooled LMTP never reports one.
+                var lease = limits.tryAcquire(relay, 1000 + i * 10, 0);
+                assertTrue(lease.isPresent(), protocol + " delivery " + i + " is not deferred as not replying");
+                leases.add(lease.get());
+            }
+            assertEquals("Destination concurrency limit", limits.deferReason(relay));
+            leases.forEach(DestinationConcurrency.Lease::close);
+        }
+        var smtp = item("esmtp", "mailstore.example");
+        try (var first = limits.tryAcquire(smtp, 1000, 0).orElseThrow();
+             var second = limits.tryAcquire(smtp, 1000, 0).orElseThrow()) {
+            assertTrue(limits.tryAcquire(smtp, 1010, 0).isEmpty(), "An SMTP delivery that can report one is bounded");
+        }
+    }
+
+    @Test
+    void theDomainsOfAProviderShareItsShareOfWorkers() {
+        var limits = new DestinationConcurrency(0, 5, null, 2);
+        var a = hosted("a.example", "a-example.mail.protection.outlook.com");
+        var b = hosted("b.example", "b-example.mail.protection.outlook.com");
+        var c = hosted("c.example", "c-example.mail.protection.outlook.com");
+        for (var domain : List.of(a, b, c)) {
+            deliver(limits, domain, null, 990);
+        }
+        try (var first = limits.tryAcquire(a, 1000, 0).orElseThrow();
+             var second = limits.tryAcquire(b, 1000, 0).orElseThrow()) {
+            assertTrue(limits.tryAcquire(c, 1000, 0).isEmpty(), "Its third domain waits");
+            assertTrue(limits.tryAcquire(hosted("new.example", null), 1000, 0).isPresent(),
+                    "A domain whose provider is not known yet is its own destination");
+        }
+    }
+
+    @Test
+    void theSilentBoundIsAShareOfTheWorkers() {
+        assertEquals(4, DestinationConcurrency.silentLimit(8, 0.5));
+        assertEquals(1, DestinationConcurrency.silentLimit(1, 0.5));
+        assertEquals(0, DestinationConcurrency.silentLimit(8, 1), "All of them is no bound");
+        Config.getServer().getQueue().getMap().put("maxSilentDestinationShare", 0);
+        assertThrows(IllegalArgumentException.class, () -> DestinationConcurrency.fromConfig(8));
     }
 
     @Test
@@ -303,6 +480,103 @@ class DestinationConcurrencyTest {
         }
     }
 
+    /**
+     * A shared store holding one node's slots in memory. While slow, acquisitions wait as on a slow
+     * Redis; while down, they fail as on an unreachable one.
+     */
+    private static final class SlowStore extends SharedLimitStore {
+        final CountDownLatch held = new CountDownLatch(1);
+        final CountDownLatch waiting = new CountDownLatch(1);
+        volatile boolean slow;
+        volatile boolean down;
+        final AtomicInteger acquired = new AtomicInteger();
+        final AtomicInteger released = new AtomicInteger();
+        final List<Map<String, Integer>> requested = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        SlowStore() {
+            super(new DistributedRateConfig(Map.of("enabled", true, "host", "localhost", "port", 1)));
+        }
+
+        @Override public synchronized String acquire(Map<String, Integer> maxima) {
+            if (down) {
+                // Port 1 refuses the connection.
+                return super.acquire(maxima);
+            }
+            requested.add(maxima);
+            if (maxima.values().stream().anyMatch(maximum -> acquired.get() - released.get() >= maximum)) {
+                return null;
+            }
+            if (slow) {
+                waiting.countDown();
+                try {
+                    assertTrue(held.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            }
+            acquired.incrementAndGet();
+            return "lease-" + acquired.get();
+        }
+
+        @Override public void release(String leaseId) {
+            released.incrementAndGet();
+        }
+    }
+
+    @Test
+    void aSlowSharedStoreDoesNotHoldUpTheRepliesAndClosesOfRunningDeliveries() throws Exception {
+        try (var store = new SlowStore(); var executor = Executors.newSingleThreadExecutor()) {
+            var limits = new DestinationConcurrency(4, 5, store, 2);
+            var running = limits.tryAcquire(item("mx", "busy.example"), 1000, 0).orElseThrow();
+            store.slow = true;
+            var waiting = executor.submit(() -> limits.tryAcquire(item("mx", "other.example"), 1000, 0));
+            assertTrue(store.waiting.await(5, TimeUnit.SECONDS), "An acquisition waits on the store");
+
+            var others = Executors.newSingleThreadExecutor();
+            try {
+                others.submit(() -> {
+                    running.replied(1001);
+                    running.close();
+                }).get(2, TimeUnit.SECONDS);
+            } finally {
+                others.shutdownNow();
+            }
+            assertEquals(1, store.released.get());
+            assertFalse(waiting.isDone());
+
+            store.held.countDown();
+            try (var lease = waiting.get(5, TimeUnit.SECONDS).orElseThrow()) {
+                assertEquals(1, limits.activeDestinations());
+            }
+            assertEquals(0, limits.activeDestinations());
+        }
+    }
+
+    @Test
+    void deliveriesAdmittedWhileRedisWasDownCountAgainstTheSharedLimitUntilTheyEnd() {
+        try (var store = new SlowStore()) {
+            var limits = new DestinationConcurrency(2, 5, store);
+            var relay = item("mx", "hot.example");
+            store.down = true;
+            var first = limits.tryAcquire(relay, 1000, 0).orElseThrow();
+            var second = limits.tryAcquire(relay, 1000, 0).orElseThrow();
+            store.down = false;
+
+            assertTrue(limits.tryAcquire(relay, 1001, 0).isEmpty(), "Both held locally, so none is left");
+            assertTrue(store.requested.isEmpty(), "Redis is not asked for a slot that cannot be had");
+            first.close();
+            var shared = limits.tryAcquire(relay, 1002, 0).orElseThrow();
+            assertEquals(Map.of("destination:mx-domain:hot.example", 1), store.requested.getLast());
+            assertTrue(limits.tryAcquire(relay, 1002, 0).isEmpty(), "One held locally, one in Redis");
+            second.close();
+            try (var another = limits.tryAcquire(relay, 1003, 0).orElseThrow()) {
+                assertEquals(Map.of("destination:mx-domain:hot.example", 2), store.requested.getLast());
+            }
+            shared.close();
+            assertEquals(0, limits.activeDestinations());
+        }
+    }
+
     @Test
     void unreachableSharedLimitsFallBackToProcessLocalLeases() {
         var store = new SharedLimitStore(new DistributedRateConfig(Map.of("enabled", true, "host", "localhost",
@@ -312,6 +586,7 @@ class DestinationConcurrencyTest {
             try (var lease = limits.tryAcquire(item("mx", "hot.example"), 1000, 0).orElseThrow()) {
                 assertTrue(limits.tryAcquire(item("mx", "hot.example"), 1000, 0).isEmpty(),
                         "The limit still holds while Redis is down");
+                assertEquals("Destination concurrency limit", limits.deferReason(item("mx", "hot.example")));
                 assertEquals(1, limits.activeDestinations());
             }
             assertEquals(0, limits.activeDestinations());
@@ -326,7 +601,7 @@ class DestinationConcurrencyTest {
                 Files.readString(Path.of(".suite/cfg-production/queue.json5")),
                 new TypeToken<Map<String, Object>>() {}.getType());
         Config.getServer().getMap().put("queue", policy);
-        var limits = DestinationConcurrency.fromConfig();
+        var limits = DestinationConcurrency.fromConfig(8);
         try (var first = limits.tryAcquire(item("mx", "hot.example"), 1000, 0).orElseThrow();
              var second = limits.tryAcquire(item("mx", "hot.example"), 1000, 0).orElseThrow();
              var other = limits.tryAcquire(item("mx", "other.example"), 1000, 0).orElseThrow()) {
@@ -503,7 +778,7 @@ class DestinationConcurrencyTest {
         assertThrows(IllegalArgumentException.class, () -> new DestinationConcurrency(-1, 5));
         assertThrows(IllegalArgumentException.class, () -> new DestinationConcurrency(1, 0));
         Config.getServer().getMap().put("queue", Map.of("maxConcurrentPerDestination", 0.5));
-        assertThrows(IllegalArgumentException.class, DestinationConcurrency::fromConfig);
+        assertThrows(IllegalArgumentException.class, () -> DestinationConcurrency.fromConfig(8));
     }
 
     @Test

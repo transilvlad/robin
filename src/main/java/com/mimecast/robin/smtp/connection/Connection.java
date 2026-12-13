@@ -142,6 +142,9 @@ public class Connection extends SmtpFoundation {
 
                 setTimeout(session.getTimeout());
                 String read = read("220");
+                if (!read.isEmpty() && session.getReplyListener() != null) {
+                    session.getReplyListener().run();
+                }
                 if (!read.startsWith("220")) {
                     if (i == retry - 1) {
                         session.getSessionTransactionList().addTransaction("SMTP", read, true);

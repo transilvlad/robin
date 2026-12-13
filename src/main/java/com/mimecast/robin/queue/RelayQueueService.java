@@ -87,7 +87,7 @@ public class RelayQueueService {
         }
 
         RetryScheduler.validateConfiguration();
-        destinations = DestinationConcurrency.fromConfig();
+        destinations = DestinationConcurrency.fromConfig(WORKER_THREADS);
         queue = PersistentQueue.getInstance();
         workerExecutor = new ThreadPoolExecutor(
                 WORKER_THREADS,
@@ -264,18 +264,21 @@ public class RelayQueueService {
         }
         var lease = limits.tryAcquire(item, now, maximumAge);
         if (lease.isEmpty()) {
-            log.debug("Deferring saturated queue destination: uid={}", item.getUid());
-            return Optional.of(new RelayQueueWorkResult(limits.defer(item, now, maximumAge,
-                    "Destination concurrency limit"), List.of(), List.of()));
+            String reason = limits.deferReason(item);
+            log.debug("Deferring queue destination ({}): uid={}", reason, item.getUid());
+            return Optional.of(new RelayQueueWorkResult(limits.defer(item, now, maximumAge, reason),
+                    List.of(), List.of()));
         }
         Delivery delivery = new Delivery(item, now);
         DELIVERING.put(item.getUid(), delivery);
         try {
             completion.submit(() -> {
                 try (var context = QueueLogContext.enter(item); var acquired = lease.orElseThrow()) {
+                    acquired.begin(Instant.now().getEpochSecond());
                     if (expired) {
                         return dequeue.expireClaimedItem(item);
                     }
+                    acquired.listen(item);
                     RelayQueueWorkResult result = dequeue.processClaimedItem(item, Instant.now().getEpochSecond());
                     acquired.record(result, Instant.now().getEpochSecond());
                     return result;

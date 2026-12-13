@@ -18,6 +18,10 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -195,6 +199,40 @@ class RelayDequeueTest {
         long currentTime = Instant.now().getEpochSecond() + 120;
 
         assertTrue(relayDequeue.isReadyForRetry(relaySession, currentTime));
+    }
+
+    @Test
+    void aDeliveryWhoseServerGreetedLetsMoreDeliveriesToItsDestinationRun() throws Exception {
+        var limits = new DestinationConcurrency(0, 5, null, 1);
+        var greeted = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var dequeue = new TestRelayDequeue(testQueue, attempted -> {
+            attempted.getSession().getReplyListener().run();
+            greeted.countDown();
+            try {
+                finish.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            attempted.getSession().getSessionTransactionList().addTransaction("SMTP", "451 Try later", true);
+        });
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            RelaySession session = relaySessionWithEnvelope("greeted", List.of("user@slow.example"));
+            session.setProtocol("mx").getSession().setMx(List.of("slow.example"));
+            long now = Instant.now().getEpochSecond();
+            var item = QueueItem.restore(session.getUID(), now, session);
+            assertTrue(RelayQueueService.dispatchClaimedItem(new ExecutorCompletionService<>(executor), limits, dequeue,
+                    item, now, 0).isEmpty(), "Dispatched to a worker");
+            assertTrue(greeted.await(10, TimeUnit.SECONDS));
+            try (var next = limits.tryAcquire(QueueItem.restore("next", now, session), now, 0).orElseThrow()) {
+                assertNotNull(next, "The running delivery got its greeting, so its destination answers");
+            }
+        } finally {
+            finish.countDown();
+            executor.shutdown();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
     }
 
     @Test

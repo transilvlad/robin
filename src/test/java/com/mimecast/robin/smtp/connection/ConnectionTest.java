@@ -16,15 +16,19 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConnectionTest {
@@ -137,6 +141,40 @@ class ConnectionTest {
 
         assertEquals(1, socket.output.writeCalls);
         assertEquals("250 OK\r\n".getBytes(StandardCharsets.UTF_8).length, socket.output.byteCount);
+    }
+
+    @Test
+    void theReplyListenerIsCalledWhenTheServerGreetsAndNotWhenItStaysSilent() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getLoopbackAddress())) {
+            Thread greeter = new Thread(() -> {
+                try (Socket greeted = server.accept()) {
+                    greeted.getOutputStream().write("421 Busy\r\n".getBytes(StandardCharsets.UTF_8));
+                    greeted.getOutputStream().flush();
+                    try (Socket silent = server.accept()) {
+                        Thread.sleep(2000);
+                    }
+                } catch (Exception ignored) {
+                    // The test fails on its own assertions.
+                }
+            });
+            greeter.start();
+            AtomicInteger replies = new AtomicInteger();
+
+            Session session = new Session().setMx(List.of(InetAddress.getLoopbackAddress().getHostAddress()))
+                    .setPort(server.getLocalPort()).setTimeout(5000).setReplyListener(replies::incrementAndGet);
+            Connection greeted = new Connection(session);
+            assertThrows(SmtpException.class, greeted::connect, "Its greeting is a refusal");
+            greeted.close();
+            assertEquals(1, replies.get(), "Even a refusal is a reply");
+
+            // Gives up on the silent server well before it closes the connection.
+            session.setTimeout(500);
+            Connection silent = new Connection(session);
+            assertThrows(IOException.class, silent::connect);
+            silent.close();
+            assertEquals(1, replies.get(), "A server that never greets has not replied");
+            greeter.join();
+        }
     }
 
     private static final class CapturingSocket extends Socket {

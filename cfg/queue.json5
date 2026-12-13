@@ -13,6 +13,10 @@
   maxConcurrentPerDestination: 0,
   // Saturation defers without a delivery attempt or resetting durable queue age.
   destinationDeferSeconds: 5,
+  // Largest share of the workers that may wait on one destination, or mail provider: deliveries
+  // started over a second after its last reply, not even a greeting, with none since.
+  // 1 removes the bound.
+  maxSilentDestinationShare: 0.5,
 
   // Stable name of this node, used by the MariaDB and PostgreSQL backends to tag the queue rows it
   // creates. Each node then claims only its own rows, whose message files are on its local disk.

@@ -4,23 +4,28 @@ import com.google.common.net.InternetDomainName;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.smtp.security.DistributedRedis;
 import com.mimecast.robin.smtp.security.SharedLimitStore;
+import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.smtp.transaction.Transaction;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * Nonblocking leases for queued destination work.
  * <p>With a shared limit store the leases are shared by every node; while the store cannot be
- * reached, and without one, they are process-local.
+ * reached, and without one, they are process-local. Deliveries admitted while it could not be
+ * reached hold no shared slot, so they count against the shared limit on their node until they end.
  * <p>A destination whose last delivery got no reply from its server, not even its greeting, such
  * as a connection or greeting timeout, is failing: one delivery at a time tries it, on each node,
  * and the other attempts are suspended without being tried, until a delivery gets a reply. So a
@@ -32,6 +37,13 @@ import java.util.Set;
  * whichever domain it is for, and stays failing while those get no reply. So a provider that is
  * down holds one worker however many domains it hosts, while a single dead server at a provider
  * fails only its own domain.
+ * <p>Before any of its deliveries has failed, a destination that stopped answering is bounded too:
+ * deliveries that started over a second after its last reply, a greeting to one still running
+ * included, wait on it, and at most a share of the workers may wait on one destination, so mail to
+ * other destinations keeps workers even then. One that keeps answering is not bounded, so a single
+ * relay host can still use every worker, and nor is one whose deliveries are slow but got their
+ * greeting. Nor are local deliveries through pooled LMTP, Dovecot LDA or Stalwart, which do not
+ * report their server's replies as they come.
  */
 final class DestinationConcurrency {
     private static final Logger log = LogManager.getLogger(DestinationConcurrency.class);
@@ -39,11 +51,21 @@ final class DestinationConcurrency {
     private final int maximum;
     private final int deferSeconds;
     private final SharedLimitStore shared;
+    // Most deliveries a destination or provider may hold while it gives no reply, 0 for no bound.
+    private final int silentLimit;
+    // Start times of the deliveries running to each destination, or provider where known.
+    private final Map<String, TreeMap<Long, Integer>> running = new HashMap<>();
+    // When each destination and provider last replied.
+    private final Map<String, Long> lastReply = new HashMap<>();
     private final Map<String, Integer> active = new HashMap<>();
+    // Of those, the deliveries admitted without a shared slot, while Redis could not be reached.
+    private final Map<String, Integer> unshared = new HashMap<>();
     // Failing destinations and providers, with their last delivery that got no reply.
     private final Map<String, Failure> failing = new HashMap<>();
     // Deliveries trying failing destinations and providers.
-    private final Map<String, Integer> probing = new HashMap<>();
+    private final Map<String, Set<Lease>> probing = new HashMap<>();
+    // How long a delivery trying a failing destination may run before it is treated as hung, 0 for ever.
+    private final long maxProbeSeconds;
     // The provider of each MX destination, learned from its deliveries, least recently used first.
     private final Map<String, String> providers = new LinkedHashMap<>(16, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
@@ -57,6 +79,8 @@ final class DestinationConcurrency {
     // A destination not tried for this long is no longer remembered as failing.
     static final long FAILING_MEMORY_SECONDS = 3600;
     private static final long SWEEP_SECONDS = 60;
+    // Deliveries started this long after their destination's last reply wait on it.
+    private static final long REPLY_WAIT_SECONDS = 2;
     // Destinations whose provider is remembered.
     static final int MAX_PROVIDER_DESTINATIONS = 100_000;
     // Domains of a provider that must get no reply for the provider to be failing.
@@ -64,6 +88,8 @@ final class DestinationConcurrency {
     // How close together those must get no reply: a provider that is down fails its domains at
     // once, while dead servers of unrelated customers at a hosting provider fail them apart.
     static final long SILENT_DOMAINS_WINDOW_SECONDS = 60;
+    // Protocols whose deliveries do not report their server's replies, as RelayDequeue delivers them.
+    private static final Set<String> UNREPORTED_PROTOCOLS = Set.of("lmtp", "dovecot-lda", "stalwart-direct");
 
     private record Failure(long since, String error) {}
 
@@ -75,16 +101,58 @@ final class DestinationConcurrency {
     }
 
     DestinationConcurrency(int maximum, int deferSeconds, SharedLimitStore shared) {
-        if (maximum < 0 || deferSeconds <= 0) throw new IllegalArgumentException("Invalid destination concurrency limits");
+        this(maximum, deferSeconds, shared, 0);
+    }
+
+    DestinationConcurrency(int maximum, int deferSeconds, SharedLimitStore shared, int silentLimit) {
+        this(maximum, deferSeconds, shared, silentLimit, 0);
+    }
+
+    DestinationConcurrency(int maximum, int deferSeconds, SharedLimitStore shared, int silentLimit,
+                           long maxProbeSeconds) {
+        if (maximum < 0 || deferSeconds <= 0 || silentLimit < 0) {
+            throw new IllegalArgumentException("Invalid destination concurrency limits");
+        }
         this.maximum = maximum;
         this.deferSeconds = deferSeconds;
         this.shared = shared;
+        this.silentLimit = silentLimit;
+        this.maxProbeSeconds = Math.max(0, maxProbeSeconds);
     }
 
-    static DestinationConcurrency fromConfig() {
+    /**
+     * @param workers Delivery worker threads.
+     */
+    static DestinationConcurrency fromConfig(int workers) {
         var config = Config.getServer().getQueue().getMap();
         return new DestinationConcurrency(integer(config, "maxConcurrentPerDestination", 0),
-                integer(config, "destinationDeferSeconds", 5), SharedLimitStore.get());
+                integer(config, "destinationDeferSeconds", 5), SharedLimitStore.get(),
+                silentLimit(workers, share(config, "maxSilentDestinationShare", 0.5)),
+                Config.getServer().getQueue().getLongProperty("maxDeliverySeconds", 3600L));
+    }
+
+    /**
+     * Gets the most deliveries a destination giving no reply may hold.
+     *
+     * @return The workers' share, at least one, or 0 for no bound when the share is all of them.
+     */
+    static int silentLimit(int workers, double share) {
+        return share >= 1 ? 0 : Math.max(1, (int) Math.floor(workers * share));
+    }
+
+    private static double share(Map<String, Object> config, String key, double fallback) {
+        if (!config.containsKey(key)) return fallback;
+        Object value = config.get(key);
+        double share;
+        try {
+            share = new BigDecimal(String.valueOf(value)).doubleValue();
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Destination share must be a number: " + key, e);
+        }
+        if (!(share > 0 && share <= 1)) {
+            throw new IllegalArgumentException("Destination share must be above 0 and at most 1: " + key);
+        }
+        return share;
     }
 
     private static int integer(Map<String, Object> config, String key, int fallback) {
@@ -109,7 +177,7 @@ final class DestinationConcurrency {
             return Optional.empty();
         }
         for (String key : healthKeys(keys(item.getPayload()))) {
-            if (isFailing(key, now) && probing.getOrDefault(key, 0) > 0) {
+            if (isFailing(key, now) && isProbed(key, now)) {
                 return Optional.of("451 4.4.1 Destination not responding: " + failing.get(key).error());
             }
         }
@@ -128,6 +196,31 @@ final class DestinationConcurrency {
         return keys;
     }
 
+    /**
+     * Checks whether a delivery is trying a failing destination or provider.
+     * <p>One running past {@code maxDeliverySeconds} is hung: it is treated as failed and stops
+     * holding the destination, so the next attempt tries it.
+     */
+    private boolean isProbed(String key, long now) {
+        Set<Lease> leases = probing.get(key);
+        if (leases == null) {
+            return false;
+        }
+        if (maxProbeSeconds > 0 && leases.removeIf(lease -> now - lease.started >= maxProbeSeconds)) {
+            Failure failure = failing.get(key);
+            if (failure != null) {
+                failing.put(key, new Failure(now, failure.error()));
+            }
+            log.warn("A delivery trying queue destination {} ran past maxDeliverySeconds={}; it is treated as "
+                    + "failed and the next attempt tries the destination", key, maxProbeSeconds);
+        }
+        if (leases.isEmpty()) {
+            probing.remove(key);
+            return false;
+        }
+        return true;
+    }
+
     private boolean isFailing(String key, long now) {
         Failure failure = failing.get(key);
         if (failure != null && now - failure.since() >= FAILING_MEMORY_SECONDS) {
@@ -137,38 +230,126 @@ final class DestinationConcurrency {
         return failure != null;
     }
 
-    synchronized Optional<Lease> tryAcquire(QueueItem<RelaySession> item, long now, long maximumAge) {
-        if (isExpired(item, now, maximumAge) || item.getPayload() == null || item.getPayload().getSession() == null) {
-            return Optional.of(new Lease(Set.of(), Set.of(), Set.of(), null));
-        }
-        Set<String> keys = keys(item.getPayload());
-        Set<String> probes = Set.copyOf(healthKeys(keys).stream().filter(key -> isFailing(key, now)).toList());
-        if (maximum == 0) {
-            return Optional.of(probe(keys, probes, Set.of(), null));
-        }
-        if (shared != null) {
-            try {
-                Map<String, Integer> slots = new HashMap<>();
-                keys.forEach(key -> slots.put("destination:" + key, maximum));
-                String leaseId = shared.acquire(slots);
-                if (leaseId == null) return Optional.empty();
-                // Counted here too, so this node's own limit holds its deliveries while Redis cannot be reached.
-                keys.forEach(key -> active.merge(key, 1, Integer::sum));
-                return Optional.of(probe(keys, probes, keys, leaseId));
-            } catch (DistributedRedis.Unavailable e) {
-                // The outage is logged once by the shared Redis client.
-                log.debug("Destination concurrency is process-local while shared limits are unavailable: {}",
-                        e.getMessage());
+    /**
+     * Takes a lease for an attempt, or none when its destination is saturated or gives no reply yet.
+     * <p>The shared limit store is called without holding this object's lock, so a slow Redis holds
+     * up only this call, not the replies and lease closes of running deliveries.
+     */
+    Optional<Lease> tryAcquire(QueueItem<RelaySession> item, long now, long maximumAge) {
+        Set<String> keys;
+        Set<String> groups;
+        Map<String, Integer> slots = new HashMap<>();
+        synchronized (this) {
+            if (isExpired(item, now, maximumAge) || item.getPayload() == null || item.getPayload().getSession() == null) {
+                return Optional.of(new Lease(Set.of(), Set.of(), Set.of(), now, Set.of(), null));
+            }
+            keys = keys(item.getPayload());
+            groups = groups(item.getPayload(), keys);
+            if (groups.stream().anyMatch(this::isSilentAndFull)) {
+                return Optional.empty();
+            }
+            if (maximum == 0) {
+                return Optional.of(probe(keys, groups, now, Set.of(), null));
+            }
+            if (shared == null) {
+                return acquireLocally(keys, groups, now);
+            }
+            for (String key : keys) {
+                // Deliveries this node admitted while Redis was unreachable hold no shared slot, so they
+                // take from the shared limit until they end.
+                int free = maximum - unshared.getOrDefault(key, 0);
+                if (free <= 0) return Optional.empty();
+                slots.put("destination:" + key, free);
             }
         }
-        if (keys.stream().anyMatch(key -> active.getOrDefault(key, 0) >= maximum)) return Optional.empty();
-        keys.forEach(key -> active.merge(key, 1, Integer::sum));
-        return Optional.of(probe(keys, probes, keys, null));
+        String leaseId;
+        try {
+            leaseId = shared.acquire(slots);
+        } catch (DistributedRedis.Unavailable e) {
+            // The outage is logged once by the shared Redis client.
+            log.debug("Destination concurrency is process-local while shared limits are unavailable: {}",
+                    e.getMessage());
+            synchronized (this) {
+                return acquireLocally(keys, groups, now);
+            }
+        }
+        if (leaseId == null) return Optional.empty();
+        synchronized (this) {
+            // Counted here too, so this node's own limit holds its deliveries while Redis cannot be reached.
+            keys.forEach(key -> active.merge(key, 1, Integer::sum));
+            return Optional.of(probe(keys, groups, now, keys, leaseId));
+        }
     }
 
-    private Lease probe(Set<String> destinations, Set<String> probes, Set<String> held, String sharedLeaseId) {
-        probes.forEach(key -> probing.merge(key, 1, Integer::sum));
-        return new Lease(destinations, probes, held, sharedLeaseId);
+    private Optional<Lease> acquireLocally(Set<String> keys, Set<String> groups, long now) {
+        if (keys.stream().anyMatch(key -> active.getOrDefault(key, 0) >= maximum)) return Optional.empty();
+        keys.forEach(key -> active.merge(key, 1, Integer::sum));
+        keys.forEach(key -> unshared.merge(key, 1, Integer::sum));
+        return Optional.of(probe(keys, groups, now, keys, null));
+    }
+
+    private Lease probe(Set<String> destinations, Set<String> groups, long now, Set<String> held,
+                        String sharedLeaseId) {
+        Set<String> probes = Set.copyOf(healthKeys(destinations).stream().filter(key -> isFailing(key, now)).toList());
+        for (String group : groups) {
+            running.computeIfAbsent(group, ignored -> new TreeMap<>()).merge(now, 1, Integer::sum);
+        }
+        Lease lease = new Lease(destinations, probes, groups, now, held, sharedLeaseId);
+        probes.forEach(key -> probing.computeIfAbsent(key, ignored -> new HashSet<>()).add(lease));
+        return lease;
+    }
+
+    /**
+     * Gets why an attempt that got no lease is deferred.
+     *
+     * @return Its destination, or provider, gives no reply yet and holds its share of the workers,
+     * or it holds its concurrency limit.
+     */
+    synchronized String deferReason(QueueItem<RelaySession> item) {
+        if (item.getPayload() != null && item.getPayload().getSession() != null
+                && groups(item.getPayload(), keys(item.getPayload())).stream().anyMatch(this::isSilentAndFull)) {
+            return "Destination not replying yet";
+        }
+        return "Destination concurrency limit";
+    }
+
+    /**
+     * @return Each destination's provider where known, or the destination itself, or none when the
+     * delivery cannot report its server's replies.
+     */
+    private Set<String> groups(RelaySession relay, Set<String> destinations) {
+        if (!reportsReplies(relay)) {
+            return Set.of();
+        }
+        Set<String> groups = new LinkedHashSet<>();
+        for (String destination : destinations) {
+            groups.add(providers.getOrDefault(destination, destination));
+        }
+        return groups;
+    }
+
+    /**
+     * Checks whether a delivery reports its server's replies as they come, so it can be bounded while
+     * they give none. Pooled LMTP, Dovecot LDA and Stalwart deliveries do not talk to their server
+     * through the item's session, so they never report one.
+     */
+    private static boolean reportsReplies(RelaySession relay) {
+        String protocol = relay.getProtocol() == null ? "" : relay.getProtocol().toLowerCase(Locale.ROOT);
+        return !UNREPORTED_PROTOCOLS.contains(protocol);
+    }
+
+    /**
+     * Checks whether a destination or provider holds as many deliveries as it may while it gives no
+     * reply: those started over a second after its last reply, which have had none since.
+     */
+    private boolean isSilentAndFull(String group) {
+        TreeMap<Long, Integer> starts = running.get(group);
+        if (silentLimit == 0 || starts == null) {
+            return false;
+        }
+        Long replied = lastReply.get(group);
+        var waiting = replied == null ? starts : starts.tailMap(replied + REPLY_WAIT_SECONDS, true);
+        return waiting.values().stream().mapToInt(Integer::intValue).sum() >= silentLimit;
     }
 
     /**
@@ -178,16 +359,18 @@ final class DestinationConcurrency {
      * clears both. A delivery that failed before reaching a server, such as on DNS, changes
      * neither.
      */
-    private synchronized void record(Set<String> destinations, RelayQueueWorkResult result, long now) {
+    private synchronized void record(Set<String> destinations, RelayQueueWorkResult result, boolean answered, long now) {
         QueueMutation<RelaySession> outcome = result != null ? result.mutation() : null;
         if (outcome == null || destinations.isEmpty()) {
             return;
         }
         learnProvider(destinations, outcome);
-        Reply reply = reply(outcome);
+        // A server tried earlier in the delivery, such as another MX, may have replied.
+        Reply reply = answered ? Reply.ANSWERED : reply(outcome);
         if (now >= nextSweep) {
             // Forget destinations no longer tried, such as dead domains mail stopped going to.
             failing.values().removeIf(failure -> now - failure.since() >= FAILING_MEMORY_SECONDS);
+            lastReply.values().removeIf(replied -> now - replied >= FAILING_MEMORY_SECONDS);
             silent.values().forEach(domains -> domains.values().removeIf(since -> now - since >= FAILING_MEMORY_SECONDS));
             silent.values().removeIf(Map::isEmpty);
             nextSweep = now + SWEEP_SECONDS;
@@ -202,6 +385,10 @@ final class DestinationConcurrency {
                             outcome.lastError());
                 }
             } else if (reply == Reply.ANSWERED) {
+                lastReply.put(key, now);
+                if (provider != null) {
+                    lastReply.put(provider, now);
+                }
                 if (failing.remove(key) != null) {
                     log.info("Queue destination {} is responding again", key);
                 }
@@ -361,28 +548,83 @@ final class DestinationConcurrency {
     final class Lease implements AutoCloseable {
         private final Set<String> destinations;
         private final Set<String> probes;
+        private final Set<String> groups;
+        private long started;
         private final Set<String> keys;
         private final String sharedLeaseId;
+        private Session listening;
+        private boolean replied;
         private boolean closed;
 
         /**
          * @param destinations  Destinations the delivery goes to.
-         * @param probes        Failing destinations the delivery tries.
+         * @param probes        Failing destinations and providers the delivery tries.
+         * @param groups        Destinations, or their providers, the delivery runs to.
+         * @param started       When the delivery was admitted, until a worker begins it.
          * @param keys          Process-local destinations held.
          * @param sharedLeaseId Shared lease held, or null.
          */
-        private Lease(Set<String> destinations, Set<String> probes, Set<String> keys, String sharedLeaseId) {
+        private Lease(Set<String> destinations, Set<String> probes, Set<String> groups, long started,
+                      Set<String> keys, String sharedLeaseId) {
             this.destinations = destinations;
             this.probes = probes;
+            this.groups = groups;
+            this.started = started;
             this.keys = keys;
             this.sharedLeaseId = sharedLeaseId;
+        }
+
+        /**
+         * Records when a worker begins the delivery, which may wait for a free worker after it was
+         * admitted, so it waits on its destination from then and not while it was not yet tried.
+         */
+        void begin(long now) {
+            synchronized (DestinationConcurrency.this) {
+                if (closed || now == started) return;
+                for (String group : groups) {
+                    TreeMap<Long, Integer> starts = running.get(group);
+                    if (starts != null) {
+                        starts.computeIfPresent(started, (ignored, count) -> count == 1 ? null : count - 1);
+                        starts.merge(now, 1, Integer::sum);
+                    }
+                }
+                started = now;
+            }
+        }
+
+        /**
+         * Has the delivery's session report when its server first replies, such as with its
+         * greeting, so the delivery stops counting as giving no reply as soon as it gets one.
+         */
+        void listen(QueueItem<RelaySession> item) {
+            if (item.getPayload() != null && item.getPayload().getSession() != null) {
+                listening = item.getPayload().getSession();
+                listening.setReplyListener(() -> replied(Instant.now().getEpochSecond()));
+            }
+        }
+
+        /**
+         * Records that the delivery's server replied while the delivery runs.
+         */
+        void replied(long now) {
+            synchronized (DestinationConcurrency.this) {
+                if (closed) return;
+                replied = true;
+                for (String group : groups) {
+                    lastReply.merge(group, now, Math::max);
+                }
+            }
         }
 
         /**
          * Records whether the delivery got a reply from its destination.
          */
         void record(RelayQueueWorkResult result, long now) {
-            DestinationConcurrency.this.record(destinations, result, now);
+            boolean answered;
+            synchronized (DestinationConcurrency.this) {
+                answered = replied;
+            }
+            DestinationConcurrency.this.record(destinations, result, answered, now);
         }
 
         @Override public void close() {
@@ -391,11 +633,25 @@ final class DestinationConcurrency {
                 closed = true;
                 for (String key : keys) {
                     active.computeIfPresent(key, (ignored, count) -> count == 1 ? null : count - 1);
+                    if (sharedLeaseId == null) {
+                        unshared.computeIfPresent(key, (ignored, count) -> count == 1 ? null : count - 1);
+                    }
                 }
                 for (String key : probes) {
-                    probing.computeIfPresent(key, (ignored, count) -> count == 1 ? null : count - 1);
+                    probing.computeIfPresent(key, (ignored, leases) -> {
+                        leases.remove(this);
+                        return leases.isEmpty() ? null : leases;
+                    });
+                }
+                for (String group : groups) {
+                    TreeMap<Long, Integer> starts = running.get(group);
+                    if (starts != null) {
+                        starts.computeIfPresent(started, (ignored, count) -> count == 1 ? null : count - 1);
+                        if (starts.isEmpty()) running.remove(group);
+                    }
                 }
             }
+            if (listening != null) listening.setReplyListener(null);
             if (sharedLeaseId != null) shared.release(sharedLeaseId);
         }
     }

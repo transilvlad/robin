@@ -48,7 +48,8 @@ public class MXDelivery {
                             .setMx(List.of(address)).setPort(25).setTls(true)
                             .setSecurityPolicy(mx.getSecurityPolicy())
                             .setBind(queued.getBind()).setConnectTimeout(queued.getConnectTimeout())
-                            .setTimeout(queued.getTimeout()).setExtendedTimeout(queued.getExtendedTimeout());
+                            .setTimeout(queued.getTimeout()).setExtendedTimeout(queued.getExtendedTimeout())
+                            .setReplyListener(queued.getReplyListener());
                     // Delivery borrows queue-owned envelopes; never close/delete their sources here.
                     queued.getEnvelopes().forEach(attempt::addEnvelope);
                     sender.accept(attempt);

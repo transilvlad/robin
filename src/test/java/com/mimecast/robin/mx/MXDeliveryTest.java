@@ -49,9 +49,11 @@ class MXDeliveryTest {
                         new SecureMxRecord(new SimpleDnsRecord("192.0.2.2", 20), SecurityPolicy.opportunistic("mx2.test")));
             }
         };
-        Session queued = queued().setAuth(true).setPassword("untrusted").setStartTls(true);
+        Runnable replied = () -> {};
+        Session queued = queued().setAuth(true).setPassword("untrusted").setStartTls(true).setReplyListener(replied);
         new MXDelivery(resolver, attempt -> {
             attempts.incrementAndGet();
+            assertSame(replied, attempt.getReplyListener(), "The queue hears when the MX replies");
             assertFalse(attempt.isAuth());
             assertFalse(attempt.isStartTls());
             assertEquals("", attempt.getPassword());
