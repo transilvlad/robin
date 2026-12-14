@@ -184,7 +184,7 @@ Response:
 `POST /client/queue/delete`
 
 Deletes items from the queue by UID, with their message files on this node. Files of another
-node's items stay on that node.
+node's items stay on that node until its [queue file sweep](../features/queue.md#queue-unavailable) removes them.
 
 Body (JSON):
 - `uid` (string, single UID to delete), or

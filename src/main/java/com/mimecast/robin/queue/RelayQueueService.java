@@ -39,6 +39,7 @@ public class RelayQueueService {
     private static final int HOUSEKEEPING_INTERVAL_SECONDS = Math.toIntExact(
             Config.getServer().getQueue().getLongProperty("housekeepingIntervalSeconds", 30L)
     );
+    private static final boolean FILE_SWEEP = Config.getServer().getQueue().getBooleanProperty("fileSweep", true);
     private static final int MAX_CLAIM_BATCH = Math.toIntExact(
             Config.getServer().getQueue().getLongProperty("maxClaimBatch", 10L)
     );
@@ -79,6 +80,7 @@ public class RelayQueueService {
     private static volatile long lastDispatchEpochSeconds = 0L;
     private static volatile long lastHousekeepingEpochSeconds = 0L;
     private static volatile long nextHousekeepingEpochSeconds = 0L;
+    private static volatile long nextFileSweepEpochSeconds = 0L;
     private static volatile long currentDispatchIdleMillis = DISPATCH_IDLE_MIN_MILLIS;
     private static volatile int currentOutcomeQueueDepth = 0;
     private static volatile int currentInFlight = 0;
@@ -133,6 +135,16 @@ public class RelayQueueService {
                 QueueMetrics.recordRows(queue.countByOwner());
             } catch (Exception e) {
                 log.error("Queue rows not counted: {}", e.getMessage());
+            }
+            // Hourly, and even when storage is short of space, which it frees.
+            long now = Instant.now().getEpochSecond();
+            if (FILE_SWEEP && now >= nextFileSweepEpochSeconds) {
+                nextFileSweepEpochSeconds = now + QueueFileSweep.INTERVAL.toSeconds();
+                try {
+                    QueueFileSweep.sweep(queue, Instant.ofEpochSecond(now));
+                } catch (Exception e) {
+                    log.error("Queue folder not swept: {}", e.getMessage(), e);
+                }
             }
         };
 

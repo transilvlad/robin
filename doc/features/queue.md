@@ -443,12 +443,15 @@ Robin checks available disk space before MapDB startup, during queue housekeepin
 |--------|------|---------|-------------|
 | `diskSafety.enabled` | Boolean | `true` | Enable disk-space checks for message storage and MapDB queue paths |
 | `diskSafety.minUsableBytes` | Integer | `1073741824` | Minimum usable bytes required before accepting durable writes |
+| `fileSweep` | Boolean | `true` | Hourly removal of queue folder files that no queue item refers to, a day after they were written |
 
 ### Queue Unavailable
 
 A received message is queued before Robin replies to DATA. If the queue does not take it, for example while its database is down, SMTP DATA receives a temporary `451` so the sender retries. The wait is bounded by the SQL backends' `connectionTimeoutMillis` and `socketTimeoutSeconds`.
 
 When the queue could not be reached at all, the queue files written for the message are deleted. When the database stopped answering after it received the item, it may still apply it once it recovers, so the files are kept and the item is delivered; the sender's retry may then deliver the message twice, but it is never lost. When a message needs several queue items, those already queued are withdrawn the same way: one the queue cannot remove is still delivered.
+
+Files kept for an item the database never applied would stay on disk. Each hour, the queue removes the files in `<storage.path>/queue/` that no queue item refers to, once a day has passed since they were written or linked; younger files may belong to an item still being added. An item in any state, owned by any node, keeps its files, and nothing is removed while the queue cannot say which items exist, nor while it holds no items waiting for delivery: a new, replaced or wrongly configured queue database holds none either. This also removes the files of an item an administrator deleted through another node, and the temporary files of DKIM signing that a stopped node left behind. Set `fileSweep: false` if another queue keeps files in the same storage path.
 
 ### Retry Configuration
 

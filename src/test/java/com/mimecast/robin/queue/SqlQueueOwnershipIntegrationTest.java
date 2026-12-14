@@ -78,6 +78,12 @@ class SqlQueueOwnershipIntegrationTest {
             assertEquals(type, nodeB.getBackendName());
             assertEquals("node-a", nodeB.getByUID("a").getOwnerNode(), "Any node reports a row's owner");
             assertNull(nodeB.getByUID("legacy").getOwnerNode());
+            List<String> asked = new ArrayList<>(List.of("a", "b", "legacy"));
+            for (int i = 0; i < 1200; i++) {
+                asked.add(UUID.randomUUID().toString());
+            }
+            assertEquals(Set.of("a", "b", "legacy"), nodeA.existingUIDs(asked),
+                    "Rows of every node and rows no node owns exist, looked up in batches");
             assertEquals(List.of("a"), uids(nodeB.list(0, 10,
                     QueueListFilter.activeOnly().setOwnerNode("node-a")).items()), "Rows can be listed by owner");
             assertEquals(List.of("legacy"), uids(nodeB.list(0, 10,

@@ -14,6 +14,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -45,6 +48,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
      * avoids repeated aggregation queries. Invalidated on local mutations.
      */
     private static final long STATS_CACHE_TTL_MILLIS = 5000;
+    private static final int UID_LOOKUP_BATCH = 500;
 
     /**
      * Matches a row only while it is still claimed under the claim a worker holds.
@@ -700,6 +704,33 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             log.error("Failed to fetch queue item {}: {}", uid, e.getMessage(), e);
             throw new RuntimeException("Failed to fetch queue item", e);
         }
+    }
+
+    @Override
+    public Set<String> existingUIDs(Collection<String> uids) {
+        List<String> distinct = new ArrayList<>(new LinkedHashSet<>(uids));
+        Set<String> existing = new HashSet<>();
+        try (Connection connection = dataSource.getConnection()) {
+            for (int from = 0; from < distinct.size(); from += UID_LOOKUP_BATCH) {
+                List<String> batch = distinct.subList(from, Math.min(distinct.size(), from + UID_LOOKUP_BATCH));
+                String sql = "SELECT queue_uid FROM " + tableName + " WHERE queue_uid IN ("
+                        + String.join(",", Collections.nCopies(batch.size(), "?")) + ")";
+                try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                    for (int i = 0; i < batch.size(); i++) {
+                        statement.setString(i + 1, batch.get(i));
+                    }
+                    try (ResultSet rs = statement.executeQuery()) {
+                        while (rs.next()) {
+                            existing.add(rs.getString(1));
+                        }
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            log.error("Failed to look up queue items: {}", e.getMessage(), e);
+            throw new RuntimeException("Failed to look up queue items", e);
+        }
+        return existing;
     }
 
     @Override

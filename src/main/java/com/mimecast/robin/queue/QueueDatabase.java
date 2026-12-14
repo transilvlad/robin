@@ -2,6 +2,8 @@ package com.mimecast.robin.queue;
 
 import java.io.Closeable;
 import java.io.Serializable;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -130,6 +132,19 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
      * Returns the item by queue UID.
      */
     QueueItem<T> getByUID(String uid);
+
+    /**
+     * Returns those of the given queue UIDs that name an item, in any state and owned by any node.
+     */
+    default Set<String> existingUIDs(Collection<String> uids) {
+        Set<String> existing = new HashSet<>();
+        for (String uid : uids) {
+            if (getByUID(uid) != null) {
+                existing.add(uid);
+            }
+        }
+        return existing;
+    }
 
     /**
      * Removes the item by queue UID regardless of state.

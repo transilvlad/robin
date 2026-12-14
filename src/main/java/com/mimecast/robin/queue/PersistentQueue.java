@@ -7,6 +7,7 @@ import org.apache.logging.log4j.Logger;
 import java.io.Closeable;
 import java.io.Serializable;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 
@@ -143,6 +144,10 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
 
     public QueueItem<T> getByUID(String uid) {
         return database.getByUID(uid);
+    }
+
+    public Set<String> existingUIDs(Collection<String> uids) {
+        return database.existingUIDs(uids);
     }
 
     public boolean deleteByUID(String uid) {
