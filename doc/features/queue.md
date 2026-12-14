@@ -209,6 +209,7 @@ Redis provides high-performance in-memory queue persistence with optional disk p
 
 ### MariaDB
 MariaDB provides a robust SQL-based queue with transaction support and LONGBLOB storage for serialized objects.
+It needs MariaDB 10.6 or later: nodes claim rows with `FOR UPDATE SKIP LOCKED`.
 
 MariaDB Connector/J 4 defaults to `sslMode=verify-full`. When upgrading from
 Connector/J 3, ensure the database supports TLS and its certificate is trusted
