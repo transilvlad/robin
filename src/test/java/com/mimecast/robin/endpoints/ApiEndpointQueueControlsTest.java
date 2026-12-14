@@ -2,14 +2,18 @@ package com.mimecast.robin.endpoints;
 
 import com.google.gson.Gson;
 import com.mimecast.robin.config.server.EndpointConfig;
+import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.queue.PersistentQueue;
+import com.mimecast.robin.queue.QueueFiles;
 import com.mimecast.robin.queue.RelaySession;
+import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.Isolated;
@@ -20,6 +24,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -28,6 +34,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -148,6 +155,33 @@ class ApiEndpointQueueControlsTest {
 
         assertEquals(3, queue.size());
         assertEquals(Set.of("test-1", "test-3", "test-5"), activeSessionUids(queue));
+    }
+
+    @Test
+    void testQueueDeleteRemovesTheQueueFilesOfDeletedItems(@TempDir Path dir) throws Exception {
+        PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+        Map<String, Object> storage = Config.getServer().getStorage().getMap();
+        Object originalPath = storage.get("path");
+        storage.put("path", dir.toString());
+        try {
+            Path received = Files.writeString(dir.resolve("received.eml"), "Subject: Queued\r\n\r\nBody.\r\n");
+            RelaySession single = queueWithFile(queue, received);
+            RelaySession first = queueWithFile(queue, received);
+            RelaySession second = queueWithFile(queue, received);
+            RelaySession kept = queueWithFile(queue, received);
+
+            assertEquals(200, postDelete(Map.of("uid", single.getUID())).statusCode());
+            assertEquals(200, postDelete(Map.of("uids", List.of(first.getUID(), second.getUID()))).statusCode());
+
+            assertFalse(Files.exists(queueFile(single)), "Deleted by UID");
+            assertFalse(Files.exists(queueFile(first)), "Deleted by UIDs");
+            assertFalse(Files.exists(queueFile(second)), "Deleted by UIDs");
+            assertTrue(Files.exists(queueFile(kept)), "Still queued");
+            assertTrue(Files.exists(received), "Not a queue file");
+            assertEquals(1, queue.size());
+        } finally {
+            storage.put("path", originalPath);
+        }
     }
 
     @Test
@@ -339,6 +373,26 @@ class ApiEndpointQueueControlsTest {
         assertEquals(400, postAdopt("{}").statusCode());
         HttpResponse<String> response = postAdopt("{\"fromNode\":\"node-a\",\"dryRun\":true}");
         assertEquals(409, response.statusCode(), "A queue whose rows have no owners cannot adopt rows");
+    }
+
+    private RelaySession queueWithFile(PersistentQueue<RelaySession> queue, Path received) {
+        RelaySession relaySession = new RelaySession(new Session().addEnvelope(
+                new MessageEnvelope().setFile(received.toString())));
+        assertTrue(QueueFiles.persistEnvelopeFiles(relaySession));
+        assertTrue(Files.exists(queueFile(relaySession)));
+        queue.enqueue(relaySession);
+        return relaySession;
+    }
+
+    private static Path queueFile(RelaySession relaySession) {
+        return Path.of(relaySession.getSession().getEnvelopes().getFirst().getFile());
+    }
+
+    private HttpResponse<String> postDelete(Map<String, Object> payload) throws Exception {
+        return httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/client/queue/delete"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload))).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> postAdopt(String body) throws Exception {
