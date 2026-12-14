@@ -147,6 +147,7 @@ Query params:
 - `protocol`, `retryMin`, `retryMax` (optional)
 - `node` (optional, only items this node owns; see [Running several nodes](../features/queue.md#running-several-nodes))
 - `unowned` (optional, `true` lists only items no node owns)
+- `search` (optional, lists only items whose queue UID or session UID contains this text, ignoring case)
 
 Only MariaDB and PostgreSQL queues record owners; on the other backends no item has one.
 

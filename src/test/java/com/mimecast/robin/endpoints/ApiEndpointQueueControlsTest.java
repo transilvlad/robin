@@ -366,6 +366,17 @@ class ApiEndpointQueueControlsTest {
             paged.add((String) pageItems.getFirst().get("sessionUid"));
         }
         assertEquals(Set.of("json-1", "json-2"), paged, "Each page holds a different item");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> bySession = gson.fromJson(listJson("?search=SON-2"), Map.class);
+        assertEquals(1.0, bySession.get("total"), "Part of a session UID, in any case");
+        String uid = (String) items.getFirst().get("uid");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> byUid = gson.fromJson(listJson("?search=" + uid.substring(4, 12).toUpperCase()), Map.class);
+        assertEquals(1.0, byUid.get("total"), "Part of a queue UID, in any case");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> none = gson.fromJson(listJson("?search=absent"), Map.class);
+        assertEquals(0.0, none.get("total"));
     }
 
     @Test

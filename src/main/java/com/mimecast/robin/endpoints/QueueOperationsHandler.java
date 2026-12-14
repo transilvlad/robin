@@ -439,8 +439,8 @@ public class QueueOperationsHandler {
      * <p>Lists the relay queue contents in a simple HTML table, or as JSON when the Accept header
      * asks for application/json.
      * <p>Supports pagination via query parameters: page (1-based) and limit (default 50), and
-     * filters: state, protocol, retryMin, retryMax, node (the owning node) and unowned=true (rows
-     * no node owns).
+     * filters: state, protocol, retryMin, retryMax, node (the owning node), unowned=true (rows
+     * no node owns) and search (part of the queue UID or session UID).
      */
     public void handleList(HttpExchange exchange) throws IOException {
         log.debug("GET /client/queue/list from {}", exchange.getRemoteAddress());
@@ -495,6 +495,7 @@ public class QueueOperationsHandler {
                 filter.setOwnerNode(queryParams.get("node"));
             }
             filter.setUnowned(Boolean.parseBoolean(queryParams.get("unowned")));
+            filter.setSearch(queryParams.get("search"));
 
             // Calculate pagination.
             int offset = (page - 1) * limit;

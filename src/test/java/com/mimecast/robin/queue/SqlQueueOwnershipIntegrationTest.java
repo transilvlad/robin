@@ -82,6 +82,12 @@ class SqlQueueOwnershipIntegrationTest {
             for (int i = 0; i < 1200; i++) {
                 asked.add(UUID.randomUUID().toString());
             }
+            assertEquals(List.of("legacy"), uids(nodeB.list(0, 10,
+                    QueueListFilter.activeOnly().setSearch("EGAC")).items()), "Part of a queue UID, in any case");
+            assertEquals(List.of(), uids(nodeB.list(0, 10, QueueListFilter.activeOnly().setSearch("%")).items()),
+                    "A wildcard is matched literally");
+            assertEquals(List.of(), uids(nodeB.list(0, 10, QueueListFilter.activeOnly().setSearch("l_gacy")).items()),
+                    "A single-character wildcard is matched literally");
             assertEquals(Set.of("a", "b", "legacy"), nodeA.existingUIDs(asked),
                     "Rows of every node and rows no node owns exist, looked up in batches");
             assertEquals(List.of("a"), uids(nodeB.list(0, 10,

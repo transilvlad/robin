@@ -1,6 +1,7 @@
 package com.mimecast.robin.queue;
 
 import java.util.EnumSet;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -16,6 +17,7 @@ public class QueueListFilter {
     private Integer maxRetryCount;
     private String ownerNode;
     private boolean unowned;
+    private String search;
 
     public static QueueListFilter activeOnly() {
         return new QueueListFilter();
@@ -99,6 +101,18 @@ public class QueueListFilter {
         return this;
     }
 
+    public String getSearch() {
+        return search;
+    }
+
+    /**
+     * Lists only the items whose queue UID or session UID contains this text, ignoring case.
+     */
+    public QueueListFilter setSearch(String search) {
+        this.search = search == null || search.isBlank() ? null : search.trim().toLowerCase(Locale.ROOT);
+        return this;
+    }
+
     public boolean matches(QueueItem<?> item) {
         if (item == null) {
             return false;
@@ -125,6 +139,13 @@ public class QueueListFilter {
         if (unowned && item.getOwnerNode() != null) {
             return false;
         }
+        if (search != null && !contains(item.getUid(), search) && !contains(item.getSessionUid(), search)) {
+            return false;
+        }
         return true;
+    }
+
+    private static boolean contains(String value, String search) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(search);
     }
 }

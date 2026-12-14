@@ -1137,6 +1137,9 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         if (filter.isUnowned()) {
             conditions.add("owner_node IS NULL");
         }
+        if (filter.getSearch() != null) {
+            conditions.add("(LOWER(queue_uid) LIKE ? ESCAPE '!' OR LOWER(session_uid) LIKE ? ESCAPE '!')");
+        }
         return conditions.isEmpty() ? "" : " WHERE " + String.join(" AND ", conditions);
     }
 
@@ -1163,6 +1166,12 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         }
         if (filter.getOwnerNode() != null) {
             statement.setString(index++, filter.getOwnerNode());
+        }
+        if (filter.getSearch() != null) {
+            // The text is matched literally: the escape character and LIKE wildcards are escaped.
+            String pattern = "%" + filter.getSearch().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+            statement.setString(index++, pattern);
+            statement.setString(index++, pattern);
         }
         return index;
     }
