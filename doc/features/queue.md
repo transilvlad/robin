@@ -145,6 +145,16 @@ worker can deliver the item. If it was trying a destination that does not
 answer, it is treated as failed, and the next attempt to that destination tries
 it instead of being suspended.
 
+When a node stops, it claims nothing more and waits up to
+`queue.shutdownGraceSeconds` (default `5`) for running deliveries, committing
+their outcomes. It then releases the claims of deliveries still running, so
+those items are retried at once, by the restarted node or by another one,
+instead of after the claim timeout. Such a delivery may still have reached its
+recipient, so its item can be delivered twice. Keep the grace, plus a few
+seconds to commit outcomes, within the time the service manager allows before
+it kills the process, set for a container by `stop_grace_period`. The suite
+gives Robin 20 seconds, and 60 with a 30-second grace in production.
+
 A retry or dead-letter outcome is committed only while the item is still
 claimed under the claim the worker took. When that claim has expired, or the
 item is gone, the late outcome is discarded and logged: the item is left as it
@@ -388,7 +398,7 @@ Each node publishes these on `/metrics/prometheus` and to Graphite:
 | `robin_queue_delivery_overdue_total` | Deliveries still running after `maxDeliverySeconds`, whose claim is no longer extended. |
 | `robin_queue_delivery_suspended_total` | Delivery attempts not tried because their destination was not responding. |
 | `robin_queue_claim_renewal_error_total` | Claim extensions the backend failed. |
-| `robin_queue_claim_released_total` | Expired claims released by housekeeping. |
+| `robin_queue_claim_released_total` | Expired claims released by housekeeping, and claims a stopping node released. |
 
 Every node sharing a table reports the same rows, so aggregate them with `max`,
 not `sum`. Rows owned by a node that no longer runs show which rows to adopt.
@@ -419,6 +429,7 @@ All backends share these common queue configuration options in `queue.json5`:
 | `maxInFlight` | Integer | Worker count | Maximum outstanding claimed jobs |
 | `claimTimeoutSeconds` | Integer | 300 | How long a worker's claim lasts unless extended; claims are extended while deliveries run |
 | `maxDeliverySeconds` | Integer | 3600 | How long a delivery's claim is extended; a longer delivery is treated as hung |
+| `shutdownGraceSeconds` | Integer | 5 | How long a stopping node waits for running deliveries before releasing their claims |
 | `nodeId` | String | empty | Stable node name for a MariaDB or PostgreSQL queue table shared by several nodes; other backends ignore it and log a warning at startup |
 
 The old `queueInitialDelay`, `queueInterval`, and `maxDequeuePerTick` names do not

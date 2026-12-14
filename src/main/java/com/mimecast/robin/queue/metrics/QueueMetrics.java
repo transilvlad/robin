@@ -45,7 +45,7 @@ public final class QueueMetrics {
         SUSPENDED_DELIVERIES("robin.queue.delivery.suspended",
                 "Number of delivery attempts not tried because their destination was not responding"),
         CLAIM_RENEWAL_ERRORS("robin.queue.claim.renewal.error", "Number of queue claim extensions the backend failed"),
-        RELEASED_CLAIMS("robin.queue.claim.released", "Number of expired queue claims released by housekeeping");
+        RELEASED_CLAIMS("robin.queue.claim.released", "Number of expired queue claims released by housekeeping, and claims released at shutdown");
 
         private final String name;
         private final String description;

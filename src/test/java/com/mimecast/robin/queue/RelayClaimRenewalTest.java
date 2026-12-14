@@ -14,9 +14,11 @@ import org.junit.jupiter.api.parallel.Isolated;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Claim renewal by the dispatcher: a delivery keeps its claim while it runs and until its outcome is
- * committed, and only while it still holds that claim.
+ * committed, and only while it still holds that claim. A node that stops hands back the claims of
+ * deliveries still running.
  */
 @Isolated
 class RelayClaimRenewalTest {
@@ -159,6 +162,96 @@ class RelayClaimRenewalTest {
                         "The claim is left to expire");
                 assertEquals(1.0, metrics.get("robin.queue.delivery.overdue").counter().count());
                 assertNull(metrics.find("robin.queue.claim.lost").counter(), "Its claim is given up, not lost");
+            } finally {
+                finish.countDown();
+            }
+            assertNotNull(completion.poll(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void aStoppingNodeReleasesTheClaimsOfDeliveriesStillRunning() throws Exception {
+        QueueItem<RelaySession> running = claimed("running", now + 300);
+        QueueItem<RelaySession> finished = claimed("finished", now + 300);
+        CountDownLatch finish = new CountDownLatch(1);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+            try {
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish),
+                        running, now, 0).isEmpty());
+
+                RelayQueueService.releaseClaims(queue, now);
+
+                assertEquals(QueueItemState.READY, queue.getByUID(running.getUid()).getState());
+                assertEquals(QueueItemState.CLAIMED, queue.getByUID(finished.getUid()).getState(),
+                        "An item no worker is delivering, such as one whose outcome waits, keeps its claim");
+                assertEquals(1.0, metrics.get("robin.queue.claim.released").counter().count());
+                var reclaimed = queue.claimReady(2, now, "other-node", now + 20);
+                assertEquals(List.of(running.getUid()), reclaimed.stream().map(QueueItem::getUid).toList(),
+                        "The released item can be claimed again at once");
+            } finally {
+                finish.countDown();
+            }
+            assertNotNull(completion.poll(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void aStoppingNodeStartsNoDeliveryWaitingForAWorkerAndReleasesItsClaim() throws Exception {
+        QueueItem<RelaySession> running = claimed("running", now + 300);
+        QueueItem<RelaySession> waiting = claimed("waiting", now + 300);
+        CountDownLatch finish = new CountDownLatch(1);
+        CountDownLatch begun = new CountDownLatch(1);
+        AtomicInteger started = new AtomicInteger();
+        var executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(2));
+        try {
+            var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+            RelayDequeue worker = new RelayDequeue(null) {
+                @Override public RelayQueueWorkResult processClaimedItem(QueueItem<RelaySession> item, long time) {
+                    started.incrementAndGet();
+                    begun.countDown();
+                    return blockingWorker(finish).processClaimedItem(item, time);
+                }
+            };
+            try {
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, worker, running, now, 0).isEmpty());
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, worker, waiting, now, 0).isEmpty());
+                assertTrue(begun.await(5, TimeUnit.SECONDS));
+
+                RelayQueueService.stopUnstarted(queue, executor, now);
+
+                assertEquals(QueueItemState.READY, queue.getByUID(waiting.getUid()).getState(),
+                        "The claim of the delivery not started is handed back at once");
+                assertEquals(QueueItemState.CLAIMED, queue.getByUID(running.getUid()).getState());
+                var unstarted = completion.poll();
+                assertNotNull(unstarted, "It completes at once, so the dispatcher does not wait for it");
+                assertNull(unstarted.get(), "Without an outcome to commit");
+            } finally {
+                finish.countDown();
+            }
+            assertEquals(QueueMutationType.RESCHEDULE, completion.poll(5, TimeUnit.SECONDS).get().mutation().type());
+            assertEquals(1, started.get(), "Only the delivery already running was tried");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void aStoppingNodeDoesNotReleaseAClaimItNoLongerHolds() throws Exception {
+        QueueItem<RelaySession> item = claimed("lost", now + 10);
+        CountDownLatch finish = new CountDownLatch(1);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+            try {
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish),
+                        item, now, 0).isEmpty());
+                assertEquals(1, queue.releaseExpiredClaims(now + 10));
+                assertEquals(1, queue.claimReady(1, now + 10, "other-node", now + 20).size());
+
+                RelayQueueService.releaseClaims(queue, now + 10);
+
+                assertEquals("other-node", queue.getByUID(item.getUid()).getClaimOwner());
+                assertEquals(now + 20, queue.getByUID(item.getUid()).getClaimedUntilEpochSeconds());
             } finally {
                 finish.countDown();
             }
@@ -338,6 +431,46 @@ class RelayClaimRenewalTest {
 
             assertEquals(now + 10, refused.getHeldClaimUntilEpochSeconds());
             assertTrue(other.getHeldClaimUntilEpochSeconds() > now + 10, "The queue answers, so the rest are renewed");
+        } finally {
+            restoreQueue();
+        }
+    }
+
+    @Test
+    void aStoppingNodeLeavesClaimsToExpireOnceTheQueueDoesNotAnswer() throws Exception {
+        AtomicInteger releases = new AtomicInteger();
+        AtomicBoolean down = new AtomicBoolean();
+        useQueue(new InMemoryQueueDatabase<>() {
+            @Override
+            public synchronized boolean extendClaim(QueueItem<RelaySession> item, long claimUntil) {
+                if (down.get()) {
+                    releases.incrementAndGet();
+                    throw new IllegalStateException("Connection is not available");
+                }
+                return super.extendClaim(item, claimUntil);
+            }
+        });
+        try {
+            QueueItem<RelaySession> first = claimed("first", now + 300);
+            QueueItem<RelaySession> second = claimed("second", now + 300);
+            CountDownLatch finish = new CountDownLatch(1);
+            try (var executor = Executors.newFixedThreadPool(2)) {
+                var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+                try {
+                    assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish),
+                            first, now, 0).isEmpty());
+                    assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish),
+                            second, now, 0).isEmpty());
+                    down.set(true);
+
+                    RelayQueueService.releaseClaims(queue, now);
+                    assertEquals(1, releases.get(), "Shutdown does not wait on each claim in turn");
+                } finally {
+                    finish.countDown();
+                }
+                assertNotNull(completion.poll(5, TimeUnit.SECONDS));
+                assertNotNull(completion.poll(5, TimeUnit.SECONDS));
+            }
         } finally {
             restoreQueue();
         }

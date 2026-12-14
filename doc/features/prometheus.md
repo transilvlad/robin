@@ -145,7 +145,7 @@ Robin exposes the following custom SMTP, storage and queue metrics:
 - `robin_queue_delivery_overdue` - Deliveries still running after `queue.maxDeliverySeconds`, whose claim is no longer extended
 - `robin_queue_delivery_suspended` - Delivery attempts not tried because their destination was not responding
 - `robin_queue_claim_renewal_error` - Queue claim extensions the backend failed
-- `robin_queue_claim_released` - Expired queue claims released by housekeeping
+- `robin_queue_claim_released` - Expired queue claims released by housekeeping, and claims a stopping node released
 
 See [Queue metrics](queue.md#queue-metrics) for how to read them across several nodes.
 

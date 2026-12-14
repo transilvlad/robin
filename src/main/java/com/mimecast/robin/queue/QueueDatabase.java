@@ -69,8 +69,9 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
      * Extends the claim an item's copy holds, for a worker that is still delivering it.
      *
      * <p>The claim is extended only while the stored item is still claimed under the claim the copy
-     * holds; the copy then holds the extended claim. A backend that cannot extend claims keeps
-     * returning false, and its claims expire as they did before claims were extended.
+     * holds; the copy then holds the extended claim. An earlier time cuts the claim short, as a node
+     * that stops does to hand back items it will not finish. A backend that cannot extend claims
+     * keeps returning false, and its claims expire as they did before claims were extended.
      *
      * @return False when the item is gone or no longer claimed under the held claim.
      */

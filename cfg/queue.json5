@@ -5,6 +5,10 @@
   // Queue housekeeping interval (in seconds), not delivery polling frequency.
   housekeepingIntervalSeconds: 30,
 
+  // How long a stopping node waits for running deliveries (in seconds) before it releases their
+  // claims for retry. Keep it below the time allowed before the process is killed.
+  // shutdownGraceSeconds: 5,
+
   // Bounded continuous delivery workers and claims.
   maxClaimBatch: 10,
   workerThreads: 8,

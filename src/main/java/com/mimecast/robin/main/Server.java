@@ -378,6 +378,10 @@ public class Server extends Foundation {
             // Stop bot endpoint retries; pending reports stay on disk.
             BotRetrySpool.stop();
 
+            // Shutdown hooks run together: wait for the queue's running deliveries, which still use
+            // the pools and shared limit slots closed below. Waits for the queue's own hook if it runs.
+            RelayQueueService.shutdown();
+
             // Close LMTP connection pool if initialized.
             if (lmtpPool != null) {
                 lmtpPool.close();

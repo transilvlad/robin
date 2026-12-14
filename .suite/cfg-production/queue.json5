@@ -6,6 +6,7 @@
   maxInFlight: 16,
   maxConcurrentPerDestination: 2,
   destinationDeferSeconds: 5,
+  shutdownGraceSeconds: 30,
   retry: {
     totalRetries: 168,
     firstWaitMinutes: 5,

@@ -53,6 +53,9 @@ public class RelayQueueService {
     );
     private static final long MAX_DELIVERY_SECONDS =
             Config.getServer().getQueue().getLongProperty("maxDeliverySeconds", 3600L);
+    private static final long SHUTDOWN_GRACE_SECONDS =
+            Config.getServer().getQueue().getLongProperty("shutdownGraceSeconds", 5L);
+    private static final long DISPATCHER_STOP_SECONDS = 10L;
     private static final long DISPATCH_IDLE_MIN_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMinMillis", 5L);
     private static final long DISPATCH_IDLE_MAX_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMaxMillis", 250L);
     private static final int OUTCOME_BATCH_SIZE = Math.toIntExact(
@@ -67,9 +70,10 @@ public class RelayQueueService {
     private static volatile PersistentQueue<RelaySession> queue;
     private static final String CONSUMER_ID = "robin-" + UUID.randomUUID();
     private static final long CLAIM_RENEW_CHECK_MILLIS = 1000L;
-    // Deliveries a worker is running, by UID; the worker removes its own entry when it returns.
+    // Deliveries handed to the workers, by UID; the worker removes its own entry when it returns.
     private static final Map<String, Delivery> DELIVERING = new ConcurrentHashMap<>();
     private static volatile boolean running;
+    private static volatile long drainUntilMillis = 0L;
     private static DestinationConcurrency destinations;
 
     private static volatile long lastDispatchEpochSeconds = 0L;
@@ -148,7 +152,10 @@ public class RelayQueueService {
      */
     @SuppressWarnings("java:S1181") // Throwable is logged and rethrown so Errors are not lost in the task future.
     private static void runDispatchLoop() {
-        sleepQuietly(TimeUnit.SECONDS.toMillis(START_DELAY_SECONDS));
+        long startAtMillis = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(START_DELAY_SECONDS);
+        while (running && System.currentTimeMillis() < startAtMillis) {
+            sleepQuietly(DISPATCH_IDLE_MAX_MILLIS);
+        }
         try {
             dispatchLoop();
             log.info("RelayQueueService dispatcher stopped: running={}, interrupted={}",
@@ -167,11 +174,20 @@ public class RelayQueueService {
         long oldestPendingOutcomeMillis = 0L;
         long lastClaimRenewMillis = 0L;
         long idleBackoffMillis = DISPATCH_IDLE_MIN_MILLIS;
+        boolean stopped = false;
 
-        while (running && !Thread.currentThread().isInterrupted()) {
+        // Once stopped, nothing more is claimed and no delivery starts, but running deliveries are
+        // waited for until the shutdown grace ends, so their outcomes are committed.
+        while (!Thread.currentThread().isInterrupted()
+                && (running || (runningTasks > 0 && System.currentTimeMillis() < drainUntilMillis))) {
             try {
                 boolean progress = false;
                 long nowMillis = System.currentTimeMillis();
+
+                if (!running && !stopped) {
+                    stopped = true;
+                    stopUnstarted(queue, workerExecutor, Instant.now().getEpochSecond());
+                }
 
                 while (runningTasks > 0) {
                     Future<RelayQueueWorkResult> future = completionService.poll();
@@ -200,7 +216,7 @@ public class RelayQueueService {
 
                 int inFlight = runningTasks + mutationBuilder.size();
                 currentInFlight = inFlight;
-                int claimBudget = calculateClaimBudget(MAX_CLAIM_BATCH, MAX_IN_FLIGHT, inFlight);
+                int claimBudget = running ? calculateClaimBudget(MAX_CLAIM_BATCH, MAX_IN_FLIGHT, inFlight) : 0;
                 if (claimBudget > 0) {
                     long now = Instant.now().getEpochSecond();
                     long claimUntil = now + CLAIM_TIMEOUT_SECONDS;
@@ -246,7 +262,34 @@ public class RelayQueueService {
             }
         }
 
+        // Also when the grace ended before the loop saw the node stop.
+        stopUnstarted(queue, workerExecutor, Instant.now().getEpochSecond());
+        runningTasks = collectFinished(completionService, runningTasks, mutationBuilder, pendingCleanupPaths);
         flushMutations(queue, mutationBuilder, pendingCleanupPaths);
+        releaseClaims(queue, Instant.now().getEpochSecond());
+        // A delivery that finished after the first collection was no longer running when claims were released.
+        collectFinished(completionService, runningTasks, mutationBuilder, pendingCleanupPaths);
+        flushMutations(queue, mutationBuilder, pendingCleanupPaths);
+    }
+
+    /**
+     * Collects the outcomes of deliveries that have finished, without waiting for the others.
+     *
+     * @return The number of deliveries still running.
+     */
+    private static int collectFinished(ExecutorCompletionService<RelayQueueWorkResult> completion, int runningTasks,
+                                       QueueMutationBatch.Builder<RelaySession> mutationBuilder,
+                                       List<PendingCleanup> pendingCleanupPaths) {
+        Future<RelayQueueWorkResult> future;
+        while (runningTasks > 0 && (future = completion.poll()) != null) {
+            runningTasks--;
+            try {
+                collectResult(mutationBuilder, pendingCleanupPaths, future.get(), System.currentTimeMillis());
+            } catch (Exception e) {
+                log.error("RelayQueueService dispatcher error: {}", e.getMessage(), e);
+            }
+        }
+        return runningTasks;
     }
 
     static Optional<RelayQueueWorkResult> dispatchClaimedItem(
@@ -274,6 +317,9 @@ public class RelayQueueService {
         try {
             completion.submit(() -> {
                 try (var context = QueueLogContext.enter(item); var acquired = lease.orElseThrow()) {
+                    if (!delivery.begin()) {
+                        return null; // The node is stopping and has handed back its claim.
+                    }
                     acquired.begin(Instant.now().getEpochSecond());
                     if (expired) {
                         return dequeue.expireClaimedItem(item);
@@ -348,6 +394,74 @@ public class RelayQueueService {
                     && now - item.getHeldClaimSinceEpochSeconds() < MAX_DELIVERY_SECONDS) {
                 unreachable = renewClaim(relayQueue, item, now) == Renewal.UNREACHABLE;
             }
+        }
+    }
+
+    /**
+     * Keeps the deliveries of a stopping node that wait for a free worker from starting, and hands
+     * back their claims, so shutdown does not cut off a delivery it has just started.
+     *
+     * <p>Their tasks are taken off the workers' queue and run here, where each returns at once
+     * without a result, so the dispatcher no longer waits for them. One a worker took meanwhile
+     * returns the same way.
+     */
+    static void stopUnstarted(PersistentQueue<RelaySession> relayQueue, ThreadPoolExecutor workers, long now) {
+        List<QueueItem<RelaySession>> unstarted = new ArrayList<>();
+        for (Delivery delivery : List.copyOf(DELIVERING.values())) {
+            if (delivery.cancel()) {
+                DELIVERING.remove(delivery.item().getUid(), delivery);
+                unstarted.add(delivery.item());
+            }
+        }
+        if (workers != null) {
+            List<Runnable> waiting = new ArrayList<>();
+            workers.getQueue().drainTo(waiting);
+            waiting.forEach(Runnable::run);
+        }
+        releaseClaims(relayQueue, unstarted, now);
+    }
+
+    /**
+     * Hands back the claims of deliveries still running when the dispatcher stops, so their items
+     * can be claimed again at once rather than once their claims expire.
+     *
+     * <p>Each claim is cut short to now, only while the item is still claimed under the claim its
+     * delivery holds, and expired claims are then released. A claim not released here still expires
+     * now, and housekeeping releases it. A delivery that goes on after this can still complete, so
+     * its item may be delivered twice. Once a claim cannot be released, as while the database is
+     * down, the rest are left to expire too, so shutdown does not wait on each in turn.
+     */
+    static void releaseClaims(PersistentQueue<RelaySession> relayQueue, long now) {
+        releaseClaims(relayQueue, DELIVERING.values().stream().map(Delivery::item).toList(), now);
+    }
+
+    private static void releaseClaims(PersistentQueue<RelaySession> relayQueue, List<QueueItem<RelaySession>> items,
+                                      long now) {
+        if (items.isEmpty()) {
+            return;
+        }
+        int ended = 0;
+        for (QueueItem<RelaySession> item : items) {
+            try {
+                if (relayQueue.extendClaim(item, now)) {
+                    ended++;
+                }
+            } catch (RuntimeException e) {
+                log.error("Queue claims not released, they expire as they are: item={}, error={}",
+                        item.getUid(), e.getMessage());
+                break;
+            }
+        }
+        if (ended == 0) {
+            return;
+        }
+        try {
+            // Also releases any other claim of this node that has expired, as housekeeping would.
+            int released = relayQueue.releaseExpiredClaims(now);
+            log.info("Released the queue claims of {} deliveries not finished at shutdown", ended);
+            QueueMetrics.incrementReleasedClaims(released);
+        } catch (RuntimeException e) {
+            log.error("Queue claims not released at shutdown: {}", e.getMessage());
         }
     }
 
@@ -565,8 +679,43 @@ public class RelayQueueService {
 
     /**
      * An item a worker is delivering, and when the delivery started.
+     * <p>Handed to the workers, it may wait for a free one: a worker begins its delivery unless
+     * the node stopped first, and once begun it is no longer stopped.
      */
-    record Delivery(QueueItem<RelaySession> item, long startedAtEpochSeconds) {
+    static final class Delivery {
+        private final QueueItem<RelaySession> item;
+        private final long startedAtEpochSeconds;
+        private boolean begun;
+        private boolean cancelled;
+
+        Delivery(QueueItem<RelaySession> item, long startedAtEpochSeconds) {
+            this.item = item;
+            this.startedAtEpochSeconds = startedAtEpochSeconds;
+        }
+
+        QueueItem<RelaySession> item() {
+            return item;
+        }
+
+        long startedAtEpochSeconds() {
+            return startedAtEpochSeconds;
+        }
+
+        /**
+         * @return False when the node stopped it first, so it must not be delivered.
+         */
+        synchronized boolean begin() {
+            begun = !cancelled;
+            return begun;
+        }
+
+        /**
+         * @return True when it had not begun, so it never will.
+         */
+        synchronized boolean cancel() {
+            cancelled = !begun;
+            return cancelled;
+        }
     }
 
     /**
@@ -594,14 +743,28 @@ public class RelayQueueService {
         }
     }
 
+    /**
+     * Stops claiming, waits up to {@code queue.shutdownGraceSeconds} for running deliveries and
+     * commits their outcomes, then hands back the claims of those still running.
+     */
     public static synchronized void shutdown() {
+        drainUntilMillis = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(SHUTDOWN_GRACE_SECONDS);
         running = false;
         if (scheduler != null) {
             scheduler.shutdown();
             scheduler = null;
         }
         if (dispatcherExecutor != null) {
-            dispatcherExecutor.shutdownNow();
+            dispatcherExecutor.shutdown();
+            try {
+                if (!dispatcherExecutor.awaitTermination(SHUTDOWN_GRACE_SECONDS + DISPATCHER_STOP_SECONDS, TimeUnit.SECONDS)) {
+                    log.warn("Queue dispatcher did not stop in time, forcing shutdown");
+                    dispatcherExecutor.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                dispatcherExecutor.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
             dispatcherExecutor = null;
         }
         if (workerExecutor != null) {
