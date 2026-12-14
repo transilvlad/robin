@@ -546,12 +546,12 @@ docker logs -f suite-roundcube
 # List queue
 curl http://localhost:28090/client/queue/list
 
-# Clear queue (deletes all items)
-curl -s http://localhost:28090/client/queue/list | \
-  grep -o 'data-uid="[^"]*"' | \
-  sed 's/data-uid="//;s/"$//' | \
+# Delete queued items, up to 1000 per run
+curl -s "http://localhost:28090/client/queue/list?limit=1000" | \
+  grep -o "data-uid='[^']*'" | cut -d"'" -f2 | sort -u | \
   while read uid; do
-    curl -s -X POST "http://localhost:28090/client/queue/delete?uid=$uid"
+    curl -s -X POST -H "Content-Type: application/json" \
+      -d "{\"uid\":\"$uid\"}" http://localhost:28090/client/queue/delete
   done
 ```
 
