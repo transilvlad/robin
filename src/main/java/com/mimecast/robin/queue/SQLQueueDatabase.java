@@ -213,8 +213,14 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     @Override
     public QueueItem<T> enqueue(QueueItem<T> item) {
         String sql = insertSql();
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
+        Connection connection;
+        try {
+            connection = dataSource.getConnection();
+        } catch (SQLException e) {
+            log.error("Failed to enqueue item, no database connection: {}", e.getMessage());
+            throw new QueueUnavailableException("Failed to enqueue item", e);
+        }
+        try (connection; PreparedStatement statement = connection.prepareStatement(sql)) {
             bindItem(statement, item.readyAt(item.getNextAttemptAtEpochSeconds()).syncFromPayload());
             statement.executeUpdate();
             cachedStats = null;

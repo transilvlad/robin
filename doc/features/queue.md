@@ -426,6 +426,12 @@ Robin checks available disk space before MapDB startup, during queue housekeepin
 | `diskSafety.enabled` | Boolean | `true` | Enable disk-space checks for message storage and MapDB queue paths |
 | `diskSafety.minUsableBytes` | Integer | `1073741824` | Minimum usable bytes required before accepting durable writes |
 
+### Queue Unavailable
+
+A received message is queued before Robin replies to DATA. If the queue does not take it, for example while its database is down, SMTP DATA receives a temporary `451` so the sender retries.
+
+When the queue could not be reached at all, the queue files written for the message are deleted. When the database stopped answering after it received the item, it may still apply it once it recovers, so the files are kept and the item is delivered; the sender's retry may then deliver the message twice, but it is never lost. When a message needs several queue items, those already queued are withdrawn the same way: one the queue cannot remove is still delivered.
+
 ### Retry Configuration
 
 Retry backoff configuration controls how the wait time between relay attempts grows. Uses geometric progression backoff.

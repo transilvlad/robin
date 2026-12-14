@@ -603,8 +603,10 @@ public class LocalStorageClient implements StorageClient {
     /**
      * Relay email to another server by header or config.
      * <p>Will relay email to provided server.
+     *
+     * @throws IOException Unable to queue the relay.
      */
-    private void relay() {
+    private void relay() throws IOException {
         if (!connection.getSession().getEnvelopes().isEmpty()) {
             new RelayMessage(connection, parser).relay();
         }

@@ -61,7 +61,14 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
 
     @Override
     public QueueItem<T> enqueue(QueueItem<T> item) {
-        try (Jedis jedis = jedisPool.getResource()) {
+        Jedis jedis;
+        try {
+            jedis = jedisPool.getResource();
+        } catch (Exception e) {
+            log.error("Failed to enqueue item, no Redis connection: {}", e.getMessage());
+            throw new QueueUnavailableException("Failed to enqueue item", e);
+        }
+        try (jedis) {
             Pipeline pipeline = jedis.pipelined();
             enqueuePipeline(pipeline, item.readyAt(item.getNextAttemptAtEpochSeconds()).syncFromPayload());
             pipeline.sync();

@@ -7,6 +7,7 @@ import com.mimecast.robin.queue.InMemoryQueueDatabase;
 import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueItem;
 import com.mimecast.robin.queue.QueueListFilter;
+import com.mimecast.robin.queue.QueueUnavailableException;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
@@ -27,8 +28,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Isolated
@@ -137,6 +142,44 @@ class DovecotStorageProcessorTest {
         assertEquals(1, queue.size());
         QueueItem<RelaySession> queued = queue.list(0, 10, QueueListFilter.activeOnly()).items().getFirst();
         assertEquals("lmtp", queued.getProtocol());
+    }
+
+    @Test
+    void lmtpDeliveryTheQueueCannotReachLeavesNoQueueFile() throws Exception {
+        Config.getServer().getDovecot().getMap().put("saveLmtp", new java.util.LinkedHashMap<>(java.util.Map.of(
+                "enabled", true,
+                "inline", false,
+                "servers", List.of("localhost:24")
+        )));
+        Config.getServer().getDovecot().getMap().put("saveLda", new java.util.LinkedHashMap<>(java.util.Map.of(
+                "enabled", false
+        )));
+        queue.close();
+        Factories.setQueueDatabase(() -> new InMemoryQueueDatabase<>() {
+            @Override
+            public synchronized QueueItem<RelaySession> enqueue(QueueItem<RelaySession> item) {
+                throw new QueueUnavailableException("Failed to enqueue item", null);
+            }
+        });
+        queue = PersistentQueue.getInstance();
+        Set<Path> before = queueFiles();
+
+        DovecotStorageProcessor processor = new DovecotStorageProcessor();
+        Connection connection = createInboundConnection(List.of("user@example.com"));
+
+        assertThrows(IOException.class, () -> processor.process(connection, null));
+        assertEquals(0, queue.size());
+        assertEquals(before, queueFiles(), "the queue file persisted for the delivery must be deleted");
+    }
+
+    private static Set<Path> queueFiles() throws IOException {
+        Path queueDir = Path.of(Config.getServer().getStorage().getStringProperty("path", "/tmp/store"), "queue");
+        if (!Files.isDirectory(queueDir)) {
+            return Set.of();
+        }
+        try (Stream<Path> files = Files.list(queueDir)) {
+            return files.collect(Collectors.toSet());
+        }
     }
 
     @Test

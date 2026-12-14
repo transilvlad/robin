@@ -52,6 +52,13 @@ class RedisQueueDatabaseTest {
     }
 
     @Test
+    void enqueueWithoutAConnectionReportsTheQueueUnavailable() {
+        database.close();
+
+        assertThrows(QueueUnavailableException.class, () -> database.enqueue(QueueItem.ready(relaySession("session-1"))));
+    }
+
+    @Test
     void testEnqueueClaimAndAcknowledge() {
         RelaySession session1 = relaySession("session-1");
         RelaySession session2 = relaySession("session-2");

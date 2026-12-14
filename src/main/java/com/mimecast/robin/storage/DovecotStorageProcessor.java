@@ -10,7 +10,6 @@ import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.mime.EmailParser;
 import com.mimecast.robin.mime.headers.ChaosHeaders;
 import com.mimecast.robin.mime.headers.MimeHeader;
-import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueFiles;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.queue.bounce.BounceMessageGenerator;
@@ -276,10 +275,7 @@ public class DovecotStorageProcessor extends AbstractStorageProcessor {
         queuedEnvelope.setMessageSource(envelope.getMessageSource());
 
         relaySession.getSession().addEnvelope(queuedEnvelope);
-        if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
-            throw new IOException("Failed to persist LMTP delivery envelope files before enqueue");
-        }
-        PersistentQueue.getInstance().enqueue(relaySession);
+        QueueFiles.enqueue(relaySession);
 
         log.info("Queued LMTP delivery for sender={} recipients={} uid={}",
                 envelope.getMail(),
@@ -303,10 +299,7 @@ public class DovecotStorageProcessor extends AbstractStorageProcessor {
         queuedEnvelope.setMessageSource(envelope.getMessageSource());
 
         relaySession.getSession().addEnvelope(queuedEnvelope);
-        if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
-            throw new IOException("Failed to persist Dovecot LDA delivery envelope files before enqueue");
-        }
-        PersistentQueue.getInstance().enqueue(relaySession);
+        QueueFiles.enqueue(relaySession);
 
         log.info("Queued Dovecot LDA delivery for sender={} recipients={} folder={} uid={}",
                 envelope.getMail(),
@@ -540,6 +533,7 @@ public class DovecotStorageProcessor extends AbstractStorageProcessor {
                     return;
                 }
                 if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
+                    QueueFiles.deletePersistedFiles(relaySession);
                     throw new IOException("Failed to persist Dovecot delivery status notification");
                 }
             } finally {
@@ -573,17 +567,11 @@ public class DovecotStorageProcessor extends AbstractStorageProcessor {
                         ? dovecotConfig.getSaveLda().getInboxFolder()
                         : dovecotConfig.getSaveLda().getSentFolder());
             }
-
-            // Persist any envelope files (no-op for bytes-only envelopes) before enqueue.
-            if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
-                throw new IOException("Failed to persist Dovecot retry envelope files before enqueue");
-            }
         }
 
         log.info("Enqueuing failed mailbox='{}' for action={} uid={}", mailbox, dovecotConfig.getFailureBehaviour(), connection.getSession().getUID());
 
-        // Queue for retry.
-        PersistentQueue.getInstance()
-                .enqueue(relaySession);
+        // Queue for retry, persisting any envelope files (no-op for bytes-only envelopes) first.
+        QueueFiles.enqueue(relaySession);
     }
 }

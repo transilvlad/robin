@@ -8,6 +8,7 @@ import com.mimecast.robin.mime.headers.MimeHeader;
 import com.mimecast.robin.mx.SessionRouting;
 import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueFiles;
+import com.mimecast.robin.queue.RelayQueueService;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.signing.DkimSigningHelper;
 import com.mimecast.robin.smtp.MessageEnvelope;
@@ -18,6 +19,8 @@ import com.mimecast.robin.sasl.RecipientDirectory;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -67,9 +70,13 @@ public class RelayMessage {
     /**
      * Relay the message based on the connection and parser.
      *
+     * <p>Either every relay session is queued or none is: if one cannot be queued, those
+     * already queued are withdrawn, so the message can be refused with a temporary failure.
+     *
      * @return List of Session instances created for relay.
+     * @throws IOException Unable to queue the relay sessions.
      */
-    public List<Session> relay() {
+    public List<Session> relay() throws IOException {
         // Sessions for relay.
         final List<Session> sessions = new ArrayList<>();
         final List<Session> mxSessions = new ArrayList<>();
@@ -119,64 +126,119 @@ public class RelayMessage {
         // Enqueue sessions if any.
         if (!sessions.isEmpty()) {
             log.info("Relaying session: {}", sessions.size());
+
+            // Capture reference-counted sources before persist repoints the
+            // envelope files to the queue. Every relay envelope is a clone that
+            // acquired a reference on the shared source; release it after enqueue
+            // so the spool file is not leaked.
+            List<List<RefCountedFileMessageSource>> acquired = new ArrayList<>();
             for (Session session : sessions) {
-                // Wrap into a relay session. Folder selection is protocol-specific.
-                RelaySession relaySession = new RelaySession(session)
-                        .setProtocol(mxSessions.contains(session) ? "mx" : "esmtp");
-
-                // Set mailbox folder only for LDA protocol (LMTP handles folder routing based on direction).
-                if ("dovecot-lda".equalsIgnoreCase(relaySession.getProtocol())) {
-                    String folder = connection.getSession().isInbound()
-                            ? Config.getServer().getDovecot().getSaveLda().getInboxFolder()
-                            : Config.getServer().getDovecot().getSaveLda().getSentFolder();
-                    relaySession.setMailbox(folder);
-                }
-
-                // Capture reference-counted sources before persist repoints the
-                // envelope files to the queue. Every relay envelope is a clone that
-                // acquired a reference on the shared source; release it after enqueue
-                // so the spool file is not leaked.
-                List<RefCountedFileMessageSource> acquired = new ArrayList<>();
-                for (MessageEnvelope env : relaySession.getSession().getEnvelopes()) {
+                List<RefCountedFileMessageSource> sources = new ArrayList<>();
+                for (MessageEnvelope env : session.getEnvelopes()) {
                     if (env != null && env.getMessageSource() instanceof RefCountedFileMessageSource rc) {
-                        acquired.add(rc);
+                        sources.add(rc);
                     }
                 }
+                acquired.add(sources);
+            }
 
-                // Persist any envelope files to storage/queue before enqueueing.
-                if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
-                    throw new IllegalStateException("Failed to persist relay envelope files before enqueue");
+            List<RelaySession> queued = new ArrayList<>();
+            // Relay session whose files are persisted but not yet handed to the queue.
+            RelaySession unqueued = null;
+            int next = 0;
+            try {
+                for (; next < sessions.size(); next++) {
+                    Session session = sessions.get(next);
+                    // Wrap into a relay session. Folder selection is protocol-specific.
+                    RelaySession relaySession = new RelaySession(session)
+                            .setProtocol(mxSessions.contains(session) ? "mx" : "esmtp");
+
+                    // Set mailbox folder only for LDA protocol (LMTP handles folder routing based on direction).
+                    if ("dovecot-lda".equalsIgnoreCase(relaySession.getProtocol())) {
+                        String folder = connection.getSession().isInbound()
+                                ? Config.getServer().getDovecot().getSaveLda().getInboxFolder()
+                                : Config.getServer().getDovecot().getSaveLda().getSentFolder();
+                        relaySession.setMailbox(folder);
+                    }
+
+                    // Persist any envelope files to storage/queue before signing them.
+                    unqueued = relaySession;
+                    if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
+                        throw new IOException("Failed to persist relay envelope files before enqueue");
+                    }
+
+                    // Apply DKIM signatures for outbound emails before delivery.
+                    if (connection.getSession().isOutbound()) {
+                        DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
+                    }
+
+                    // Apply IP pool selection if configured.
+                    IpPoolSelector poolSelector = Factories.getIpPoolSelector();
+                    String poolKey = poolSelector.selectPoolKey(relaySession.getSession());
+                    relaySession.setPoolKey(poolKey);
+                    String bindIp = poolSelector.selectAddress(poolKey);
+                    if (bindIp != null) {
+                        relaySession.getSession().setBind(bindIp);
+                        log.debug("IP pool bind: session={} pool={} ip={}", relaySession.getUID(), poolKey, bindIp);
+                    }
+
+                    // Enqueue for relay delivery; on failure the queue files are cleaned up there.
+                    unqueued = null;
+                    QueueFiles.enqueue(relaySession);
+                    queued.add(relaySession);
+                    // Logged under the receiving session, so its log trail leads to the queued delivery.
+                    log.info("Queued relay: item={}, session={}, protocol={}", relaySession.getUID(),
+                            relaySession.getSession().getUID(), relaySession.getProtocol());
+
+                    // Message is safely persisted to the queue; release the references
+                    // the envelope clones acquired so the spool file can be freed.
+                    acquired.get(next).forEach(RefCountedFileMessageSource::release);
                 }
-
-                // Apply DKIM signatures for outbound emails before delivery.
-                if (connection.getSession().isOutbound()) {
-                    DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
+            } catch (IOException | RuntimeException e) {
+                // Delete the queue files of a session that failed before enqueue, then withdraw those queued before it.
+                if (unqueued != null) {
+                    QueueFiles.deletePersistedFiles(unqueued);
                 }
-
-                // Apply IP pool selection if configured.
-                IpPoolSelector poolSelector = Factories.getIpPoolSelector();
-                String poolKey = poolSelector.selectPoolKey(relaySession.getSession());
-                relaySession.setPoolKey(poolKey);
-                String bindIp = poolSelector.selectAddress(poolKey);
-                if (bindIp != null) {
-                    relaySession.getSession().setBind(bindIp);
-                    log.debug("IP pool bind: session={} pool={} ip={}", relaySession.getUID(), poolKey, bindIp);
+                withdraw(queued);
+                for (int i = next; i < sessions.size(); i++) {
+                    acquired.get(i).forEach(RefCountedFileMessageSource::release);
                 }
-
-                // Enqueue for relay delivery.
-                PersistentQueue.getInstance()
-                        .enqueue(relaySession);
-                // Logged under the receiving session, so its log trail leads to the queued delivery.
-                log.info("Queued relay: item={}, session={}, protocol={}", relaySession.getUID(),
-                        relaySession.getSession().getUID(), relaySession.getProtocol());
-
-                // Message is safely persisted to the queue; release the references
-                // the envelope clones acquired so the spool file can be freed.
-                acquired.forEach(RefCountedFileMessageSource::release);
+                log.warn("Unable to queue relay for session={}: {}", connection.getSession().getUID(), e.getMessage());
+                throw e instanceof IOException io ? io : new IOException("Unable to queue relay: " + e.getMessage(), e);
             }
         }
 
         return sessions;
+    }
+
+    /**
+     * Withdraws relay sessions already queued for a message that cannot be queued whole.
+     * <p>An item is claimed before it is removed, so one a worker already delivers is left to it.
+     * An item the queue cannot remove stays queued and is delivered, so a retry of the message by
+     * its sender may deliver that part twice; it is never lost.
+     *
+     * @param queued Relay sessions queued so far.
+     */
+    private void withdraw(List<RelaySession> queued) {
+        PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+        for (RelaySession relaySession : queued) {
+            boolean removed;
+            try {
+                long now = Instant.now().getEpochSecond();
+                removed = queue.claimByUID(relaySession.getUID(), "relay-withdraw",
+                        now + RelayQueueService.getClaimTimeoutSeconds()) != null
+                        && queue.deleteByUID(relaySession.getUID());
+            } catch (RuntimeException e) {
+                log.warn("Unable to withdraw queued relay, it will still be delivered: item={}", relaySession.getUID(), e);
+                continue;
+            }
+            if (removed) {
+                QueueFiles.deletePersistedFiles(relaySession);
+                log.info("Withdrew queued relay: item={}", relaySession.getUID());
+            } else {
+                log.warn("Unable to withdraw queued relay, it will still be delivered: item={}", relaySession.getUID());
+            }
+        }
     }
 
     /**

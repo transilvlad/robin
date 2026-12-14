@@ -95,6 +95,62 @@ public final class QueueFiles {
     }
 
     /**
+     * Persist a relay session's envelope files to the storage/queue folder and enqueue it.
+     * <p>If the files cannot be persisted or the queue could not be reached, the files persisted
+     * for it are deleted again. A failure after the queue received the item leaves them in place:
+     * the queue may still have applied it, and its delivery needs them.
+     *
+     * @param relaySession RelaySession to enqueue.
+     * @throws IOException Unable to persist the files or to enqueue the item.
+     */
+    public static void enqueue(RelaySession relaySession) throws IOException {
+        if (!persistEnvelopeFiles(relaySession)) {
+            deletePersistedFiles(relaySession);
+            throw new IOException("Unable to persist envelope files to the queue folder");
+        }
+        try {
+            PersistentQueue.getInstance().enqueue(relaySession);
+        } catch (QueueUnavailableException e) {
+            deletePersistedFiles(relaySession);
+            throw new IOException("Unable to enqueue item: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            log.warn("Keeping queue files of item the queue may still have taken: item={}", relaySession.getUID());
+            throw new IOException("Unable to enqueue item: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Delete the files persisted to the storage/queue folder for a relay session.
+     * <p>Only the session's own queue files are deleted; envelope files elsewhere, such as the
+     * received message, are left in place.
+     *
+     * @param relaySession RelaySession whose queue files to delete.
+     */
+    public static void deletePersistedFiles(RelaySession relaySession) {
+        if (relaySession == null || relaySession.getSession() == null) return;
+        List<MessageEnvelope> envelopes = relaySession.getSession().getEnvelopes();
+        if (envelopes == null) return;
+
+        String storagePath = Config.getServer().getStorage().getStringProperty("path", "/tmp/store");
+        Path queueDir = Paths.get(storagePath, "queue").toAbsolutePath().normalize();
+        String prefix = "qeml-" + relaySession.getUID() + "-";
+        for (MessageEnvelope env : envelopes) {
+            if (env == null || StringUtils.isBlank(env.getFile())) {
+                continue;
+            }
+            Path file = Path.of(env.getFile()).toAbsolutePath().normalize();
+            if (!queueDir.equals(file.getParent()) || !file.getFileName().toString().startsWith(prefix)) {
+                continue;
+            }
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException e) {
+                log.error("Failed deleting queue file {}: {}", file, e.getMessage());
+            }
+        }
+    }
+
+    /**
      * Generate a unique filename within the specified directory.
      *
      * @param dir       Target directory Path.

@@ -6,7 +6,6 @@ import com.mimecast.robin.config.server.ServerConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.mime.EmailParser;
-import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueFiles;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.queue.bounce.BounceMessageGenerator;
@@ -142,10 +141,7 @@ public class StalwartStorageProcessor extends AbstractStorageProcessor {
         queuedEnvelope.setMessageSource(envelope.getMessageSource());
 
         relaySession.getSession().addEnvelope(queuedEnvelope);
-        if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
-            throw new IOException("Failed to persist Stalwart direct delivery envelope files before enqueue");
-        }
-        PersistentQueue.getInstance().enqueue(relaySession);
+        QueueFiles.enqueue(relaySession);
 
         log.info("Queued Stalwart direct delivery for sender={} recipients={} uid={}",
                 envelope.getMail(), String.join(",", recipients), connection.getSession().getUID());
@@ -203,6 +199,7 @@ public class StalwartStorageProcessor extends AbstractStorageProcessor {
                     return;
                 }
                 if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
+                    QueueFiles.deletePersistedFiles(relaySession);
                     throw new IOException("Failed to persist Stalwart delivery status notification");
                 }
             } finally {
@@ -216,11 +213,8 @@ public class StalwartStorageProcessor extends AbstractStorageProcessor {
             envelope.setRcpts(new ArrayList<>(List.of(mailbox)));
             relaySession.getSession().setDirection(connection.getSession().getDirection());
             relaySession.setProtocol("stalwart-direct");
-            if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
-                throw new IOException("Failed to persist Stalwart retry envelope files before enqueue");
-            }
         }
 
-        PersistentQueue.getInstance().enqueue(relaySession);
+        QueueFiles.enqueue(relaySession);
     }
 }
