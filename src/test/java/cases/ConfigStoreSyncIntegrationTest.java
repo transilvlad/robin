@@ -69,6 +69,7 @@ public class ConfigStoreSyncIntegrationTest {
             }
             Files.deleteIfExists(dir.resolve("server.json5"));
             Files.deleteIfExists(dir.resolve("config.json5"));
+            Files.deleteIfExists(dir.resolve(".robin-config-sync.json"));
             Files.deleteIfExists(secrets);
             Files.deleteIfExists(dir);
         }
@@ -137,6 +138,62 @@ public class ConfigStoreSyncIntegrationTest {
         try (Connection c = DriverManager.getConnection(jdbcUrl, "robin", "robin")) {
             try (Statement st = c.createStatement()) {
                 st.execute("DROP TABLE IF EXISTS " + table);
+            }
+        }
+    }
+
+    @Test
+    void testSync_requiredStoreStartsFromLastSyncWhileUnreachable() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
+        assertNotNull(jdbcUrl, "Set robin.integration.jdbcUrl to the isolated integration PostgreSQL URL");
+        Path dir = Files.createTempDirectory("robin-config-store-test-");
+        String table = "config_store_test_" + UUID.randomUUID().toString().replace("-", "");
+        String bootstrap = """
+                {enabled: true, required: true, jdbcUrl: "%s", username: "robin", password: "%s", tableName: "%s"}
+                """;
+        Files.writeString(dir.resolve("config.json5"), bootstrap.formatted(jdbcUrl, "robin", table));
+        Files.writeString(dir.resolve("server.json5"), "{\"smtpPort\":25}", StandardCharsets.UTF_8);
+        try {
+            ConfigStoreSyncManager.setConfigDir(dir.toString());
+            ConfigStoreSyncManager.syncIfEnabled();
+            long synced = (long) ConfigStoreSyncManager.getStatus().toMap().get("lastSuccessEpochMillis");
+            assertTrue(synced > 0);
+            try (Connection c = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 Statement st = c.createStatement()) {
+                st.executeUpdate("UPDATE " + table + " SET payload_json='{\"smtpPort\":2525}'::jsonb WHERE file_name='server.json5'");
+            }
+
+            // The store refuses the node, as it would while down: it starts from the last synchronized files.
+            Files.writeString(dir.resolve("config.json5"), bootstrap.formatted(jdbcUrl, "wrong-password", table));
+            assertDoesNotThrow(ConfigStoreSyncManager::syncIfEnabled);
+            assertNotNull(ConfigStoreSyncManager.getStatus().toMap().get("lastError"));
+            assertEquals(synced, ConfigStoreSyncManager.getStatus().toMap().get("lastSuccessEpochMillis"));
+            assertEquals(25, parseJsonLenient(Files.readString(dir.resolve("server.json5"), StandardCharsets.UTF_8))
+                    .getAsJsonObject().get("smtpPort").getAsInt());
+
+            // Back up, it synchronizes the changes made meanwhile.
+            Files.writeString(dir.resolve("config.json5"), bootstrap.formatted(jdbcUrl, "robin", table));
+            ConfigStoreSyncManager.syncIfEnabled();
+            assertNull(ConfigStoreSyncManager.getStatus().toMap().get("lastError"));
+            assertEquals(2525, parseJsonLenient(Files.readString(dir.resolve("server.json5"), StandardCharsets.UTF_8))
+                    .getAsJsonObject().get("smtpPort").getAsInt());
+
+            // A synchronization that fails while writing files leaves none to start from.
+            Files.delete(dir.resolve("server.json5"));
+            Files.createDirectories(dir.resolve("server.json5").resolve("blocked"));
+            assertThrows(IllegalStateException.class, ConfigStoreSyncManager::syncIfEnabled);
+            assertEquals(0L, ConfigStoreSyncManager.getStatus().toMap().get("lastSuccessEpochMillis"));
+        } finally {
+            ConfigStoreSyncManager.setConfigDir(null);
+            ConfigStoreSyncManager.syncIfEnabled();
+            try (Connection c = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 Statement st = c.createStatement()) {
+                st.execute("DROP TABLE IF EXISTS " + table);
+            }
+            try (var files = Files.walk(dir)) {
+                for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    Files.deleteIfExists(file);
+                }
             }
         }
     }

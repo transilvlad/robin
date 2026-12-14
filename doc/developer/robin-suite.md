@@ -223,7 +223,11 @@ The PostgreSQL configuration store, edited by Robin Admin, is authoritative.
 cache only when those files do not exist. Robin synchronizes that cache, not the
 checked-in configuration directory. `config.json5` is mounted read-only and
 excluded from synchronization; it supplies external bootstrap credentials and
-requires successful synchronization (`required: true`).
+requires synchronization (`required: true`): Robin never starts on the
+templates. While PostgreSQL is down, a restarting node can use the cache of its
+last successful synchronization, but its queue and SQL authentication still
+need the database: it exits and Docker restarts it (`restart: unless-stopped`)
+until PostgreSQL answers, within about a minute of its return.
 
 After bootstrap, edit non-secret settings through Admin. Store references, never
 credential values, in both base and per-server overrides. Changing a template

@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -61,6 +62,11 @@ import java.util.regex.Pattern;
  *     <li>Once non-empty, the database is treated as authoritative and overwrites local files.
  *         Local files not present in the database are never deleted.</li>
  * </ul>
+ *
+ * <p>A successful synchronization records its source in {@code .robin-config-sync.json}.
+ * When a required synchronization fails, Robin starts from the files of the last one recorded for
+ * the same store, so a node restarted while the database is down runs the configuration of the
+ * nodes still running. Without that record it refuses to start.
  */
 public final class ConfigStoreSyncManager {
     private static final Logger log = LogManager.getLogger(ConfigStoreSyncManager.class);
@@ -70,6 +76,8 @@ public final class ConfigStoreSyncManager {
     private static final Pattern SAFE_FILENAME = Pattern.compile("^[a-zA-Z0-9._-]+\\.json5$");
 
     private static final String DEFAULT_SERVER_ID = "default";
+
+    private static final String SYNC_RECORD = ".robin-config-sync.json";
 
     private static final Set<String> CRITICAL_FILES = Set.of(
             "server.json5",
@@ -145,14 +153,55 @@ public final class ConfigStoreSyncManager {
                 downloadToDisk(root, c, cfg.tableName(), cfg.serverId(), applied, skipped);
             }
 
+            long successMillis = System.currentTimeMillis();
+            writeAtomically(root.resolve(SYNC_RECORD), GSON.toJson(SyncRecord.of(cfg, successMillis)));
             log.info("Config store sync complete: applied={}, skipped={}, table={}, serverId={}", applied.size(), skipped.size(), cfg.tableName(), cfg.serverId());
-            status = new ConfigStoreSyncStatus(true, attemptMillis, System.currentTimeMillis(), null, applied, skipped);
+            status = new ConfigStoreSyncStatus(true, attemptMillis, successMillis, null, applied, skipped);
         } catch (Exception e) {
             log.error("Config store sync failed: {}", e.getMessage(), e);
-            status = new ConfigStoreSyncStatus(true, attemptMillis, 0L, e.getMessage(), applied, skipped);
+            long lastSuccessMillis = lastSyncMillis(dir, cfg);
+            status = new ConfigStoreSyncStatus(true, attemptMillis, lastSuccessMillis, e.getMessage(), applied, skipped);
             if (cfg.required()) {
-                throw new IllegalStateException("Required configuration store synchronization failed");
+                if (lastSuccessMillis == 0L) {
+                    throw new IllegalStateException("Required configuration store synchronization failed");
+                }
+                log.warn("Required config store sync failed; using the configuration synchronized at {}: table={}, serverId={}",
+                        Instant.ofEpochMilli(lastSuccessMillis), cfg.tableName(), cfg.serverId());
             }
+        }
+    }
+
+    /**
+     * Source and time of the last successful synchronization of a configuration directory.
+     */
+    private record SyncRecord(String jdbcUrl, String tableName, String serverId, long syncedAtEpochMillis) {
+        static SyncRecord of(ConfigStoreConfig cfg, long syncedAtEpochMillis) {
+            return new SyncRecord(cfg.jdbcUrl(), cfg.tableName(), cfg.serverId(), syncedAtEpochMillis);
+        }
+
+        boolean isFrom(ConfigStoreConfig cfg) {
+            return Objects.equals(jdbcUrl, cfg.jdbcUrl())
+                    && Objects.equals(tableName, cfg.tableName())
+                    && Objects.equals(serverId, cfg.serverId());
+        }
+    }
+
+    /**
+     * Returns when the files in {@code dir} were last synchronized from the store {@code cfg} names.
+     *
+     * @return Epoch millis, or 0 if they never were or the record cannot be read.
+     */
+    private static long lastSyncMillis(String dir, ConfigStoreConfig cfg) {
+        try {
+            Path path = Paths.get(dir).resolve(SYNC_RECORD);
+            if (!Files.isRegularFile(path)) {
+                return 0L;
+            }
+            SyncRecord synced = GSON.fromJson(Files.readString(path, StandardCharsets.UTF_8), SyncRecord.class);
+            return synced != null && synced.isFrom(cfg) ? synced.syncedAtEpochMillis() : 0L;
+        } catch (Exception e) {
+            log.warn("Config store sync record unreadable: {}", e.getMessage());
+            return 0L;
         }
     }
 
@@ -314,6 +363,9 @@ public final class ConfigStoreSyncManager {
 
         var base = readServerRows(c, tableName, DEFAULT_SERVER_ID);
         var overrides = readServerRows(c, tableName, serverId);
+
+        // Files written from here on are no longer the last recorded synchronization until it completes.
+        Files.deleteIfExists(root.resolve(SYNC_RECORD));
 
         for (Row row : base) {
             String fileName = row.fileName();
