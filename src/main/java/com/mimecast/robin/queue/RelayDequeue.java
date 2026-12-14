@@ -437,7 +437,8 @@ public class RelayDequeue {
         List<EnvelopeTransactionList> successfulTransactions = new ArrayList<>();
 
         List<MessageEnvelope> envelopes = relaySession.getSession().getEnvelopes();
-        if (transactions.size() != envelopes.size()) {
+        // A session that ends before its first envelope, refused or suspended, has no envelope transactions.
+        if (!transactions.isEmpty() && transactions.size() != envelopes.size()) {
             log.error("Transaction/envelope size mismatch: txCount={}, envCount={}, uid={}",
                     transactions.size(), envelopes.size(), relaySession.getSession().getUID());
         }

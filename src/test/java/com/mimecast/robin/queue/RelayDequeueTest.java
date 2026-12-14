@@ -6,6 +6,12 @@ import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.smtp.transaction.EnvelopeTransactionList;
 import com.mimecast.robin.smtp.transaction.SessionTransactionList;
 import com.mimecast.robin.storage.PooledLmtpDelivery;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -361,6 +367,37 @@ class RelayDequeueTest {
     }
 
     @Test
+    void anAttemptThatEndsBeforeItsFirstEnvelopeIsNotLoggedAsAnError() {
+        String reason = "451 4.4.1 Destination not responding: 101 Read timed out";
+        var refused = new TestRelayDequeue(testQueue, attempted -> attempted.getSession().getSessionTransactionList()
+                .addTransaction("SMTP", "101 Connection refused", true));
+
+        List<String> errors = errorsLogged(() -> {
+            RelaySession first = relaySessionWithEnvelope("refused", List.of("tony@example.com"));
+            long now = Instant.now().getEpochSecond();
+            refused.processClaimedItem(QueueItem.restore(first.getUID(), now, first), now);
+            RelaySession second = relaySessionWithEnvelope("suspended-quiet", List.of("tony@example.com"));
+            refused.suspendClaimedItem(QueueItem.restore(second.getUID(), now, second), now, reason);
+        });
+
+        assertEquals(List.of(), errors);
+    }
+
+    @Test
+    void anAttemptMissingSomeEnvelopeTransactionsIsLoggedAsAnError() {
+        RelaySession relay = relaySessionWithEnvelope("short", List.of("tony@example.com"));
+        relay.getSession().addEnvelope(new MessageEnvelope().setRcpts(new ArrayList<>(List.of("pepper@example.com"))));
+        EnvelopeTransactionList delivered = new EnvelopeTransactionList();
+        delivered.addTransaction("DATA", "250 Delivered");
+        relay.getSession().getSessionTransactionList().addEnvelope(delivered);
+
+        List<String> errors = errorsLogged(() -> relayDequeue.processDeliveryResults(relay));
+
+        assertEquals(1, errors.size());
+        assertTrue(errors.getFirst().startsWith("Transaction/envelope size mismatch: txCount=1, envCount=2"));
+    }
+
+    @Test
     void aSuspendedAttemptThatUsesTheLastRetryBouncesWithTheDestinationsError() {
         var config = Config.getServer().getMap();
         Object previous = config.put("queue", java.util.Map.of("retry", java.util.Map.of("totalRetries", 0L)));
@@ -596,6 +633,31 @@ class RelayDequeueTest {
         envelope.setRcpts(new ArrayList<>(recipients));
         session.addEnvelope(envelope);
         return new RelaySession(session);
+    }
+
+    private static List<String> errorsLogged(Runnable action) {
+        Logger logger = (Logger) LogManager.getLogger(RelayDequeue.class);
+        List<String> errors = new ArrayList<>();
+        AbstractAppender appender = new AbstractAppender("relay-dequeue-test", null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                if (event.getLevel().isMoreSpecificThan(Level.ERROR)) {
+                    errors.add(event.getMessage().getFormattedMessage());
+                }
+            }
+        };
+        Level previousLevel = logger.getLevel();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.ERROR);
+        try {
+            action.run();
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
+        return errors;
     }
 
     private Session createTestSession() {
