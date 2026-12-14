@@ -28,6 +28,12 @@
     user: "robin",
     password: "robin",
 
+    // A value out of bounds below stops startup, and a reload, with an error.
+    // How long a lookup waits for a pooled connection before answering 451 (Default: 5000, 250 to 60000).
+    // connectionTimeoutMillis: 5000,
+    // How long a lookup waits for the database to answer (Default: 60, 0 to 600, 0 leaves the driver's default).
+    // socketTimeoutSeconds: 60,
+
     // Password verification query.
     // Leave blank to use default pgcrypto-based verification (requires pgcrypto extension):
     //   SELECT (crypt(?, regexp_replace(password, ...)) = ...) AS ok FROM users WHERE email = ?

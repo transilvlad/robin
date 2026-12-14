@@ -247,6 +247,18 @@ produces `550`. Programmatic `SqlAuthProvider` and `SqlUserLookup` calls throw
 `IllegalStateException` with the SQL failure as their cause instead of returning
 false or an empty result for an outage.
 
+Two settings bound how long a lookup waits during an outage, so the `451` comes
+quickly instead of holding the SMTP session:
+
+- `connectionTimeoutMillis` (default 5000, 250 to 60000): how long to wait for a
+  pooled connection.
+- `socketTimeoutSeconds` (default 60, 0 to 600, 0 leaves the driver's default):
+  how long a query waits for the database to answer. Set for PostgreSQL, MariaDB
+  and MySQL URLs; other drivers keep their default.
+
+A value out of bounds stops startup with an error, and a reload keeps the running
+configuration, rather than failing every lookup once Robin runs.
+
 ### Domain, Alias, and Mailbox Lookups
 
 The SQL backend supports three query types that replicate Postfix virtual domain behavior:

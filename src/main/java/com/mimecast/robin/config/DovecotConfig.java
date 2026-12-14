@@ -93,6 +93,24 @@ public class DovecotConfig extends BasicConfig {
     public String getAuthSqlPassword() { return getStringProperty("authSql.password", ""); }
 
     /**
+     * Gets how long a SQL lookup waits for a pooled connection before it fails.
+     *
+     * @return Timeout in milliseconds between 250 and 60000 (default: 5000).
+     */
+    public long getAuthSqlConnectionTimeoutMillis() {
+        return getLongProperty("authSql.connectionTimeoutMillis", 5000, 250, 60000);
+    }
+
+    /**
+     * Gets how long a SQL lookup waits for the database to answer before it fails.
+     *
+     * @return Timeout in seconds between 0 and 600, 0 leaving the driver's default (default: 60).
+     */
+    public long getAuthSqlSocketTimeoutSeconds() {
+        return getLongProperty("authSql.socketTimeoutSeconds", 60, 0, 600);
+    }
+
+    /**
      * Gets SQL query to retrieve password hash for a user.
      *
      * @return SQL query string.
@@ -216,6 +234,18 @@ public class DovecotConfig extends BasicConfig {
             return enabled instanceof Boolean && (Boolean) enabled;
         }
         return false;
+    }
+
+    /**
+     * Validates the authSql settings its connection pool reads only when first used.
+     * <p>The pool also serves sender authorization and the users API, so they are checked
+     * whether or not SQL authentication is enabled.
+     *
+     * @throws IllegalArgumentException If a setting is out of bounds.
+     */
+    public void validate() {
+        getAuthSqlConnectionTimeoutMillis();
+        getAuthSqlSocketTimeoutSeconds();
     }
 
     /**

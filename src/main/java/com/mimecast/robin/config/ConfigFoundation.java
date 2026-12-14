@@ -140,19 +140,19 @@ public abstract class ConfigFoundation implements Serializable {
      * @return String.
      */
     private String getStringSubProperty(String name, String def) {
-        if (name.contains(".")) {
+        BasicConfig sub = getSubConfig(name);
+        return sub != null ? sub.getStringProperty(name.substring(name.indexOf('.') + 1), def) : def;
+    }
 
-            String[] splits = name.split("\\.");
-            if (splits.length > 1 && hasProperty(splits[0])) {
-
-                BasicConfig sub = new BasicConfig(getMapProperty(splits[0]));
-                if (sub.hasProperty(splits[1])) {
-                    return sub.getStringProperty(splits[1]);
-                }
-            }
-        }
-
-        return def;
+    /**
+     * Gets the object a dotted property name starts with.
+     *
+     * @param name Property name.
+     * @return The object named before the first full stop, or null when there is none.
+     */
+    private BasicConfig getSubConfig(String name) {
+        int dot = name.indexOf('.');
+        return dot > 0 && hasProperty(name.substring(0, dot)) ? new BasicConfig(getMapProperty(name.substring(0, dot))) : null;
     }
 
     /**
@@ -180,13 +180,38 @@ public abstract class ConfigFoundation implements Serializable {
 
     /**
      * Gets Long property with default.
+     * <p>A name with a full stop reads a property of a nested object, as for strings.
      *
      * @param name Property name.
      * @param def  Default value.
      * @return Long.
      */
     public Long getLongProperty(String name, Long def) {
-        return hasProperty(name) ? getLongProperty(name) : def;
+        if (hasProperty(name)) {
+            return getLongProperty(name);
+        }
+        BasicConfig sub = getSubConfig(name);
+        return sub != null ? sub.getLongProperty(name.substring(name.indexOf('.') + 1), def) : def;
+    }
+
+    /**
+     * Gets Long property with default, which must lie within bounds, such as a pool size or a timeout.
+     * <p>Config classes validate such properties at load, so a value out of bounds fails startup, or
+     * a reload keeps the prior snapshot, rather than failing where the value is first used.
+     *
+     * @param name Property name.
+     * @param def  Default value.
+     * @param min  Smallest value allowed.
+     * @param max  Largest value allowed.
+     * @return Long.
+     * @throws IllegalArgumentException If the value is out of bounds.
+     */
+    public long getLongProperty(String name, long def, long min, long max) {
+        long value = getLongProperty(name, Long.valueOf(def));
+        if (value < min || value > max) {
+            throw new IllegalArgumentException(name + " must be between " + min + " and " + max);
+        }
+        return value;
     }
 
     /**

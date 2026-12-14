@@ -139,7 +139,7 @@ public class Config {
     public static void initServer(String path) throws IOException {
         serverPath = path;
         ServerConfig initialServer = new ServerConfig(path);
-        initialServer.getScanners();
+        initialServer.validate();
         server = initialServer;
         snapshotLoadedAtEpochMillis = System.currentTimeMillis();
         restartRequired = false;
@@ -150,7 +150,7 @@ public class Config {
                             try {
                                 ServerConfig nextServer = new ServerConfig(path);
                                 nextServer.loadExternalConfigurations();
-                                nextServer.getScanners();
+                                nextServer.validate();
                                 synchronized (Config.class) {
                                     server = nextServer;
                                     snapshotLoadedAtEpochMillis = System.currentTimeMillis();
@@ -215,7 +215,7 @@ public class Config {
             }
             ServerConfig nextServer = new ServerConfig(serverPath);
             nextServer.loadExternalConfigurations();
-            nextServer.getScanners();
+            nextServer.validate();
             properties = nextProperties;
             server = nextServer;
             snapshotLoadedAtEpochMillis = System.currentTimeMillis();

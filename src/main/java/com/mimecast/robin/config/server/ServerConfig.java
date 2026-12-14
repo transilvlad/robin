@@ -776,4 +776,15 @@ public class ServerConfig extends ConfigFoundation {
     public void loadExternalConfigurations() {
         CONFIG_FILENAMES.keySet().forEach(key -> loadExternalIfAbsent(key, Map.class));
     }
+
+    /**
+     * Validates settings read only when first used, such as those of lookup connection pools,
+     * so a bad value fails startup or a reload instead of the lookups that read it.
+     *
+     * @throws IllegalArgumentException If a setting is invalid.
+     */
+    public void validate() {
+        getScanners();
+        getDovecot().validate();
+    }
 }

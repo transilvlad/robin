@@ -69,4 +69,24 @@ class ConfigReloadTest {
         assertSame(originalServer, Config.getServer());
         assertEquals("before.test", Config.getServer().getHostname());
     }
+
+    @Test
+    void aLookupPoolSettingOutOfBoundsRefusesTheReload() throws Exception {
+        var originalServer = Config.getServer();
+        Files.writeString(directory.resolve("server.json5"), "{hostname:'should-not-apply.test'}");
+        Files.writeString(directory.resolve("dovecot.json5"), "{authSql:{connectionTimeoutMillis:0}}");
+
+        assertThrows(IllegalStateException.class, Config::triggerReload);
+
+        assertSame(originalServer, Config.getServer());
+        assertEquals("before.test", Config.getServer().getHostname());
+    }
+
+    @Test
+    void aLookupPoolSettingOutOfBoundsRefusesStartup() throws Exception {
+        Files.writeString(directory.resolve("dovecot.json5"), "{authSql:{socketTimeoutSeconds:-1}}");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Config.initServer(directory.resolve("server.json5").toString()));
+    }
 }

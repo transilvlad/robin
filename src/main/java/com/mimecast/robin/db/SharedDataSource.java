@@ -7,6 +7,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -32,7 +33,10 @@ public final class SharedDataSource {
                 dovecot.getAuthSqlJdbcUrl(),
                 dovecot.getAuthSqlUser(),
                 dovecot.getAuthSqlPassword(),
-                8
+                8,
+                dovecot.getAuthSqlConnectionTimeoutMillis(),
+                1,
+                Math.toIntExact(dovecot.getAuthSqlSocketTimeoutSeconds())
         );
     }
 
@@ -51,6 +55,22 @@ public final class SharedDataSource {
                                                                String user, String password, int maxPoolSize,
                                                                long connectionTimeoutMillis,
                                                                long initializationFailTimeoutMillis) {
+        return getDataSource(poolName, jdbcUrl, user, password, maxPoolSize, connectionTimeoutMillis,
+                initializationFailTimeoutMillis, 0);
+    }
+
+    /**
+     * Gets or creates a named shared Hikari pool with explicit startup, borrow and socket timeouts.
+     * <p>The socket timeout makes a query to a database that stops answering fail instead of waiting
+     * for the operating system to give up on the connection.
+     *
+     * @param socketTimeoutSeconds Socket timeout in seconds, or 0 to leave the driver's default.
+     */
+    public static synchronized HikariDataSource getDataSource(String poolName, String jdbcUrl,
+                                                               String user, String password, int maxPoolSize,
+                                                               long connectionTimeoutMillis,
+                                                               long initializationFailTimeoutMillis,
+                                                               int socketTimeoutSeconds) {
         String name = poolName == null || poolName.isBlank() ? DEFAULT_POOL : poolName;
         HikariDataSource existing = DATA_SOURCES.get(name);
         if (existing != null) {
@@ -58,14 +78,8 @@ public final class SharedDataSource {
         }
 
         try {
-            HikariConfig cfg = new HikariConfig();
-            cfg.setJdbcUrl(jdbcUrl);
-            cfg.setUsername(user);
-            cfg.setPassword(password);
-            cfg.setMaximumPoolSize(Math.max(1, maxPoolSize));
-            cfg.setConnectionTimeout(Math.max(250, connectionTimeoutMillis));
-            cfg.setInitializationFailTimeout(initializationFailTimeoutMillis);
-            cfg.setPoolName(name);
+            HikariConfig cfg = poolConfig(name, jdbcUrl, user, password, maxPoolSize, connectionTimeoutMillis,
+                    initializationFailTimeoutMillis, socketTimeoutSeconds);
 
             HikariDataSource dataSource = new HikariDataSource(cfg);
             DATA_SOURCES.put(name, dataSource);
@@ -74,6 +88,42 @@ public final class SharedDataSource {
         } catch (Exception e) {
             log.error("Failed to initialize shared datasource {}: {}", name, e.getMessage());
             throw e;
+        }
+    }
+
+    /**
+     * Builds a shared pool's configuration.
+     */
+    static HikariConfig poolConfig(String name, String jdbcUrl, String user, String password, int maxPoolSize,
+                                   long connectionTimeoutMillis, long initializationFailTimeoutMillis,
+                                   int socketTimeoutSeconds) {
+        HikariConfig cfg = new HikariConfig();
+        cfg.setJdbcUrl(jdbcUrl);
+        cfg.setUsername(user);
+        cfg.setPassword(password);
+        cfg.setMaximumPoolSize(Math.max(1, maxPoolSize));
+        cfg.setConnectionTimeout(Math.max(250, connectionTimeoutMillis));
+        cfg.setInitializationFailTimeout(initializationFailTimeoutMillis);
+        cfg.setPoolName(name);
+        if (socketTimeoutSeconds > 0) {
+            setSocketTimeout(cfg, jdbcUrl, socketTimeoutSeconds);
+        }
+        return cfg;
+    }
+
+    /**
+     * Sets the driver's socket timeout; each driver names and scales it differently.
+     */
+    private static void setSocketTimeout(HikariConfig cfg, String jdbcUrl, int seconds) {
+        String url = jdbcUrl == null ? "" : jdbcUrl.toLowerCase(Locale.ROOT);
+        if (url.startsWith("jdbc:postgresql:")) {
+            // The PostgreSQL driver takes seconds.
+            cfg.addDataSourceProperty("socketTimeout", String.valueOf(seconds));
+        } else if (url.startsWith("jdbc:mariadb:") || url.startsWith("jdbc:mysql:")) {
+            // The MariaDB and MySQL drivers take milliseconds.
+            cfg.addDataSourceProperty("socketTimeout", String.valueOf(seconds * 1000L));
+        } else {
+            log.warn("No socket timeout set for {}: unknown driver", cfg.getPoolName());
         }
     }
 
