@@ -12,8 +12,11 @@ import org.apache.logging.log4j.Logger;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -45,7 +48,7 @@ public final class DkimSigningHelper {
     }
 
     /**
-     * Signs each envelope file in the session (in place, on disk) with every configured
+     * Signs each envelope file in the session (replacing it on disk) with every configured
      * (domain, selector) pair returned by {@link DkimSigningLookup} for the envelope's
      * sender domain. Idempotent per call: skips when DKIM signing is not enabled, when
      * no signing key is configured, when the sender domain has no lookup rows, or when
@@ -140,13 +143,16 @@ public final class DkimSigningHelper {
 
     /**
      * Prepends {@code DKIM-Signature} headers to the email file.
+     * <p>The signed message replaces the file rather than being written into it: a queue file is a
+     * hard link to the received message, shared by every relay session of that message, so writing
+     * into it would sign the received message and every other session's file too.
      *
-     * @param emailFile  Email file to modify in place.
+     * @param emailFile  Email file to replace with the signed message.
      * @param original   Original email content (already read from the file).
      * @param signatures List of DKIM-Signature header values (already RFC 5322 folded by Rspamd).
      * @throws IOException If the file cannot be written.
      */
-    private static void prependDkimSignatures(File emailFile, byte[] original, List<String> signatures) throws IOException {
+    static void prependDkimSignatures(File emailFile, byte[] original, List<String> signatures) throws IOException {
         StringBuilder sb = new StringBuilder();
         for (String sig : signatures) {
             sb.append("DKIM-Signature: ").append(sig).append("\r\n");
@@ -155,7 +161,22 @@ public final class DkimSigningHelper {
         byte[] combined = new byte[headers.length + original.length];
         System.arraycopy(headers, 0, combined, 0, headers.length);
         System.arraycopy(original, 0, combined, headers.length, original.length);
-        Files.write(emailFile.toPath(), combined);
+        Path target = emailFile.toPath();
+        Path signed = Files.createTempFile(target.toAbsolutePath().getParent(), ".dkim-", ".tmp");
+        try {
+            Files.write(signed, combined);
+            if (Files.getFileStore(signed).supportsFileAttributeView(PosixFileAttributeView.class)) {
+                // A temporary file is readable by its owner alone; keep the permissions the file had.
+                Files.setPosixFilePermissions(signed, Files.getPosixFilePermissions(target));
+            }
+            try {
+                Files.move(signed, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(signed, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(signed);
+        }
         log.debug("Prepended {} DKIM-Signature header(s) to {}", signatures.size(), emailFile.getName());
     }
 
