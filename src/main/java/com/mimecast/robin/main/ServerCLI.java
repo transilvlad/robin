@@ -35,10 +35,18 @@ public class ServerCLI {
      */
     public static void main(Main main) {
         if (main.getArgs().length > 0) {
+            // A server that fails to start exits: threads started before the failure would otherwise keep
+            // the process running with nothing listening, so its supervisor would neither see nor restart it.
             try {
                 Server.run(main.getArgs()[0]);
             } catch (ConfigurationException e) {
                 main.log("Server error: " + e.getMessage());
+                main.exit(1);
+            } catch (RuntimeException | Error e) {
+                main.log("Server error: " + e);
+                // The trace goes to standard error, as logging may not be set up yet.
+                e.printStackTrace();
+                main.exit(1);
             }
 
         } else {

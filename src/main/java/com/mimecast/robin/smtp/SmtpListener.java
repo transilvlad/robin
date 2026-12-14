@@ -132,14 +132,27 @@ public class SmtpListener {
     }
 
     /**
+     * Opens the server socket.
+     * <p>The server binds every listener on its starting thread before it serves any, so a port that
+     * cannot be bound fails startup.
+     *
+     * @throws IOException If the socket cannot be bound.
+     */
+    public void bind() throws IOException {
+        if (listener == null) {
+            listener = new ServerSocket(port, config.getBacklog(), InetAddress.getByName(bind));
+            log.info("Listening to [{}]:{}", bind, port);
+        }
+    }
+
+    /**
      * Starts the listener.
-     * <p>This method opens the server socket and enters a loop to accept incoming connections.
-     * Each new connection is passed to the thread pool for processing.
+     * <p>This method opens the server socket, unless {@link #bind()} already did, and enters a loop to
+     * accept incoming connections. Each new connection is passed to the thread pool for processing.
      */
     public void listen() {
         try {
-            listener = new ServerSocket(port, config.getBacklog(), InetAddress.getByName(bind));
-            log.info("Listening to [{}]:{}", bind, port);
+            bind();
 
             acceptConnection();
 
@@ -465,7 +478,7 @@ public class SmtpListener {
     /**
      * Checks if this listener has not yet tried to bind.
      *
-     * @return True until {@link #listen()} binds the socket or gives up.
+     * @return True until {@link #bind()} or {@link #listen()} binds the socket or gives up.
      */
     public boolean isPending() {
         return !finished && listener == null;

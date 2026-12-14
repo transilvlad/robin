@@ -143,6 +143,15 @@ public class Server extends Foundation {
             ));
         }
 
+        // Bind every listener before serving any, so a port that cannot be bound fails startup.
+        for (SmtpListener listener : listeners) {
+            try {
+                listener.bind();
+            } catch (IOException e) {
+                throw new IllegalStateException("Unable to listen on port " + listener.getPort() + ": " + e.getMessage(), e);
+            }
+        }
+
         // Start listeners in the thread pool.
         if (!listeners.isEmpty()) {
             listenerExecutor = Executors.newFixedThreadPool(listeners.size());

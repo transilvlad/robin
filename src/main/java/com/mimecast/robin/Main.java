@@ -212,4 +212,13 @@ public class Main {
     public void log(String string) {
         System.out.println(string);
     }
+
+    /**
+     * Ends the process.
+     *
+     * @param status Exit status.
+     */
+    public void exit(int status) {
+        System.exit(status);
+    }
 }

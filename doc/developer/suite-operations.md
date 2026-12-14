@@ -39,7 +39,9 @@ secrets at startup. Back up the operator-owned source certificate and key.
 Robin, PostgreSQL, Redis, scanning services and the selected mailbox backend use
 `restart: unless-stopped`. Explicitly stopped containers remain stopped. This
 policy does not restart a process merely because its health check fails or
-guarantee dependency health ordering when Docker restarts.
+guarantee dependency health ordering when Docker restarts. Robin exits when it
+fails to start, for example while a database it needs is unreachable or another
+process holds one of its SMTP ports, so the policy starts it again.
 
 Inspect service health and logs before resuming mail flow. Use the normal Compose
 configuration with the selected mailbox backend to bring services back up;

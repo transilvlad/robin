@@ -47,6 +47,16 @@ public final class MainMock extends Main {
     }
 
     /**
+     * Records the exit status in the logs instead of ending the test process.
+     *
+     * @param status Exit status.
+     */
+    @Override
+    public void exit(int status) {
+        log("Exit: " + status);
+    }
+
+    /**
      * Gets logs.
      *
      * @return List of String.
