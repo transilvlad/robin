@@ -19,7 +19,8 @@ def bash():
     return "bash"
 
 
-def production_model(fixture, backend="dovecot", production=True, overrides=None, postgres_tls=False):
+def production_model(fixture, backend="dovecot", production=True, overrides=None, postgres_tls=False,
+                     postgres_replica=False):
     suite = fixture.root / ".suite"
     suite.mkdir()
     for path in SUITE.glob("docker-compose*.yaml"):
@@ -61,10 +62,10 @@ def production_model(fixture, backend="dovecot", production=True, overrides=None
             ("ROUNDCUBE", "roundcube/roundcubemail:latest"))},
     }
     values.update(overrides or {})
-    return compose_model(suite, values, production, postgres_tls)
+    return compose_model(suite, values, production, postgres_tls, postgres_replica)
 
 
-def compose_model(suite, values, production=True, postgres_tls=False):
+def compose_model(suite, values, production=True, postgres_tls=False, postgres_replica=False):
     (suite / ".env").write_text(
         "\n".join(f"{key}={value}" for key, value in values.items()) + "\n", encoding="utf-8")
     command = ["docker", "compose", "--project-directory", str(suite),
@@ -75,6 +76,8 @@ def compose_model(suite, values, production=True, postgres_tls=False):
         command.extend(["-f", str(suite / "docker-compose.production.yaml")])
     if postgres_tls:
         command.extend(["-f", str(suite / "docker-compose.postgres-tls.yaml")])
+    if postgres_replica:
+        command.extend(["-f", str(suite / "docker-compose.postgres-replica.yaml")])
     environment = {**os.environ, **values}
     for name in ("MAIL_BIND", "COMPOSE_FILE", "COMPOSE_PROFILES", "COMPOSE_ENV_FILES"):
         environment.pop(name, None)
@@ -112,6 +115,54 @@ class ComposeModelTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError) as refused:
                     production_model(fixture, overrides=values, postgres_tls=True)
                 self.assertIn(name, refused.exception.stderr)
+
+    def test_postgres_replica_overlay_supports_demo_and_production_with_both_backends(self):
+        for production in (False, True):
+            for backend in ("dovecot", "cyrus"):
+                with self.subTest(production=production, backend=backend), DockerFixture() as fixture:
+                    repository = str(fixture.root / "pgbackrest")
+                    model = production_model(fixture, backend, production, {
+                        "POSTGRES_BACKUP_DIR": repository}, postgres_replica=True)
+                    primary = model["services"]["suite-postgres"]
+                    standby = model["services"]["suite-postgres-standby"]
+                    self.assertEqual("true", primary["environment"]["POSTGRES_WAL_ARCHIVE"])
+                    self.assertEqual(["sh", "/etc/postgresql/suite-start.sh"], primary["entrypoint"])
+                    self.assertEqual(["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d robin"],
+                                     standby["healthcheck"]["test"])
+                    for service, data, writable in ((primary, "postgres-data", True),
+                                                    (standby, "postgres-standby-data", False)):
+                        self.assertEqual("robin-suite-postgres:pgbackrest", service["image"])
+                        mounts = {mount["target"]: mount for mount in service["volumes"]}
+                        self.assertEqual(data, mounts["/var/lib/postgresql"]["source"])
+                        self.assertEqual(repository, mounts["/var/lib/pgbackrest"]["source"])
+                        self.assertEqual(not writable, mounts["/var/lib/pgbackrest"].get("read_only", False))
+                    # Only the primary answers as postgres-backend, which every client uses.
+                    self.assertIn("postgres-backend", primary["networks"]["suite"]["aliases"])
+                    self.assertEqual(["postgres-standby"], standby["networks"]["suite"]["aliases"])
+                    self.assertEqual({"postgres_password", "postgres_replication_password"},
+                                     {secret["source"] for secret in standby["secrets"]})
+                    self.assertFalse(standby.get("ports"))
+
+    def test_postgres_replica_failover_swaps_only_the_data_volumes(self):
+        with DockerFixture() as fixture:
+            model = production_model(fixture, overrides={
+                "POSTGRES_BACKUP_DIR": str(fixture.root / "pgbackrest"),
+                "POSTGRES_DATA_VOLUME": "postgres-standby-data",
+                "POSTGRES_STANDBY_VOLUME": "postgres-data"}, postgres_replica=True)
+            services = model["services"]
+            for name, data in (("suite-postgres", "postgres-standby-data"),
+                               ("suite-postgres-standby", "postgres-data")):
+                mounts = {mount["target"]: mount["source"] for mount in services[name]["volumes"]}
+                self.assertEqual(data, mounts["/var/lib/postgresql"])
+            self.assertIn("postgres-backend", services["suite-postgres"]["networks"]["suite"]["aliases"])
+            self.assertEqual({"suite-postgres-data", "suite-postgres-standby-data"},
+                             {model["volumes"][key]["name"] for key in ("postgres-data", "postgres-standby-data")})
+
+    def test_postgres_replica_overlay_requires_a_backup_directory(self):
+        with DockerFixture() as fixture:
+            with self.assertRaises(subprocess.CalledProcessError) as refused:
+                production_model(fixture, overrides={"POSTGRES_BACKUP_DIR": ""}, postgres_replica=True)
+            self.assertIn("POSTGRES_BACKUP_DIR", refused.exception.stderr)
 
     def test_ansible_template_supplies_production_authentication_for_both_backends(self):
         import yaml

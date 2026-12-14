@@ -29,4 +29,19 @@ if [ "${POSTGRES_TLS_REQUIRED:-false}" = true ] || \
         -c ssl_min_protocol_version=TLSv1.2
 fi
 
+# Optional WAL archiving and streaming standby (docker-compose.postgres-replica.yaml).
+if [ "${POSTGRES_WAL_ARCHIVE:-false}" = true ]; then
+    if ! command -v pgbackrest >/dev/null 2>&1; then
+        echo "ERROR: WAL archiving needs the suite PostgreSQL image with pgBackRest (etc/postgres/Dockerfile)" >&2
+        exit 1
+    fi
+    chown postgres:postgres /var/lib/pgbackrest
+    chmod 0750 /var/lib/pgbackrest
+    set -- "$@" -c hba_file=/etc/postgresql/suite-hba.conf \
+        -c archive_mode=on \
+        -c "archive_command=pgbackrest archive-push %p" \
+        -c "archive_timeout=${POSTGRES_ARCHIVE_TIMEOUT:-60}" \
+        -c "max_slot_wal_keep_size=${POSTGRES_MAX_SLOT_WAL_KEEP_SIZE:-8GB}"
+fi
+
 exec /usr/local/bin/docker-entrypoint.sh "$@"

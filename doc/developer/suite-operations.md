@@ -21,6 +21,7 @@ them before an override. A clean production install needs only the operator's
 | Admin identity, gateway CA, agent/installer state, telemetry | Included Admin named volumes |
 | Bootstrap/config templates and service configuration | `.suite/cfg`, `.suite/etc`, Compose files |
 | Credentials/encryption keys | `.suite/.env`, `.suite/secrets`, DKIM keys, operator TLS directory |
+| PostgreSQL backups and WAL, with the standby overlay | `POSTGRES_BACKUP_DIR` (pgBackRest repository, on separate storage) |
 
 Restoring queue records without their message bodies can lose accepted mail.
 Restoring fresh Admin encryption keys can make stored credentials unreadable;
@@ -212,6 +213,201 @@ ownership (5000:5000), TLS identity/expiry, SMTP/IMAPS and successful delivery.
 Recovering the same queue may resend mail whose remote acceptance occurred
 before a lost local acknowledgment: duplicates are possible. Never clear the
 queue to make restore look healthy.
+
+## PostgreSQL standby and point-in-time recovery
+
+The cold backup loses every change since it was taken and stops the suite to
+take it. `.suite/docker-compose.postgres-replica.yaml` adds two things to
+PostgreSQL, which holds the queue, users and configuration:
+
+- Continuous WAL archiving with pgBackRest to `POSTGRES_BACKUP_DIR`. The
+  database can be restored to any moment since the older of two full backups,
+  to within `POSTGRES_ARCHIVE_TIMEOUT` (60 seconds) of a failure, without
+  stopping the suite for backups.
+- `suite-postgres-standby`, a streaming standby on its own volume, which takes
+  over within seconds when the primary fails.
+
+Both run on this host. The standby covers a failed PostgreSQL, a damaged data
+volume, or a failed disk when Docker keeps its volumes on another disk; the
+archive covers the host, provided `POSTGRES_BACKUP_DIR` is on storage that does
+not fail with it, such as a network share or another machine's disk. Message
+bodies and mailboxes are files: keep taking cold backups for them.
+
+Replication is asynchronous. In an unplanned failover the standby can miss the
+transactions of the last moments before the primary failed, so a message Robin
+accepted just then can lose its queue row. Robin keeps its message files until
+the hourly [queue file sweep](../features/queue.md#queue-unavailable) removes
+them a day later; look for them in `<storage.path>/queue` during that day. For
+a planned switchover, stop the primary first: PostgreSQL sends the standby all
+of its WAL as it stops.
+
+Cold backups leave the pgBackRest repository out: it is a backup already, and
+restoring an older copy of it would replace the backups taken since.
+
+### Enabling
+
+1. Create the replication password; existing secrets are not rotated:
+
+   ```bash
+   .suite/init-secrets.sh
+   ```
+
+2. In `.suite/.env`, add the overlay after the other suite files and name the
+   repository directory. PostgreSQL's container user (999) is given the
+   directory when PostgreSQL starts. On a network share that does not let root
+   change owners, such as NFS with `root_squash`, let uid 999 write there
+   yourself: PostgreSQL starts either way, and warns in its container log when
+   it cannot write to the repository:
+
+   ```dotenv
+   COMPOSE_FILE=docker-compose.yaml:docker-compose.override.yaml:docker-compose.production.yaml:docker-compose.postgres-replica.yaml
+   POSTGRES_BACKUP_DIR=/mnt/robin-pgbackrest
+   POSTGRES_BACKREST_IMAGE=robin-suite-postgres:2026-12-14
+   ```
+
+   The image adds pgBackRest, from the PostgreSQL apt repository, to
+   `POSTGRES_IMAGE`. Give it a release-specific tag like Robin's, and record it
+   in the reviewed image lock for both `suite-postgres` and
+   `suite-postgres-standby`.
+
+3. Build the image and restart PostgreSQL on it. Mail gets temporary failures
+   while it restarts. Create the stanza straight away: until it exists, every
+   WAL segment fails to archive and stays in the data volume.
+
+   ```bash
+   cd .suite
+   docker compose build suite-postgres
+   docker compose up -d suite-postgres
+   docker compose exec -u postgres suite-postgres pgbackrest stanza-create
+   docker compose exec -u postgres suite-postgres pgbackrest check
+   docker compose exec -u postgres suite-postgres pgbackrest backup --type=full
+   ```
+
+4. Start the standby. At every start, the primary gives the `replicator` role
+   the password in `secrets/postgres_replication_password` and creates the
+   standby's replication slot if it is missing, and logs a line starting
+   `Replication role replicator`. The standby logs in only as `replicator`, and
+   copies the database on its first start:
+
+   ```bash
+   docker compose up -d suite-postgres-standby
+   docker compose exec -u postgres suite-postgres psql -c 'SELECT application_name, state FROM pg_stat_replication'
+   ```
+
+   `suite_standby | streaming` means it is following the primary. While it
+   waits for the primary, the standby logs why, such as a refused password.
+   After changing the replication password, restart the primary and then the
+   standby.
+
+With the overlay, PostgreSQL writes its client authentication at every start.
+The `postgres` superuser logs in only through the container's socket, as
+`docker compose exec` does, never over the network. Other containers on the
+suite's network log in with their passwords, as before. Every other address is
+another host, such as a [standby on another host](#a-standby-on-another-host)
+or an [added Robin node](#adding-a-robin-node): with
+[TLS](robin-suite.md#postgresql-tls) enabled, it must use TLS. Streaming
+replication accepts only `replicator`, and from another host only over TLS.
+Connections through a published port count as another host's even when Docker
+shows them coming from its own gateway.
+
+### Backups and monitoring
+
+pgBackRest keeps two full backups and the WAL since the older one. Take a full
+backup each week and a differential one on the other days, from the host's
+crontab:
+
+```cron
+15 2 * * 0   cd /opt/robin/.suite && docker compose exec -T -u postgres suite-postgres pgbackrest backup --type=full
+15 2 * * 1-6 cd /opt/robin/.suite && docker compose exec -T -u postgres suite-postgres pgbackrest backup --type=diff
+```
+
+Alert when either fails, and watch:
+
+- `pg_stat_archiver`: a rising `failed_count`, or a `last_failed_time` later
+  than `last_archived_time`, means WAL is not reaching the repository, and
+  PostgreSQL's log says why. A failing repository never stops PostgreSQL: WAL
+  waits in the data volume until `POSTGRES_ARCHIVE_QUEUE_MAX` (4GB) of it
+  waits, and then pgBackRest drops it, logging `dropped WAL file` for each, and
+  tells PostgreSQL it was archived. The archive then has a gap that
+  point-in-time recovery cannot cross: take a full backup once the repository
+  works again. `pgbackrest check` tests the whole path.
+- The primary's container log: a warning that postgres cannot write to
+  `/var/lib/pgbackrest` means archiving and backups fail until it can.
+- `pg_stat_replication` on the primary: the standby should be `streaming`. A
+  standby that stops for longer than `POSTGRES_MAX_SLOT_WAL_KEEP_SIZE` (8GB) of
+  writes loses its slot and catches up from the archive instead.
+
+### Failing over to the standby
+
+Clients reach PostgreSQL as `postgres-backend`, which only `suite-postgres`
+answers to. Failing over moves the standby's volume under `suite-postgres`, so
+no client changes:
+
+1. Stop the primary, whether or not it still runs. Two primaries must never
+   run at once.
+
+   ```bash
+   docker compose stop suite-postgres
+   docker compose exec -u postgres suite-postgres-standby psql -c 'SELECT pg_promote()'
+   docker compose stop suite-postgres-standby
+   ```
+
+2. Swap the volumes in `.suite/.env`, and start PostgreSQL on the promoted
+   data:
+
+   ```dotenv
+   POSTGRES_DATA_VOLUME=postgres-standby-data
+   POSTGRES_STANDBY_VOLUME=postgres-data
+   ```
+
+   ```bash
+   docker compose up -d suite-postgres
+   docker compose exec -u postgres suite-postgres pgbackrest check
+   docker compose exec -u postgres suite-postgres pgbackrest backup --type=full
+   ```
+
+3. Rebuild the standby. It refuses to start on the former primary's data. Once
+   that data is no longer needed, remove the standby's volume and start it, and
+   it copies the database again. After this failover that volume is
+   `suite-postgres-data`, and after the next, which swaps the two lines back,
+   `suite-postgres-standby-data`, so take its name from
+   `POSTGRES_STANDBY_VOLUME`. Docker refuses to remove a volume that a
+   container, such as `suite-postgres`, still uses:
+
+   ```bash
+   docker compose rm -sf suite-postgres-standby
+   standby_volume="$(docker compose config --environment | sed -n 's/^POSTGRES_STANDBY_VOLUME=//p')"
+   docker volume rm "suite-${standby_volume:-postgres-standby-data}"
+   docker compose up -d suite-postgres-standby
+   ```
+
+In a test with Robin queueing about four messages a second, the primary was
+killed and the standby took over in 16 seconds; every accepted message was
+delivered once.
+
+### Restoring to a point in time
+
+To undo a mistake, such as a deleted table, restore the database as it was
+just before it. Stop the whole suite, restore, and start PostgreSQL alone to
+take a new full backup. The standby still holds the history the restore
+undid, so rebuild it before starting the rest, removing the volume
+`POSTGRES_STANDBY_VOLUME` names as after a failover:
+
+```bash
+docker compose stop
+docker compose run --rm --no-deps -u postgres --entrypoint pgbackrest suite-postgres \
+  restore --delta --type=time --target="2026-12-14 09:30:00+00" --target-action=promote
+docker compose up -d --no-deps suite-postgres
+docker compose exec -u postgres suite-postgres pgbackrest backup --type=full
+docker compose rm -sf suite-postgres-standby
+docker volume rm suite-postgres-standby-data
+docker compose up -d
+```
+
+Queue rows come back as they were at
+the target time, while message files stay as they are now: rows for messages
+delivered since will deliver them again, and messages accepted since have files
+but no rows.
 
 ## Upgrade and rollback
 

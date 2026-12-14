@@ -16,6 +16,7 @@ HELPER_IMAGE = "alpine:3.23"
 DEPLOYMENT_DIRECTORIES = ("cfg", "cfg-production", "etc", "secrets", "db-init",
                           "db-init-production", "mailbox", "migration", "cyrus")
 RESOLVED_COMPOSE = "compose.resolved.json"
+PGBACKREST_REPOSITORY = "/var/lib/pgbackrest"
 
 
 def run(*args, **kwargs):
@@ -210,6 +211,10 @@ def mounts(config, suite):
             kind = mount["type"]
             if kind not in ("bind", "volume"):
                 raise ValueError(f"Unsupported persistent mount type: {kind}")
+            # The pgBackRest repository is a backup on its own storage: restoring a
+            # snapshot of it would replace the backups taken since.
+            if mount["target"] == PGBACKREST_REPOSITORY:
+                continue
             source = mount["source"]
             if kind == "bind":
                 if source in ("/var/run/docker.sock", "/run/docker.sock"):

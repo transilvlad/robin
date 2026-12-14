@@ -1,0 +1,79 @@
+# Optional WAL archiving with pgBackRest and a streaming standby of PostgreSQL.
+# Apply after the suite base and, for production, docker-compose.production.yaml.
+# Put POSTGRES_BACKUP_DIR on storage that does not fail with this host's disks.
+# Failover swaps POSTGRES_DATA_VOLUME and POSTGRES_STANDBY_VOLUME, so clients
+# keep using postgres-backend (suite-operations.md, "PostgreSQL standby and
+# point-in-time recovery").
+x-postgres-image: &postgres-image
+  image: ${POSTGRES_BACKREST_IMAGE:-robin-suite-postgres:pgbackrest}
+  build:
+    context: ./etc/postgres
+    args:
+      POSTGRES_IMAGE: ${POSTGRES_IMAGE:-postgres:18}
+
+services:
+  suite-postgres:
+    <<: *postgres-image
+    entrypoint: ["sh", "/etc/postgresql/suite-start.sh"]
+    # Adopts the entrypoint's background jobs and pgBackRest's processes.
+    init: true
+    environment:
+      POSTGRES_WAL_ARCHIVE: "true"
+      # Past this much WAL waiting for the local repository, pgBackRest drops it
+      # from the archive rather than fill the data volume and stop PostgreSQL.
+      PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX: ${POSTGRES_ARCHIVE_QUEUE_MAX:-4GB}
+    secrets:
+      - postgres_replication_password
+    volumes:
+      - ./postgres-entrypoint.sh:/etc/postgresql/suite-start.sh:ro
+      - ./etc/postgres/pg_hba.conf:/etc/postgresql/suite-hba.conf:ro
+      - ${POSTGRES_DATA_VOLUME:-postgres-data}:/var/lib/postgresql
+      - ${POSTGRES_BACKUP_DIR:?Set POSTGRES_BACKUP_DIR to the pgBackRest repository on separate storage}:/var/lib/pgbackrest
+
+  suite-postgres-standby:
+    <<: *postgres-image
+    container_name: suite-postgres-standby
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    # The production primary's limits, which preflight requires of every service.
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 2
+    pids_limit: 256
+    shm_size: 128m
+    stop_grace_period: 120s
+    entrypoint: ["sh", "/etc/postgresql/suite-standby.sh"]
+    depends_on:
+      suite-postgres:
+        condition: service_healthy
+    secrets:
+      - postgres_replication_password
+    volumes:
+      - ./etc/postgres/standby.sh:/etc/postgresql/suite-standby.sh:ro
+      - ./etc/postgres/pg_hba.conf:/etc/postgresql/suite-hba.conf:ro
+      - ../log/postgres-standby:/var/log
+      - ${POSTGRES_STANDBY_VOLUME:-postgres-standby-data}:/var/lib/postgresql
+      - ${POSTGRES_BACKUP_DIR:?Set POSTGRES_BACKUP_DIR to the pgBackRest repository on separate storage}:/var/lib/pgbackrest:ro
+    networks:
+      suite:
+        aliases:
+          - postgres-standby
+    healthcheck:
+      # Over TCP, as suite-postgres's.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d robin"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  postgres-standby-data:
+    name: suite-postgres-standby-data
+
+secrets:
+  postgres_replication_password:
+    file: ./secrets/postgres_replication_password

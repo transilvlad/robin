@@ -4,7 +4,7 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$SCRIPT_DIR/secrets"
-for name in postgres_password mta_db_password mailbox_db_password cyrus_admin_password roundcube_db_password roundcube_des_key rspamd_controller_password rspamd_enable_password redis_password; do
+for name in postgres_password postgres_replication_password mta_db_password mailbox_db_password cyrus_admin_password roundcube_db_password roundcube_des_key rspamd_controller_password rspamd_enable_password redis_password; do
     file="$SCRIPT_DIR/secrets/$name"
     if [ ! -e "$file" ]; then
         if [ "$name" = roundcube_des_key ]; then

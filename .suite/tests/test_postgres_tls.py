@@ -20,6 +20,8 @@ class PostgresEntrypointTest(unittest.TestCase):
         self.logs = self.root / "logs"
         self.logs.mkdir()
         self.tls = self.root / "tls"
+        self.repository = self.root / "pgbackrest"
+        self.repository.mkdir()
         self.arguments = self.root / "arguments"
         self.installs = self.root / "installs"
         tools = self.root / "bin"
@@ -42,7 +44,7 @@ os.execv('/usr/bin/install', ['install', *args])
         source = (SUITE / "postgres-entrypoint.sh").read_text()
         for original, replacement in (
             ("/var/log", self.logs), ("/run/secrets", self.secrets),
-            ("/etc/postgresql/tls", self.tls),
+            ("/etc/postgresql/tls", self.tls), ("/var/lib/pgbackrest", self.repository),
             ("/usr/local/bin/docker-entrypoint.sh", entrypoint),
         ):
             source = source.replace(original, str(replacement))
@@ -50,7 +52,9 @@ os.execv('/usr/bin/install', ['install', *args])
         self.script.write_text(source)
         self.environment = {**os.environ, "PATH": str(tools) + ":" + os.environ["PATH"],
                             "ARGUMENTS": str(self.arguments), "INSTALL_CALLS": str(self.installs)}
-        self.environment.pop("POSTGRES_TLS_REQUIRED", None)
+        for name in ("POSTGRES_TLS_REQUIRED", "POSTGRES_WAL_ARCHIVE", "POSTGRES_ARCHIVE_TIMEOUT",
+                     "POSTGRES_MAX_SLOT_WAL_KEEP_SIZE"):
+            self.environment.pop(name, None)
 
     def start(self):
         return subprocess.run(["sh", str(self.script), "postgres", "-c", "shared_buffers=32MB"],
@@ -62,6 +66,34 @@ os.execv('/usr/bin/install', ['install', *args])
         self.assertEqual(["postgres", "-c", "shared_buffers=32MB"],
                          self.arguments.read_text().splitlines())
         self.assertFalse(self.installs.exists())
+
+    def test_wal_archiving_refuses_an_image_without_pgbackrest(self):
+        self.environment["POSTGRES_WAL_ARCHIVE"] = "true"
+        self.environment["PATH"] = str(self.root / "bin") + ":/usr/bin:/bin"
+        result = self.start()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("needs the suite PostgreSQL image with pgBackRest", result.stderr)
+        self.assertFalse(self.arguments.exists())
+
+    def test_wal_archiving_archives_through_pgbackrest_and_allows_replication(self):
+        (self.root / "bin" / "pgbackrest").write_text("#!/bin/sh\nexit 0\n")
+        (self.root / "bin" / "pgbackrest").chmod(0o700)
+        self.environment["POSTGRES_WAL_ARCHIVE"] = "true"
+        self.assertEqual(0, self.start().returncode)
+        self.assertEqual(["postgres", "-c", "shared_buffers=32MB",
+                          "-c", "hba_file=/etc/postgresql/suite-hba.conf",
+                          "-c", "archive_mode=on",
+                          "-c", "archive_command=pgbackrest archive-push %p",
+                          "-c", "archive_timeout=60",
+                          "-c", "max_slot_wal_keep_size=8GB"],
+                         self.arguments.read_text().splitlines())
+
+        self.environment["POSTGRES_ARCHIVE_TIMEOUT"] = "30"
+        self.environment["POSTGRES_MAX_SLOT_WAL_KEEP_SIZE"] = "20GB"
+        self.assertEqual(0, self.start().returncode)
+        arguments = self.arguments.read_text().splitlines()
+        self.assertIn("archive_timeout=30", arguments)
+        self.assertIn("max_slot_wal_keep_size=20GB", arguments)
 
     def test_required_tls_refuses_missing_files_instead_of_starting_plaintext(self):
         self.environment["POSTGRES_TLS_REQUIRED"] = "true"

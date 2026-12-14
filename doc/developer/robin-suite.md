@@ -113,6 +113,13 @@ and Cyrus's PAM callback. Rebuild the reviewed Cyrus image from this checkout
 when upgrading these scripts; both legacy and JMAP entrypoints prepare a private
 runtime header file before accepting logins.
 
+### PostgreSQL standby and backups
+
+Add `.suite/docker-compose.postgres-replica.yaml` after the normal suite files
+for continuous WAL archiving with pgBackRest and a streaming standby of
+PostgreSQL. [PostgreSQL standby and point-in-time recovery](suite-operations.md#postgresql-standby-and-point-in-time-recovery)
+covers enabling it, backups, failover and restoring to a point in time.
+
 ### PostgreSQL TLS
 
 Add `.suite/docker-compose.postgres-tls.yaml` after the normal suite files to

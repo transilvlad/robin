@@ -459,6 +459,19 @@ class RecoveryInputArchiveTest(unittest.TestCase):
                 recovery.mounts({"services": {}, section: {"required": definition}},
                                 Path("synthetic-suite").resolve())
 
+    def test_pgbackrest_repository_is_neither_archived_nor_restored(self):
+        suite = Path("synthetic-suite").resolve()
+        repository = str(suite.parent.parent / "pgbackrest")
+        config = {"services": {
+            "suite-postgres": {"volumes": [
+                {"type": "volume", "source": "postgres-data", "target": "/var/lib/postgresql"},
+                {"type": "bind", "source": repository, "target": "/var/lib/pgbackrest"}]},
+            "suite-postgres-standby": {"volumes": [
+                {"type": "bind", "source": repository, "target": "/var/lib/pgbackrest", "read_only": True}]}},
+            "volumes": {"postgres-data": {"name": "suite-postgres-data"}}}
+
+        self.assertEqual(["suite-postgres:/var/lib/postgresql"], list(recovery.mounts(config, suite)))
+
     def test_compose_dependency_directory_is_not_accepted_as_a_source_file(self):
         with tempfile.TemporaryDirectory(prefix="robin-recovery-inputs-offline-") as directory:
             suite, config, unresolved, record, _ = self.fixture(Path(directory))
