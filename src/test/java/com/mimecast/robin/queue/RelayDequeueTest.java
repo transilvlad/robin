@@ -180,29 +180,6 @@ class RelayDequeueTest {
     }
 
     @Test
-    void testIsReadyForRetryNotReady() {
-        Session session = createTestSession();
-        RelaySession relaySession = new RelaySession(session);
-        relaySession.bumpRetryCount();
-
-        long currentTime = Instant.now().getEpochSecond() + 30;
-
-        assertFalse(relayDequeue.isReadyForRetry(relaySession, currentTime));
-    }
-
-    @Test
-    void testIsReadyForRetryReady() {
-        Session session = createTestSession();
-        RelaySession relaySession = new RelaySession(session);
-        relaySession.bumpRetryCount();
-
-        // Past the first retry's 5 minute wait with its most jitter.
-        long currentTime = Instant.now().getEpochSecond() + 360;
-
-        assertTrue(relayDequeue.isReadyForRetry(relaySession, currentTime));
-    }
-
-    @Test
     void anUnsetRelayRetryCountFollowsTheRetrySchedule() {
         var server = Config.getServer().getMap();
         Object queue = server.put("queue", java.util.Map.of("retry", java.util.Map.of("totalRetries", 500L)));

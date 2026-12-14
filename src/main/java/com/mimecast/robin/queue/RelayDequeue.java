@@ -399,16 +399,6 @@ public class RelayDequeue {
                 prepared.sessions(), paths);
     }
 
-    boolean isReadyForRetry(RelaySession relaySession, long currentEpochSeconds) {
-        int nextRetrySeconds = RetryScheduler.getNextRetry(relaySession.getRetryCount());
-        if (nextRetrySeconds < 0) {
-            return false;
-        }
-        long lastRetryTime = relaySession.getLastRetryTime();
-        long nextAllowedTime = lastRetryTime + nextRetrySeconds;
-        return currentEpochSeconds >= nextAllowedTime;
-    }
-
     int countRecipients(RelaySession relaySession) {
         int count = 0;
         if (relaySession.getSession().getEnvelopes() != null) {
