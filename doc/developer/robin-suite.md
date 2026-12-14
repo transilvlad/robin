@@ -382,7 +382,7 @@ join the suite, such as Robin Admin, use the role aliases.
 | Cyrus IMAP | `suite-cyrus` | `mailbox-backend`, `lmtp-backend` | none | Mailbox storage and LMTP (`MAILBOX_BACKEND=cyrus`) |
 | IMAP proxy | `suite-imap-proxy` | `imap-backend` | 993 | IMAPS for Cyrus; logins checked by Robin (`MAILBOX_BACKEND=cyrus`) |
 | PostgreSQL | `suite-postgres` | `postgres-backend` | none | User auth & relay queue |
-| Redis | `suite-redis` | `redis-backend` | none | Rspamd statistics, history and module state |
+| Redis | `suite-redis` | `redis-backend` | none | Rspamd statistics, history and module state; Robin's shared limits when several nodes run |
 | ClamAV | `suite-clamav` | `antivirus-backend` | none | Virus scanning |
 | Rspamd | `suite-rspamd` | `spam-backend` | none | Spam/phishing detection |
 | Roundcube | `suite-roundcube` | `webmail-backend` | 127.0.0.1:8888 | Webmail; HTTPS proxy required for remote access |
@@ -626,7 +626,8 @@ For comprehensive testing documentation, see:
 - Network protocols (LMTP, SQL) work across containers
 - Queued message bodies stay on the Robin node that accepted them; nodes sharing
   one queue table need distinct `queue.nodeId` values
-  (see [Queue Management](../features/queue.md#running-several-nodes))
+  (see [Queue Management](../features/queue.md#running-several-nodes) and
+  [Adding a Robin node](suite-operations.md#adding-a-robin-node))
 
 ### Security
 - Multi-layer scanning (virus + spam)

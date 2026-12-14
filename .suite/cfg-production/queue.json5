@@ -7,6 +7,8 @@
   maxConcurrentPerDestination: 2,
   destinationDeferSeconds: 5,
   shutdownGraceSeconds: 30,
+  // Empty here; each node's name goes in its configuration store override (suite-operations.md).
+  nodeId: "",
   retry: {
     totalRetries: 168,
     firstWaitMinutes: 5,

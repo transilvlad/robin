@@ -5,6 +5,11 @@
   workerThreads: 8,
   maxInFlight: 16,
 
+  // Stable name of this node, used to tag the queue rows it creates so each node claims only the
+  // rows whose message files are on its disk. Leave empty here: with the configuration store, a
+  // node's name goes in its own override. See "Adding a Robin node" in suite-operations.md.
+  nodeId: "",
+
   // Retry backoff configuration for message relay attempts.
   // Uses second-precision geometric progression, capped after jitter.
   // Waits of 5, 10, 20 and 40 minutes, then hourly, until mail is five days old (RFC 5321 4.5.4.1).

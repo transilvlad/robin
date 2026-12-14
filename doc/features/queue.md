@@ -334,7 +334,8 @@ one process. To give each node its own Redis queue, give each a different
 `queueRedis.queueKey`.
 
 Several nodes can share one MariaDB or PostgreSQL queue table when each has a
-different, fixed `queue.nodeId`:
+different, fixed `queue.nodeId`. [Adding a Robin node](../developer/suite-operations.md#adding-a-robin-node)
+walks through it for the suite:
 
 - Rows a node creates, including notifications, record its ID in `owner_node`.
 - A node claims, and releases expired claims on, only its own rows and rows with

@@ -256,6 +256,90 @@ onto a fresh target. Account for mail accepted since that snapshot: restoring
 older data can lose new mail. Keep the newer state for reconciliation, rather
 than deleting it. Do not use `down -v`, delete `store/`, or auto-empty a queue.
 
+## Adding a Robin node
+
+Several Robin nodes can share the suite's PostgreSQL queue when each has its own
+`queue.nodeId`; [Running several nodes](../features/queue.md#running-several-nodes)
+explains how rows are owned. Each node keeps queued message bodies in its own
+`store/`, so a node can deliver only the rows it owns.
+
+Before you start:
+
+- Run the same Robin release on every node. Releases from before node ownership
+  ignore `owner_node` and claim every row.
+- The new node must reach the same PostgreSQL, Redis, mailbox backend, Rspamd and
+  ClamAV. The suite's Compose files run these on one host and publish none of
+  them, so a second host needs its own private network to them; use
+  [PostgreSQL TLS](robin-suite.md#postgresql-tls) for the database.
+- Give each node a fixed node name (`mta-1`, `mta-2`) and configuration store
+  server ID (`robin1`, `robin2`). Never run two nodes with the same name, and do
+  not rename a node while it holds queued mail.
+- The API calls below go to each node's API port with the shared Basic
+  credential, through the loopback-only diagnostic overlay described under
+  [Services](robin-suite.md#services).
+
+Steps, on a running single-node installation:
+
+1. Name the first node in the configuration store, through Admin or one
+   transaction. The base `queue.json5` needs an empty `nodeId`: installations
+   seeded before this release have none, and an override of a key the base does
+   not have is ignored, with a warning in Robin's log. Never put a node's name in
+   the base, as every node would take it and claim rows whose files it does not
+   have.
+
+   ```sql
+   BEGIN;
+   UPDATE robin_config_store
+      SET payload_json = payload_json || '{"nodeId": ""}',
+          updated_epoch = extract(epoch FROM now())::bigint
+    WHERE server_id = 'default' AND file_name = 'queue.json5';
+   UPDATE robin_config_store
+      SET sha256 = encode(sha256(convert_to(payload_json::text, 'UTF8')), 'hex')
+    WHERE server_id = 'default' AND file_name = 'queue.json5';
+   INSERT INTO robin_config_store (server_id, file_name, payload_json, updated_epoch, sha256)
+   VALUES ('robin1', 'queue.json5', '{"nodeId": "mta-1"}', extract(epoch FROM now())::bigint,
+           encode(sha256(convert_to('{"nodeId": "mta-1"}', 'UTF8')), 'hex'));
+   COMMIT;
+   ```
+
+2. Restart Robin and check that `GET /client/queue/info` reports
+   `"nodeId":"mta-1"`.
+3. Give the first node the rows no node owns:
+
+   ```bash
+   curl -s -u "$ROBIN_API_AUTH" -X POST -H "Content-Type: application/json" \
+     -d '{"unowned":true}' http://127.0.0.1:28090/client/queue/adopt
+   ```
+
+   Repeat until `notReady` is empty and `GET /client/queue/list?unowned=true`
+   reports a `total` of 0. Rows being delivered at that moment are not ready;
+   so are rows a killed process left claimed, until `claimTimeoutSeconds`
+   (300 by default) passes. The new node would claim any row still without an
+   owner, and it does not have that row's file.
+4. Share limits through Redis. First give every node the Redis password: in the
+   reviewed production Compose inputs, add the `redis_password` secret and
+   `REDIS_PASSWORD_FILE=/run/secrets/redis_password` to each Robin service, and
+   recreate it. Then set `enabled: true`, `host: "redis-backend"` and
+   `password: "{$secret:REDIS_PASSWORD}"` in the base `distributed-rate.json5`
+   and restart Robin. In this order: a node without the secret refuses to
+   start. Robin logs `Shared limits use Redis redis-backend:6379`, and Redis holds
+   a `robin:conn:node:*` key for each running node, kept for `leaseSeconds`
+   (60) after it stops.
+5. Start the new node with its own `store/` and configuration volume,
+   `serverId: "robin2"` in its `config.json5`, and its override
+   `{"nodeId": "mta-2"}` stored before it first starts. Keep its
+   `stop_grace_period` (60 s in the production overlay) above
+   `queue.shutdownGraceSeconds` (30 s), so a stop hands back the deliveries it
+   has not finished instead of leaving them claimed until the claim times out.
+   Check that `GET /client/queue/info` on it reports `"nodeId":"mta-2"`.
+
+Each node delivers only its own rows, so a node that is down holds its mail
+until it returns. To take a node out for good, drain its queue or move it to
+another node: see [Running several nodes](../features/queue.md#running-several-nodes).
+Once the mail it handed over is delivered, delete its override rows and its
+`store/`. Bounce another node's mail through that node: a bounce sent to the
+wrong node lists the row under `otherNode` and bounces nothing.
+
 ## Moving PostgreSQL, ClamAV and Admin's Rspamd store to named volumes
 
 Installations created before these services used named volumes keep their data
