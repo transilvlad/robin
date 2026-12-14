@@ -5,6 +5,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import java.time.Instant;
 import java.util.List;
@@ -23,8 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Tests for RedisQueueDatabase.
  * <p>These tests require a Redis instance running on localhost:6379.
  * <p>Tests are only run if REDIS_TEST_ENABLED environment variable is set.
+ * <p>Every test uses the same queue keys, so they run one at a time.
  */
 @EnabledIfEnvironmentVariable(named = "REDIS_TEST_ENABLED", matches = "true")
+@Execution(ExecutionMode.SAME_THREAD)
 class RedisQueueDatabaseTest {
 
     private RedisQueueDatabase<RelaySession> database;
