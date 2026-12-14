@@ -372,7 +372,7 @@ public final class ConfigStoreSyncManager {
             JsonElement merged = row.json();
             Row overrideRow = overrides.stream().filter(r -> r.fileName().equals(fileName)).findFirst().orElse(null);
             if (overrideRow != null) {
-                merged = mergeOverrideOnTop(row.json(), overrideRow.json());
+                merged = applyOverride(serverId, fileName, row.json(), overrideRow.json());
             }
 
             if (isRejectedPayload(fileName, merged)) {
@@ -398,6 +398,8 @@ public final class ConfigStoreSyncManager {
         for (Row overrideOnly : overrides) {
             boolean hasBase = base.stream().anyMatch(r -> r.fileName().equals(overrideOnly.fileName()));
             if (!hasBase) {
+                log.warn("Config store override ignored, as the base configuration has no such file: serverId={}, file={}",
+                        serverId, overrideOnly.fileName());
                 skipped.add(overrideOnly.fileName() + " (override has no base)");
             }
         }
@@ -437,7 +439,28 @@ public final class ConfigStoreSyncManager {
         return rows;
     }
 
-    private static JsonElement mergeOverrideOnTop(JsonElement base, JsonElement override) {
+    /**
+     * Merges a server's override of a file on top of its base configuration.
+     * <p>Keys the base does not have are left out and logged: a setting such as {@code queue.nodeId} given only in an
+     * override would otherwise be dropped without a trace, and the server would run without it.
+     *
+     * @param serverId Server the override belongs to.
+     * @param fileName Configuration file name.
+     * @param base     Base configuration.
+     * @param override Server override.
+     * @return Merged configuration.
+     */
+    static JsonElement applyOverride(String serverId, String fileName, JsonElement base, JsonElement override) {
+        List<String> ignored = new ArrayList<>();
+        JsonElement merged = mergeOverrideOnTop(base, override, "", ignored);
+        if (!ignored.isEmpty()) {
+            log.warn("Config store override keys ignored, as the base configuration does not have them: serverId={}, file={}, keys={}",
+                    serverId, fileName, String.join(", ", ignored));
+        }
+        return merged;
+    }
+
+    private static JsonElement mergeOverrideOnTop(JsonElement base, JsonElement override, String path, List<String> ignored) {
         if (base == null || base.isJsonNull()) {
             return base;
         }
@@ -449,14 +472,14 @@ public final class ConfigStoreSyncManager {
             for (var entry : override.getAsJsonObject().entrySet()) {
                 String key = entry.getKey();
                 if (!merged.has(key)) {
-                    log.debug("Skipping override key '{}' not present in base configuration", key);
+                    ignored.add(path + key);
                     continue;
                 }
 
                 JsonElement baseValue = merged.get(key);
                 JsonElement overrideValue = entry.getValue();
                 if (baseValue != null && baseValue.isJsonObject() && overrideValue != null && overrideValue.isJsonObject()) {
-                    merged.add(key, mergeOverrideOnTop(baseValue, overrideValue));
+                    merged.add(key, mergeOverrideOnTop(baseValue, overrideValue, path + key + ".", ignored));
                 } else {
                     merged.add(key, overrideValue);
                 }
