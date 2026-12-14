@@ -2,8 +2,18 @@ package com.mimecast.robin.queue;
 
 import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.main.Config;
+import com.zaxxer.hikari.HikariConfig;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import java.io.Serializable;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * PostgreSQL implementation of QueueDatabase.
@@ -13,6 +23,7 @@ import java.io.Serializable;
  * @param <T> Type of items stored in the queue, must be Serializable
  */
 public class QueuePgSQL<T extends Serializable> extends SQLQueueDatabase<T> {
+    private static final Logger log = LogManager.getLogger(QueuePgSQL.class);
 
     /**
      * Constructs a new QueuePgSQL instance.
@@ -38,21 +49,65 @@ public class QueuePgSQL<T extends Serializable> extends SQLQueueDatabase<T> {
      */
     private static DBConfig getConfig() {
         BasicConfig queueConfig = Config.getServer().getQueue();
-        BasicConfig pgSQLConfig = new BasicConfig(queueConfig.getMapProperty("queuePgSQL"));
-
-        return new DBConfig(
-            pgSQLConfig.getStringProperty("jdbcUrl", "jdbc:postgresql://localhost:5432/robin"),
-            pgSQLConfig.getStringProperty("username", "robin"),
-            pgSQLConfig.getStringProperty("password", ""),
-            pgSQLConfig.getStringProperty("tableName", "queue"),
-            Math.toIntExact(pgSQLConfig.getLongProperty("maxPoolSize", 16L)),
-            queueConfig.getStringProperty("nodeId", "")
-        );
+        return DBConfig.of(new BasicConfig(queueConfig.getMapProperty("queuePgSQL")),
+                "jdbc:postgresql://localhost:5432/robin", queueConfig.getStringProperty("nodeId", ""));
     }
 
     @Override
     protected String getDatabaseType() {
         return "PostgreSQL";
+    }
+
+    @Override
+    protected void setSocketTimeout(HikariConfig config, int seconds) {
+        // The PostgreSQL driver takes seconds.
+        config.addDataSourceProperty("socketTimeout", String.valueOf(seconds));
+    }
+
+    @Override
+    protected String getSchemaLockTimeoutSQL() {
+        return "SET lock_timeout = '" + SCHEMA_LOCK_TIMEOUT_SECONDS + "s'";
+    }
+
+    /**
+     * Also drops the queue's invalid indexes, left by an index build that failed, so they are built
+     * again. One another node is still building is invalid too; dropping it then waits for that
+     * build and gives up, leaving it be.
+     */
+    @Override
+    protected void prepareSchemaChanges(Connection connection) throws SQLException {
+        super.prepareSchemaChanges(connection);
+        List<String> invalid = new ArrayList<>();
+        try (PreparedStatement statement = connection.prepareStatement("SELECT index_class.relname FROM pg_index"
+                + " JOIN pg_class index_class ON index_class.oid = pg_index.indexrelid"
+                + " WHERE pg_index.indrelid = to_regclass(?) AND NOT pg_index.indisvalid")) {
+            statement.setString(1, tableName);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    invalid.add(rs.getString(1));
+                }
+            }
+        }
+        for (String index : invalid) {
+            if (index.startsWith(tableName + "_") && index.endsWith("_idx")) {
+                try (Statement statement = connection.createStatement()) {
+                    statement.execute("DROP INDEX CONCURRENTLY IF EXISTS " + index);
+                    log.info("Dropped invalid queue index {} to build it again", index);
+                } catch (SQLException e) {
+                    log.warn("Invalid queue index {} not dropped: {}", index, e.getMessage());
+                }
+            }
+        }
+    }
+
+    /**
+     * Builds the indexes without blocking writes to the table, as other nodes may be using it.
+     */
+    @Override
+    protected List<String> getCreateIndexSQL() {
+        return super.getCreateIndexSQL().stream()
+                .map(sql -> sql.replace("CREATE INDEX IF NOT EXISTS", "CREATE INDEX CONCURRENTLY IF NOT EXISTS"))
+                .toList();
     }
 
     @Override

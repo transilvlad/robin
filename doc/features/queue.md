@@ -297,6 +297,13 @@ A table created before node ownership gets a nullable `owner_node` column at
 startup. Existing rows keep a null owner. If the database user cannot alter the
 table, startup stops and asks for the column to be added.
 
+Startup schema changes wait at most 10 seconds for each lock on the table, as a
+change waiting for one holds back the queries of every node sharing it. When
+other nodes keep the table busy that long, startup fails and is tried again,
+for example by the container restarting. PostgreSQL builds missing indexes
+concurrently, without blocking writes; a build that gives up is logged, and its
+index is dropped and built again at the next start.
+
 ### InMemory (Default for Tests)
 An in-memory queue database is used when all persistence backends are disabled. This is the default for test environments and provides no persistence across restarts.
 
@@ -428,7 +435,7 @@ Robin checks available disk space before MapDB startup, during queue housekeepin
 
 ### Queue Unavailable
 
-A received message is queued before Robin replies to DATA. If the queue does not take it, for example while its database is down, SMTP DATA receives a temporary `451` so the sender retries.
+A received message is queued before Robin replies to DATA. If the queue does not take it, for example while its database is down, SMTP DATA receives a temporary `451` so the sender retries. The wait is bounded by the SQL backends' `connectionTimeoutMillis` and `socketTimeoutSeconds`.
 
 When the queue could not be reached at all, the queue files written for the message are deleted. When the database stopped answering after it received the item, it may still apply it once it recovers, so the files are kept and the item is delivered; the sender's retry may then deliver the message twice, but it is never lost. When a message needs several queue items, those already queued are withdrawn the same way: one the queue cannot remove is still delivered.
 
@@ -512,6 +519,9 @@ reset its original age.
 | `queueMariaDB.username` | String | `robin` | Database username |
 | `queueMariaDB.password` | String | _(empty)_ | Database password |
 | `queueMariaDB.tableName` | String | `queue` | Table name for queue storage |
+| `queueMariaDB.maxPoolSize` | Integer | `16` | Maximum pooled connections |
+| `queueMariaDB.connectionTimeoutMillis` | Integer | `5000` | How long to wait for a pooled connection before failing; at least 250 |
+| `queueMariaDB.socketTimeoutSeconds` | Integer | `60` | How long a query may wait for the database to answer; `0` leaves the driver's default |
 
 ### PostgreSQL Options
 | Option | Type | Default | Description |
@@ -521,6 +531,9 @@ reset its original age.
 | `queuePgSQL.username` | String | `robin` | Database username |
 | `queuePgSQL.password` | String | _(empty)_ | Database password |
 | `queuePgSQL.tableName` | String | `queue` | Table name for queue storage |
+| `queuePgSQL.maxPoolSize` | Integer | `16` | Maximum pooled connections |
+| `queuePgSQL.connectionTimeoutMillis` | Integer | `5000` | How long to wait for a pooled connection before failing; at least 250 |
+| `queuePgSQL.socketTimeoutSeconds` | Integer | `60` | How long a query may wait for the database to answer; `0` leaves the driver's default |
 
 ## Example Configurations
 

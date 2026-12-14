@@ -1,0 +1,183 @@
+package com.mimecast.robin.queue;
+
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.Isolated;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * A node starting while other nodes use the queue table waits only so long for the locks its
+ * schema changes take, and on PostgreSQL builds missing indexes without holding back writes.
+ * <p>Run alone: a PostgreSQL index build also waits for other tests' open transactions.
+ */
+@Tag("integration")
+@Tag("suite")
+@Isolated
+@Execution(ExecutionMode.SAME_THREAD)
+class SqlQueueSchemaLockIntegrationTest {
+
+    @Test
+    void postgresGivesUpAddingTheOwnerColumnWhileTheTableIsInUse() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
+        assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
+        assertAddingTheOwnerColumnGivesUp(jdbcUrl, "BIGSERIAL PRIMARY KEY", "BYTEA",
+                config -> new QueuePgSQL<>(config));
+    }
+
+    @Test
+    void mariaDbGivesUpAddingTheOwnerColumnWhileTheTableIsInUse() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.mariadbJdbcUrl");
+        Assumptions.assumeTrue(jdbcUrl != null, "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
+        assertAddingTheOwnerColumnGivesUp(jdbcUrl, "BIGINT AUTO_INCREMENT PRIMARY KEY", "LONGBLOB",
+                config -> new QueueMariaDB<>(config));
+    }
+
+    @Test
+    void postgresBuildsMissingIndexesWithoutHoldingBackWrites() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
+        assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
+        // Short enough for PostgreSQL to keep its index names whole.
+        String table = "queue_lock_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String index = table + "_owner_attempt_idx";
+        List<String> lockTimeouts = new ArrayList<>();
+        Function<Integer, QueuePgSQL<String>> open = poolSize -> new QueuePgSQL<>(
+                new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, poolSize, "node-a")) {
+            @Override
+            protected QueueItem<String> readItem(ResultSet rs) throws SQLException {
+                try (var statement = rs.getStatement().getConnection().createStatement();
+                     var result = statement.executeQuery("SHOW lock_timeout")) {
+                    result.next();
+                    lockTimeouts.add(result.getString(1));
+                }
+                return super.readItem(rs);
+            }
+        };
+        QueuePgSQL<String> first = open.apply(1);
+        first.initialize();
+        first.close();
+        ExecutorService starting = Executors.newSingleThreadExecutor();
+        try (Connection other = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+             Connection writer = DriverManager.getConnection(jdbcUrl, "robin", "robin")) {
+            try (var statement = other.createStatement()) {
+                statement.execute("DROP INDEX " + index);
+            }
+            // A node writing in a transaction it has not committed yet.
+            other.setAutoCommit(false);
+            insert(other, table, "open");
+
+            QueuePgSQL<String> second = open.apply(1);
+            long started = System.nanoTime();
+            Future<?> initialized = starting.submit(second::initialize);
+            Thread.sleep(1500);
+            try (var statement = writer.createStatement()) {
+                statement.execute("SET lock_timeout = '3s'");
+            }
+            insert(writer, table, "while-starting");
+            initialized.get(40, TimeUnit.SECONDS);
+            assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(30),
+                    "The index build gave up waiting for the open transaction");
+            second.close();
+            other.rollback();
+            assertEquals("false", indexValid(writer, index), "The build that gave up leaves an invalid index");
+
+            QueuePgSQL<String> third = open.apply(1);
+            third.initialize();
+            try {
+                assertEquals("true", indexValid(writer, index), "Built again at the next start");
+                third.enqueue(QueueItem.restore("queued", 1, "payload"));
+                assertNotNull(third.getByUID("queued"));
+                assertEquals(List.of("0"), lockTimeouts, "The queue's own queries wait for locks as before");
+            } finally {
+                third.close();
+            }
+        } finally {
+            starting.shutdownNow();
+            drop(jdbcUrl, table);
+        }
+    }
+
+    private static void assertAddingTheOwnerColumnGivesUp(String jdbcUrl, String id, String blob,
+            Function<SQLQueueDatabase.DBConfig, SQLQueueDatabase<String>> backend) throws Exception {
+        String table = "queue_schema_lock_test_" + UUID.randomUUID().toString().replace("-", "");
+        ExecutorService starting = Executors.newSingleThreadExecutor();
+        try (Connection other = DriverManager.getConnection(jdbcUrl, "robin", "robin")) {
+            // A table created before node ownership.
+            try (var statement = other.createStatement()) {
+                statement.execute("CREATE TABLE " + table + " (id " + id + ", queue_uid VARCHAR(191) NOT NULL UNIQUE,"
+                        + " state VARCHAR(16) NOT NULL, next_attempt_at BIGINT NOT NULL, claimed_until BIGINT NOT NULL DEFAULT 0,"
+                        + " claim_owner VARCHAR(255), created_epoch BIGINT NOT NULL, updated_epoch BIGINT NOT NULL,"
+                        + " retry_count INTEGER NOT NULL DEFAULT 0, protocol VARCHAR(64), session_uid VARCHAR(255),"
+                        + " last_error TEXT, data " + blob + " NOT NULL)");
+            }
+            // A node still running the older release, in a transaction reading the table.
+            other.setAutoCommit(false);
+            try (var statement = other.createStatement()) {
+                statement.executeQuery("SELECT COUNT(*) FROM " + table).close();
+            }
+
+            SQLQueueDatabase<String> queue = backend.apply(
+                    new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, 1, "node-a"));
+            long started = System.nanoTime();
+            Future<?> initialized = starting.submit(queue::initialize);
+            ExecutionException failed = assertThrows(ExecutionException.class, () -> initialized.get(40, TimeUnit.SECONDS),
+                    "Startup fails, to be tried again, instead of holding back the table's queries");
+            assertInstanceOf(IllegalStateException.class, failed.getCause());
+            assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(30));
+            other.rollback();
+
+            queue.initialize();
+            try {
+                queue.enqueue(QueueItem.restore("queued", 1, "payload"));
+                assertEquals("node-a", queue.getByUID("queued").getOwnerNode());
+            } finally {
+                queue.close();
+            }
+        } finally {
+            starting.shutdownNow();
+            drop(jdbcUrl, table);
+        }
+    }
+
+    private static void insert(Connection connection, String table, String uid) throws SQLException {
+        try (var statement = connection.prepareStatement("INSERT INTO " + table
+                + " (queue_uid, state, next_attempt_at, created_epoch, updated_epoch, data) VALUES (?, 'READY', 1, 1, 1, ?)")) {
+            statement.setString(1, uid);
+            statement.setBytes(2, new byte[]{1});
+            statement.executeUpdate();
+        }
+    }
+
+    private static String indexValid(Connection connection, String index) throws SQLException {
+        try (var statement = connection.prepareStatement("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(?)")) {
+            statement.setString(1, index);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? String.valueOf(result.getBoolean(1)) : "missing";
+            }
+        }
+    }
+
+    private static void drop(String jdbcUrl, String table) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+             var statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS " + table);
+        }
+    }
+}

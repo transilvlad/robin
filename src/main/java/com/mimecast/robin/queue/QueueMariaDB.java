@@ -2,6 +2,7 @@ package com.mimecast.robin.queue;
 
 import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.main.Config;
+import com.zaxxer.hikari.HikariConfig;
 
 import java.io.Serializable;
 
@@ -38,21 +39,24 @@ public class QueueMariaDB<T extends Serializable> extends SQLQueueDatabase<T> {
      */
     private static DBConfig getConfig() {
         BasicConfig queueConfig = Config.getServer().getQueue();
-        BasicConfig mariaDBConfig = new BasicConfig(queueConfig.getMapProperty("queueMariaDB"));
-        
-        return new DBConfig(
-            mariaDBConfig.getStringProperty("jdbcUrl", "jdbc:mariadb://localhost:3306/robin"),
-            mariaDBConfig.getStringProperty("username", "robin"),
-            mariaDBConfig.getStringProperty("password", ""),
-            mariaDBConfig.getStringProperty("tableName", "queue"),
-            Math.toIntExact(mariaDBConfig.getLongProperty("maxPoolSize", 16L)),
-            queueConfig.getStringProperty("nodeId", "")
-        );
+        return DBConfig.of(new BasicConfig(queueConfig.getMapProperty("queueMariaDB")),
+                "jdbc:mariadb://localhost:3306/robin", queueConfig.getStringProperty("nodeId", ""));
     }
 
     @Override
     protected String getDatabaseType() {
         return "MariaDB";
+    }
+
+    @Override
+    protected void setSocketTimeout(HikariConfig config, int seconds) {
+        // The MariaDB driver takes milliseconds.
+        config.addDataSourceProperty("socketTimeout", String.valueOf(seconds * 1000L));
+    }
+
+    @Override
+    protected String getSchemaLockTimeoutSQL() {
+        return "SET SESSION lock_wait_timeout = " + SCHEMA_LOCK_TIMEOUT_SECONDS;
     }
 
     @Override

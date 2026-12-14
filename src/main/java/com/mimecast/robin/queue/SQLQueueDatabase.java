@@ -1,5 +1,6 @@
 package com.mimecast.robin.queue;
 
+import com.mimecast.robin.config.BasicConfig;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.apache.logging.log4j.LogManager;
@@ -32,6 +33,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     private final String username;
     private final String password;
     private final int maxPoolSize;
+    private final int connectionTimeoutMillis;
+    private final int socketTimeoutSeconds;
     // Node whose rows this queue claims; null for a single node that owns only unowned rows.
     private final String nodeId;
     private HikariDataSource dataSource;
@@ -59,10 +62,55 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         this.password = config.password;
         this.tableName = validateTableName(config.tableName);
         this.maxPoolSize = config.maxPoolSize;
+        this.connectionTimeoutMillis = config.connectionTimeoutMillis;
+        this.socketTimeoutSeconds = config.socketTimeoutSeconds;
         this.nodeId = config.nodeId == null || config.nodeId.isBlank() ? null : config.nodeId.trim();
     }
 
     protected abstract String getDatabaseType();
+
+    /**
+     * Sets the driver's socket timeout, so a query to a database that stops answering fails
+     * instead of waiting for the operating system to give up on the connection.
+     * <p>Each driver names and scales it differently; backends whose driver has one override this.
+     *
+     * @param config  Pool configuration.
+     * @param seconds Socket timeout in seconds, greater than zero.
+     */
+    protected void setSocketTimeout(HikariConfig config, int seconds) {
+    }
+
+    /**
+     * Seconds the startup schema changes wait for each table lock they take.
+     */
+    protected static final int SCHEMA_LOCK_TIMEOUT_SECONDS = 10;
+
+    /**
+     * Gets the statement limiting each lock wait of the startup schema changes to
+     * {@link #SCHEMA_LOCK_TIMEOUT_SECONDS}, or null for a backend without one.
+     * <p>A schema change waiting for a lock on a table other nodes are using holds back every query
+     * queued behind it; with the limit, startup fails instead, to be retried, rather than stalling
+     * every node's queue.
+     */
+    protected String getSchemaLockTimeoutSQL() {
+        return null;
+    }
+
+    /**
+     * Prepares the connection making the startup schema changes, which is closed instead of
+     * returned to the pool afterwards.
+     *
+     * @param connection Database connection.
+     * @throws SQLException If the connection cannot be prepared.
+     */
+    protected void prepareSchemaChanges(Connection connection) throws SQLException {
+        String sql = getSchemaLockTimeoutSQL();
+        if (sql != null) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute(sql);
+            }
+        }
+    }
 
     protected abstract String getCreateTableSQL();
 
@@ -76,33 +124,51 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         );
     }
 
+    /**
+     * Builds the connection pool configuration.
+     *
+     * @return HikariConfig.
+     */
+    HikariConfig poolConfig() {
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl(jdbcUrl);
+        config.setUsername(username);
+        config.setPassword(password);
+        config.setMaximumPoolSize(maxPoolSize);
+        config.setMinimumIdle(1);
+        // Hikari refuses less than 250 ms, and would read 0 as waiting forever.
+        config.setConnectionTimeout(Math.max(250, connectionTimeoutMillis));
+        if (socketTimeoutSeconds > 0) {
+            setSocketTimeout(config, socketTimeoutSeconds);
+        }
+        config.setPoolName("robin-queue-" + getDatabaseType());
+        return config;
+    }
+
     @Override
     public void initialize() {
         try {
-            HikariConfig config = new HikariConfig();
-            config.setJdbcUrl(jdbcUrl);
-            config.setUsername(username);
-            config.setPassword(password);
-            config.setMaximumPoolSize(maxPoolSize);
-            config.setMinimumIdle(1);
-            config.setPoolName("robin-queue-" + getDatabaseType());
-            this.dataSource = new HikariDataSource(config);
+            this.dataSource = new HikariDataSource(poolConfig());
 
-            try (Connection connection = dataSource.getConnection();
+            try (Connection connection = schemaConnection();
                  Statement statement = connection.createStatement()) {
+                // Schema changes on a large table may outlast the socket timeout; the pool restores it.
+                connection.setNetworkTimeout(Runnable::run, 0);
                 createTable(connection, statement);
                 validateQueueSchema(connection);
                 ensureOwnerColumn(connection);
                 for (String sql : getCreateIndexSQL()) {
                     try {
                         statement.execute(sql);
-                    } catch (SQLException ignored) {
-                        log.debug("Skipping queue index statement for {}: {}", getDatabaseType(), sql);
+                    } catch (SQLException e) {
+                        log.warn("Queue index not created, to be tried again at the next start: {}: {}", sql,
+                                e.getMessage());
                     }
                 }
             }
-            log.info("{} queue database initialized: table={}, nodeId={}, maxPoolSize={}",
-                    getDatabaseType(), tableName, nodeId != null ? nodeId : "(unset)", maxPoolSize);
+            log.info("{} queue database initialized: table={}, nodeId={}, maxPoolSize={}, connectionTimeoutMillis={}, "
+                            + "socketTimeoutSeconds={}", getDatabaseType(), tableName, nodeId != null ? nodeId : "(unset)",
+                    maxPoolSize, connectionTimeoutMillis, socketTimeoutSeconds);
         } catch (SQLException | RuntimeException e) {
             if (dataSource != null) {
                 dataSource.close();
@@ -110,6 +176,23 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             }
             log.error("{} queue startup failed: {}", getDatabaseType(), e.getMessage());
             throw new IllegalStateException("Failed to initialize " + getDatabaseType() + " queue database", e);
+        }
+    }
+
+    /**
+     * Gets a connection prepared for the startup schema changes, to be closed, not pooled, after.
+     */
+    private Connection schemaConnection() throws SQLException {
+        Connection connection = dataSource.getConnection();
+        try {
+            // Marks the pool's connections, this one included, to be closed rather than returned, so the
+            // queue's own queries keep their settings.
+            dataSource.getHikariPoolMXBean().softEvictConnections();
+            prepareSchemaChanges(connection);
+            return connection;
+        } catch (SQLException | RuntimeException e) {
+            connection.close();
+            throw e;
         }
     }
 
@@ -1072,12 +1155,26 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     protected static class DBConfig {
+        /**
+         * Default wait for a pooled connection; a database that is down fails fast instead of
+         * holding SMTP sessions for Hikari's default of 30 seconds.
+         */
+        static final int DEFAULT_CONNECTION_TIMEOUT_MILLIS = 5000;
+
+        /**
+         * Default socket timeout; queue statements are short, so a minute without an answer means
+         * the database has stopped answering.
+         */
+        static final int DEFAULT_SOCKET_TIMEOUT_SECONDS = 60;
+
         private final String jdbcUrl;
         private final String username;
         private final String password;
         private final String tableName;
         private final int maxPoolSize;
         private final String nodeId;
+        private final int connectionTimeoutMillis;
+        private final int socketTimeoutSeconds;
 
         protected DBConfig(String jdbcUrl, String username, String password, String tableName, int maxPoolSize) {
             this(jdbcUrl, username, password, tableName, maxPoolSize, null);
@@ -1085,12 +1182,41 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
 
         protected DBConfig(String jdbcUrl, String username, String password, String tableName, int maxPoolSize,
                            String nodeId) {
+            this(jdbcUrl, username, password, tableName, maxPoolSize, nodeId,
+                    DEFAULT_CONNECTION_TIMEOUT_MILLIS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
+        }
+
+        protected DBConfig(String jdbcUrl, String username, String password, String tableName, int maxPoolSize,
+                           String nodeId, int connectionTimeoutMillis, int socketTimeoutSeconds) {
             this.jdbcUrl = jdbcUrl;
             this.username = username;
             this.password = password;
             this.tableName = tableName;
             this.maxPoolSize = maxPoolSize;
             this.nodeId = nodeId;
+            this.connectionTimeoutMillis = connectionTimeoutMillis;
+            this.socketTimeoutSeconds = socketTimeoutSeconds;
+        }
+
+        /**
+         * Reads a SQL backend's connection settings.
+         *
+         * @param backend  Backend configuration, such as {@code queuePgSQL}.
+         * @param jdbcUrl  Default JDBC URL.
+         * @param nodeId   Node ID from the queue configuration.
+         * @return DBConfig.
+         */
+        static DBConfig of(BasicConfig backend, String jdbcUrl, String nodeId) {
+            return new DBConfig(
+                    backend.getStringProperty("jdbcUrl", jdbcUrl),
+                    backend.getStringProperty("username", "robin"),
+                    backend.getStringProperty("password", ""),
+                    backend.getStringProperty("tableName", "queue"),
+                    Math.toIntExact(backend.getLongProperty("maxPoolSize", 16L)),
+                    nodeId,
+                    Math.toIntExact(backend.getLongProperty("connectionTimeoutMillis", (long) DEFAULT_CONNECTION_TIMEOUT_MILLIS)),
+                    Math.toIntExact(backend.getLongProperty("socketTimeoutSeconds", (long) DEFAULT_SOCKET_TIMEOUT_SECONDS))
+            );
         }
     }
 }

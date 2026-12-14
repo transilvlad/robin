@@ -84,6 +84,10 @@
     jdbcUrl: "jdbc:mariadb://localhost:3306/robin",
     username: "robin",
     password: "",
+    // How long to wait for a pooled connection before refusing mail with a temporary failure (Default: 5000, minimum: 250).
+    // connectionTimeoutMillis: 5000,
+    // How long a query may wait for the database to answer (Default: 60, 0 leaves the driver's default).
+    // socketTimeoutSeconds: 60,
     tableName: "robin_queue"
   },
 
@@ -94,6 +98,10 @@
     jdbcUrl: "jdbc:postgresql://localhost:5432/robin",
     username: "robin",
     password: "",
+    // How long to wait for a pooled connection before refusing mail with a temporary failure (Default: 5000, minimum: 250).
+    // connectionTimeoutMillis: 5000,
+    // How long a query may wait for the database to answer (Default: 60, 0 leaves the driver's default).
+    // socketTimeoutSeconds: 60,
     tableName: "robin_queue"
   }
 }
