@@ -59,6 +59,11 @@ table settings take effect on restart.
   processing. A failed write returns `451 4.3.0`.
 - `reject` behaves like `defer` but returns `550 5.3.0`.
 
+With `reject`, every message gets the permanent `550` while the database is
+down or slow to answer, and senders return it to its author instead of trying
+again. Prefer `defer` when records must be complete: mail waits at the sender
+and arrives once the database recovers.
+
 Refused messages are counted in `robin.security.record.failure`. In `defer`
 and `reject` modes, size `maxPoolSize` for concurrent message completion: each
 synchronous write holds a connection for up to `writeTimeoutMillis`.
