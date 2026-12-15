@@ -226,6 +226,11 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
     }
 
     @Override
+    public synchronized boolean deleteUnlessClaimed(String uid, long nowEpochSeconds) {
+        return QueueDatabase.super.deleteUnlessClaimed(uid, nowEpochSeconds);
+    }
+
+    @Override
     public synchronized int deleteByUIDs(List<String> uids) {
         if (uids == null || uids.isEmpty()) {
             return 0;

@@ -9,6 +9,7 @@ import com.mimecast.robin.queue.QueueItem;
 import com.mimecast.robin.queue.QueueItemState;
 import com.mimecast.robin.queue.QueueListFilter;
 import com.mimecast.robin.queue.QueuePage;
+import com.mimecast.robin.queue.QueuePayloadException;
 import com.mimecast.robin.queue.QueueStats;
 import com.mimecast.robin.queue.RelayDequeue;
 import com.mimecast.robin.queue.RelayQueueService;
@@ -28,9 +29,9 @@ import java.util.HashMap;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * Handles queue-related HTTP operations for the API endpoint.
@@ -128,6 +129,7 @@ public class QueueOperationsHandler {
      * Handles <b>POST /client/queue/delete</b> requests.
      *
      * <p>Deletes queue items by UID or UIDs, with the message files this node holds for them.
+     * Items a worker is delivering are listed under "notReady" and left alone.
      * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings).
      */
     public void handleDelete(HttpExchange exchange) throws IOException {
@@ -151,36 +153,53 @@ public class QueueOperationsHandler {
             }
 
             PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
-            int deletedCount = 0;
-
-            // Handle single UID.
+            List<String> targetUIDs = new ArrayList<>();
             if (payload.containsKey("uid")) {
-                String uid = (String) payload.get("uid");
-                QueueItem<RelaySession> item = queue.getByUID(uid);
-                if (queue.deleteByUID(uid)) {
-                    deletedCount = 1;
-                    deleteQueueFiles(queue, item != null ? List.of(item) : List.of());
-                    log.info("Deleted queue item with UID {}", uid);
-                } else {
-                    log.warn("Failed to delete queue item with UID {}", uid);
-                }
-            }
-            // Handle multiple UIDs.
-            else if (payload.containsKey("uids")) {
+                targetUIDs.add((String) payload.get("uid"));
+            } else if (payload.containsKey("uids")) {
                 @SuppressWarnings("unchecked")
                 List<String> uids = (List<String>) payload.get("uids");
-                List<QueueItem<RelaySession>> items = uids.stream().map(queue::getByUID).filter(Objects::nonNull).toList();
-                deletedCount = queue.deleteByUIDs(uids);
-                deleteQueueFiles(queue, items);
-                log.info("Deleted {} queue items", deletedCount);
+                targetUIDs.addAll(uids);
             } else {
                 endpoint.sendText(exchange, 400, "Missing 'uid' or 'uids' parameter");
                 return;
             }
 
+            int deletedCount = 0;
+            List<String> notReady = new ArrayList<>();
+            long now = Instant.now().getEpochSecond();
+            for (String uid : new LinkedHashSet<>(targetUIDs)) {
+                if (uid == null || uid.isBlank()) {
+                    continue;
+                }
+                QueueItem<RelaySession> item;
+                try {
+                    item = queue.getByUID(uid);
+                    if (item == null) {
+                        continue;
+                    }
+                } catch (QueuePayloadException e) {
+                    item = null; // Deleted all the same, without knowing its files.
+                }
+                if (queue.deleteUnlessClaimed(uid, now)) {
+                    deletedCount++;
+                    if (item != null) {
+                        // The files this node holds; rows other nodes own keep their files on those nodes.
+                        QueueFiles.deletePersistedFiles(item.getPayload());
+                    } else {
+                        log.warn("Deleted queue item {} whose payload cannot be read, so its message files are not known; "
+                                + "the queue file sweep, when enabled, removes them", uid);
+                    }
+                } else if (!queue.existingUIDs(List.of(uid)).isEmpty()) {
+                    notReady.add(uid);
+                }
+            }
+            log.info("Deleted {} queue items, notReady={}", deletedCount, notReady);
+
             Map<String, Object> response = new HashMap<>();
             response.put("status", "OK");
             response.put("deletedCount", deletedCount);
+            response.put("notReady", notReady);
             response.put("queueSize", queue.size());
 
             String json = gson.toJson(response);
@@ -256,18 +275,6 @@ public class QueueOperationsHandler {
         } catch (Exception e) {
             log.error("Error processing /client/queue/retry: {}", e.getMessage(), e);
             endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
-        }
-    }
-
-    /**
-     * Deletes the message files this node holds for items whose queue rows are gone. Rows other
-     * nodes own keep their files on those nodes.
-     */
-    private static void deleteQueueFiles(PersistentQueue<RelaySession> queue, List<QueueItem<RelaySession>> items) {
-        for (QueueItem<RelaySession> item : items) {
-            if (queue.getByUID(item.getUid()) == null) {
-                QueueFiles.deletePersistedFiles(item.getPayload());
-            }
         }
     }
 

@@ -443,6 +443,37 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     @Override
+    public boolean deleteUnlessClaimed(String uid, long nowEpochSeconds) {
+        if (uid == null || uid.isBlank()) {
+            return false;
+        }
+        String script = """
+                local meta = KEYS[1]
+                if redis.call('EXISTS', meta, KEYS[2]) == 0 then
+                  return 0
+                end
+                if redis.call('HGET', meta, 'state') == ARGV[1]
+                    and tonumber(redis.call('HGET', meta, 'claimedUntil') or '0') > tonumber(ARGV[2]) then
+                  return 0
+                end
+                redis.call('DEL', meta, KEYS[2])
+                for i = 3, 6 do
+                  redis.call('ZREM', KEYS[i], ARGV[3])
+                end
+                return 1
+                """;
+        try (Jedis jedis = jedisPool.getResource()) {
+            Object result = jedis.eval(script,
+                    List.of(metaKey(uid), payloadKey(uid), createdKey(), readyKey(), claimedKey(), deadKey()),
+                    List.of(QueueItemState.CLAIMED.name(), String.valueOf(nowEpochSeconds), uid));
+            return ((Number) result).intValue() > 0;
+        } catch (Exception e) {
+            log.error("Failed to delete queue item {}: {}", uid, e.getMessage(), e);
+            throw new RuntimeException("Failed to delete queue item", e);
+        }
+    }
+
+    @Override
     public int deleteByUIDs(List<String> uids) {
         if (uids == null || uids.isEmpty()) {
             return 0;

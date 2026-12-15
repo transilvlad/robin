@@ -152,6 +152,21 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
     boolean deleteByUID(String uid);
 
     /**
+     * Removes the item by queue UID unless a live claim holds it, as while a worker delivers it.
+     * Backends check the claim and remove the item in one step.
+     *
+     * @return True when the item was removed.
+     */
+    default boolean deleteUnlessClaimed(String uid, long nowEpochSeconds) {
+        QueueItem<T> item = getByUID(uid);
+        if (item == null || item.getState() == QueueItemState.CLAIMED
+                && item.getClaimedUntilEpochSeconds() > nowEpochSeconds) {
+            return false;
+        }
+        return deleteByUID(uid);
+    }
+
+    /**
      * Removes multiple items by queue UID regardless of state.
      */
     int deleteByUIDs(List<String> uids);

@@ -310,6 +310,26 @@ class RedisQueueDatabaseTest {
         }
     }
 
+    @Test
+    void anItemBeingDeliveredIsNotDeleted() {
+        long now = Instant.now().getEpochSecond();
+        database.enqueue(QueueItem.ready(relaySession("delivering")).readyAt(now));
+        String delivering = database.claimReady(1, now, "redis-test", now + 60).getFirst().getUid();
+        database.enqueue(QueueItem.ready(relaySession("expired")).readyAt(now));
+        String expired = database.claimReady(1, now, "redis-test", now - 1).getFirst().getUid();
+        QueueItem<RelaySession> ready = database.enqueue(QueueItem.ready(relaySession("ready")).readyAt(now));
+
+        assertFalse(database.deleteUnlessClaimed(delivering, now));
+        assertNotNull(database.getByUID(delivering));
+        assertTrue(database.deleteUnlessClaimed(expired, now), "Its claim expired");
+        assertTrue(database.deleteUnlessClaimed(ready.getUid(), now));
+        assertFalse(database.deleteUnlessClaimed("missing", now));
+        assertEquals(List.of(delivering), database.list(0, 10, QueueListFilter.activeOnly()).items().stream()
+                .map(QueueItem::getUid).toList());
+        assertEquals(1, database.stats().claimedCount());
+        assertEquals(0, database.stats().readyCount());
+    }
+
     private RelaySession relaySession(String sessionUid) {
         return new RelaySession(new Session().setUID(sessionUid));
     }

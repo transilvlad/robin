@@ -3,9 +3,14 @@ package com.mimecast.robin.endpoints;
 import com.google.gson.Gson;
 import com.mimecast.robin.config.server.EndpointConfig;
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.main.Foundation;
+import com.mimecast.robin.queue.InMemoryQueueDatabase;
 import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueFiles;
+import com.mimecast.robin.queue.QueueItem;
+import com.mimecast.robin.queue.QueueItemState;
+import com.mimecast.robin.queue.QueuePayloadException;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.Session;
@@ -26,6 +31,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -181,6 +187,86 @@ class ApiEndpointQueueControlsTest {
             assertEquals(1, queue.size());
         } finally {
             storage.put("path", originalPath);
+        }
+    }
+
+    @Test
+    void testQueueDeleteLeavesItemsBeingDelivered(@TempDir Path dir) throws Exception {
+        PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+        Map<String, Object> storage = Config.getServer().getStorage().getMap();
+        Object originalPath = storage.get("path");
+        storage.put("path", dir.toString());
+        try {
+            Path received = Files.writeString(dir.resolve("received.eml"), "Subject: Queued\r\n\r\nBody.\r\n");
+            long now = Instant.now().getEpochSecond();
+            RelaySession delivering = queueWithFile(queue, received);
+            assertEquals(1, queue.claimReady(1, now + 1, "worker", now + 300).size());
+            RelaySession expired = queueWithFile(queue, received);
+            assertEquals(1, queue.claimReady(1, now + 1, "worker", now - 1).size());
+            RelaySession ready = queueWithFile(queue, received);
+
+            HttpResponse<String> response = postDelete(Map.of("uids",
+                    List.of(delivering.getUID(), expired.getUID(), ready.getUID(), "missing")));
+
+            assertEquals(200, response.statusCode());
+            @SuppressWarnings("unchecked")
+            Map<String, Object> result = gson.fromJson(response.body(), Map.class);
+            assertEquals(2.0, result.get("deletedCount"));
+            assertEquals(List.of(delivering.getUID()), result.get("notReady"));
+            assertNotNull(queue.getByUID(delivering.getUID()), "A worker is delivering it");
+            assertTrue(Files.exists(queueFile(delivering)), "Its delivery still needs its file");
+            assertNull(queue.getByUID(expired.getUID()), "Its claim expired");
+            assertFalse(Files.exists(queueFile(expired)));
+            assertNull(queue.getByUID(ready.getUID()));
+            assertFalse(Files.exists(queueFile(ready)));
+        } finally {
+            storage.put("path", originalPath);
+        }
+    }
+
+    @Test
+    void testQueueDeleteRemovesItemsWhosePayloadCannotBeRead() throws Exception {
+        Set<String> unreadable = new HashSet<>();
+        PersistentQueue.getInstance().close();
+        Factories.setQueueDatabase(() -> new InMemoryQueueDatabase<RelaySession>() {
+            @Override
+            public synchronized QueueItem<RelaySession> getByUID(String uid) {
+                if (unreadable.contains(uid)) {
+                    throw new QueuePayloadException("Unsupported queue payload format: 9");
+                }
+                return super.getByUID(uid);
+            }
+
+            @Override
+            public synchronized boolean deleteUnlessClaimed(String uid, long nowEpochSeconds) {
+                // Checks the claim without reading the payload, as the shared tables do.
+                QueueItem<RelaySession> item = super.getByUID(uid);
+                if (item == null || item.getState() == QueueItemState.CLAIMED
+                        && item.getClaimedUntilEpochSeconds() > nowEpochSeconds) {
+                    return false;
+                }
+                return deleteByUID(uid);
+            }
+        });
+        try {
+            PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+            RelaySession corrupt = new RelaySession(new Session().setUID("corrupt"));
+            RelaySession readable = new RelaySession(new Session().setUID("readable"));
+            queue.enqueue(corrupt);
+            queue.enqueue(readable);
+            unreadable.add(corrupt.getUID());
+
+            HttpResponse<String> response = postDelete(Map.of("uids", List.of(corrupt.getUID(), readable.getUID())));
+
+            assertEquals(200, response.statusCode());
+            @SuppressWarnings("unchecked")
+            Map<String, Object> result = gson.fromJson(response.body(), Map.class);
+            assertEquals(2.0, result.get("deletedCount"), "Deleted without knowing its files");
+            assertEquals(List.of(), result.get("notReady"));
+            assertEquals(0, queue.size());
+        } finally {
+            PersistentQueue.getInstance().close();
+            Factories.setQueueDatabase(null);
         }
     }
 

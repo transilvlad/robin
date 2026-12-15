@@ -185,7 +185,12 @@ Response:
 `POST /client/queue/delete`
 
 Deletes items from the queue by UID, with their message files on this node. Files of another
-node's items stay on that node until its [queue file sweep](../features/queue.md#queue-unavailable) removes them.
+node's items stay on that node until its [queue file sweep](../features/queue.md#queue-unavailable), when
+enabled, removes them.
+An item a worker is delivering, under a claim that has not expired, is left alone and listed
+under `notReady`; delete it again once its delivery ends. A missing UID is ignored. An item
+whose stored payload cannot be read is deleted too, but its files are not known, so they are
+left to the queue file sweep, when enabled.
 
 Body (JSON):
 - `uid` (string, single UID to delete), or
@@ -199,7 +204,7 @@ curl -s -X POST \
 ```
 
 Response:
-- `200`: `{"status":"OK","deletedCount":1,"queueSize":11}`
+- `200`: `{"status":"OK","deletedCount":1,"notReady":[],"queueSize":11}`
 - `400`: `"Missing 'uid' or 'uids' parameter"`
 
 ### 3.3 Retry queue items

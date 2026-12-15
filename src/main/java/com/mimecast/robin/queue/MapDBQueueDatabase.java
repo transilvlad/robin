@@ -331,6 +331,11 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     @Override
+    public synchronized boolean deleteUnlessClaimed(String uid, long nowEpochSeconds) {
+        return QueueDatabase.super.deleteUnlessClaimed(uid, nowEpochSeconds);
+    }
+
+    @Override
     public synchronized int deleteByUIDs(List<String> uids) {
         if (uids == null || uids.isEmpty()) {
             return 0;

@@ -788,6 +788,25 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     @Override
+    public boolean deleteUnlessClaimed(String uid, long nowEpochSeconds) {
+        String sql = "DELETE FROM " + tableName + " WHERE queue_uid = ? AND (state <> ? OR claimed_until <= ?)";
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, uid);
+            statement.setString(2, QueueItemState.CLAIMED.name());
+            statement.setLong(3, nowEpochSeconds);
+            boolean deleted = statement.executeUpdate() > 0;
+            if (deleted) {
+                cachedStats = null;
+            }
+            return deleted;
+        } catch (SQLException e) {
+            log.error("Failed to delete queue item {}: {}", uid, e.getMessage(), e);
+            throw new RuntimeException("Failed to delete queue item", e);
+        }
+    }
+
+    @Override
     public int deleteByUIDs(List<String> uids) {
         if (uids == null || uids.isEmpty()) {
             return 0;

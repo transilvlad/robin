@@ -154,6 +154,15 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
         return database.deleteByUID(uid);
     }
 
+    /**
+     * Removes the item unless a live claim holds it, as while a worker delivers it.
+     *
+     * @return True when the item was removed.
+     */
+    public boolean deleteUnlessClaimed(String uid, long nowEpochSeconds) {
+        return database.deleteUnlessClaimed(uid, nowEpochSeconds);
+    }
+
     public int deleteByUIDs(List<String> uids) {
         return database.deleteByUIDs(uids);
     }
