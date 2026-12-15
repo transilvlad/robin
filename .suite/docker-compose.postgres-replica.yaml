@@ -22,11 +22,17 @@ services:
       # Past this much WAL waiting for the local repository, pgBackRest drops it
       # from the archive rather than fill the data volume and stop PostgreSQL.
       PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX: ${POSTGRES_ARCHIVE_QUEUE_MAX:-4GB}
+      POSTGRES_ARCHIVE_TIMEOUT: ${POSTGRES_ARCHIVE_TIMEOUT:-60}
+      POSTGRES_MAX_SLOT_WAL_KEEP_SIZE: ${POSTGRES_MAX_SLOT_WAL_KEEP_SIZE:-8GB}
     secrets:
       - postgres_replication_password
     volumes:
       - ./postgres-entrypoint.sh:/etc/postgresql/suite-start.sh:ro
-      - ./etc/postgres/pg_hba.conf:/etc/postgresql/suite-hba.conf:ro
+      - ./etc/postgres/lib.sh:/etc/postgresql/suite-lib.sh:ro
+      - ./etc/postgres/pgbackrest-archive-push.sh:/etc/postgresql/suite-pgbackrest-archive-push.sh:ro
+      - ./etc/postgres/pgbackrest-archive-s3.sh:/etc/postgresql/suite-pgbackrest-archive-s3.sh:ro
+      - ./etc/postgres/hba.sh:/etc/postgresql/suite-hba.sh:ro
+      - ./etc/postgres/replication-role.sh:/etc/postgresql/suite-replication-role.sh:ro
       - ${POSTGRES_DATA_VOLUME:-postgres-data}:/var/lib/postgresql
       - ${POSTGRES_BACKUP_DIR:?Set POSTGRES_BACKUP_DIR to the pgBackRest repository on separate storage}:/var/lib/pgbackrest
 
@@ -50,7 +56,8 @@ services:
       - postgres_replication_password
     volumes:
       - ./etc/postgres/standby.sh:/etc/postgresql/suite-standby.sh:ro
-      - ./etc/postgres/pg_hba.conf:/etc/postgresql/suite-hba.conf:ro
+      - ./etc/postgres/lib.sh:/etc/postgresql/suite-lib.sh:ro
+      - ./etc/postgres/hba.sh:/etc/postgresql/suite-hba.sh:ro
       - ../log/postgres-standby:/var/log
       - ${POSTGRES_STANDBY_VOLUME:-postgres-standby-data}:/var/lib/postgresql
       - ${POSTGRES_BACKUP_DIR:?Set POSTGRES_BACKUP_DIR to the pgBackRest repository on separate storage}:/var/lib/pgbackrest:ro

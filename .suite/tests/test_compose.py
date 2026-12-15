@@ -20,7 +20,7 @@ def bash():
 
 
 def production_model(fixture, backend="dovecot", production=True, overrides=None, postgres_tls=False,
-                     postgres_replica=False):
+                     postgres_replica=False, overlays=(), profiles=()):
     suite = fixture.root / ".suite"
     suite.mkdir()
     for path in SUITE.glob("docker-compose*.yaml"):
@@ -62,10 +62,11 @@ def production_model(fixture, backend="dovecot", production=True, overrides=None
             ("ROUNDCUBE", "roundcube/roundcubemail:latest"))},
     }
     values.update(overrides or {})
-    return compose_model(suite, values, production, postgres_tls, postgres_replica)
+    return compose_model(suite, values, production, postgres_tls, postgres_replica, overlays, profiles)
 
 
-def compose_model(suite, values, production=True, postgres_tls=False, postgres_replica=False):
+def compose_model(suite, values, production=True, postgres_tls=False, postgres_replica=False, overlays=(),
+                  profiles=()):
     (suite / ".env").write_text(
         "\n".join(f"{key}={value}" for key, value in values.items()) + "\n", encoding="utf-8")
     command = ["docker", "compose", "--project-directory", str(suite),
@@ -78,6 +79,10 @@ def compose_model(suite, values, production=True, postgres_tls=False, postgres_r
         command.extend(["-f", str(suite / "docker-compose.postgres-tls.yaml")])
     if postgres_replica:
         command.extend(["-f", str(suite / "docker-compose.postgres-replica.yaml")])
+    for overlay in overlays:
+        command.extend(["-f", str(suite / overlay)])
+    for profile in profiles:
+        command.extend(["--profile", profile])
     environment = {**os.environ, **values}
     for name in ("MAIL_BIND", "COMPOSE_FILE", "COMPOSE_PROFILES", "COMPOSE_ENV_FILES"):
         environment.pop(name, None)
@@ -136,12 +141,29 @@ class ComposeModelTest(unittest.TestCase):
                         self.assertEqual(data, mounts["/var/lib/postgresql"]["source"])
                         self.assertEqual(repository, mounts["/var/lib/pgbackrest"]["source"])
                         self.assertEqual(not writable, mounts["/var/lib/pgbackrest"].get("read_only", False))
+                        self.assertTrue(mounts["/etc/postgresql/suite-lib.sh"]["read_only"])
+                        # Client authentication is written at every start; no fixed file allows more.
+                        self.assertTrue(mounts["/etc/postgresql/suite-hba.sh"]["read_only"])
+                        self.assertNotIn("/etc/postgresql/suite-hba.conf", mounts)
+                    # The primary keeps the replicator role from its secret, in a job
+                    # that Compose's init, not PostgreSQL, adopts, and archives through
+                    # the suite's script; a failing repository never fills its volume.
+                    self.assertTrue(primary["init"])
+                    mounts = {mount["target"]: mount for mount in primary["volumes"]}
+                    for script in ("replication-role", "pgbackrest-archive-push", "pgbackrest-archive-s3"):
+                        self.assertTrue(mounts[f"/etc/postgresql/suite-{script}.sh"]["read_only"])
+                    self.assertEqual("4GB", primary["environment"]["PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX"])
+                    self.assertEqual("60", primary["environment"]["POSTGRES_ARCHIVE_TIMEOUT"])
+                    self.assertEqual("8GB", primary["environment"]["POSTGRES_MAX_SLOT_WAL_KEEP_SIZE"])
+                    self.assertIn("postgres_replication_password", {secret["source"] for secret in primary["secrets"]})
                     # Only the primary answers as postgres-backend, which every client uses.
                     self.assertIn("postgres-backend", primary["networks"]["suite"]["aliases"])
                     self.assertEqual(["postgres-standby"], standby["networks"]["suite"]["aliases"])
-                    self.assertEqual({"postgres_password", "postgres_replication_password"},
+                    # The standby logs in as replicator only, never as the superuser.
+                    self.assertEqual({"postgres_replication_password"},
                                      {secret["source"] for secret in standby["secrets"]})
                     self.assertFalse(standby.get("ports"))
+                    self.assertFalse(primary.get("ports"))
 
     def test_postgres_replica_failover_swaps_only_the_data_volumes(self):
         with DockerFixture() as fixture:
@@ -163,6 +185,87 @@ class ComposeModelTest(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as refused:
                 production_model(fixture, overrides={"POSTGRES_BACKUP_DIR": ""}, postgres_replica=True)
             self.assertIn("POSTGRES_BACKUP_DIR", refused.exception.stderr)
+
+    def s3_values(self, fixture):
+        return {"POSTGRES_BACKUP_DIR": str(fixture.root / "pgbackrest"), "POSTGRES_S3_BUCKET": "robin-backups",
+                "POSTGRES_S3_ENDPOINT": "minio.internal.example", "POSTGRES_S3_REGION": "us-east-1",
+                "POSTGRES_BACKUP_S3_FILE": str(fixture.root / "pgbackrest-s3.conf")}
+
+    def test_postgres_s3_overlay_gives_both_servers_the_encrypted_repository(self):
+        for production in (False, True):
+            with self.subTest(production=production), DockerFixture() as fixture:
+                model = production_model(fixture, production=production, overrides=self.s3_values(fixture),
+                                         postgres_replica=True, overlays=("docker-compose.postgres-s3.yaml",))
+                for name in ("suite-postgres", "suite-postgres-standby"):
+                    service = model["services"][name]
+                    environment = service["environment"]
+                    self.assertEqual("s3", environment["PGBACKREST_REPO2_TYPE"])
+                    self.assertEqual("robin-backups", environment["PGBACKREST_REPO2_S3_BUCKET"])
+                    self.assertEqual("aes-256-cbc", environment["PGBACKREST_REPO2_CIPHER_TYPE"])
+                    self.assertEqual("4GB", environment["POSTGRES_S3_QUEUE_MAX"])
+                    # Self-hosted storage needs no host names per bucket.
+                    self.assertEqual("path", environment["PGBACKREST_REPO2_S3_URI_STYLE"])
+                    self.assertEqual("443", environment["PGBACKREST_REPO2_STORAGE_PORT"])
+                    # The entrypoint names the CA only when its secret has one.
+                    self.assertNotIn("PGBACKREST_REPO2_STORAGE_CA_FILE", environment)
+                    self.assertTrue({"postgres_backup_s3", "postgres_backup_s3_ca"}.issubset(
+                        {secret["source"] for secret in service["secrets"]}))
+                    self.assertIn("/etc/pgbackrest/conf.d:rw,noexec,nosuid,nodev,size=1m,mode=0700",
+                                  service["tmpfs"])
+                # S3 never holds back this host's standby, which reads the local repository.
+                self.assertEqual("1", model["services"]["suite-postgres-standby"]["environment"]["PGBACKREST_REPO"])
+                self.assertNotIn("PGBACKREST_REPO", model["services"]["suite-postgres"]["environment"])
+                # The keys reach the containers only as a secret.
+                self.assertFalse(any("KEY" in name for name in model["services"]["suite-postgres"]["environment"]))
+                # Without POSTGRES_S3_CA_FILE, init-secrets.sh's empty CA trusts the image's CAs.
+                ca = Path(model["secrets"]["postgres_backup_s3_ca"]["file"])
+                self.assertEqual(fixture.root / ".suite" / "secrets" / "postgres_backup_s3_ca", ca)
+                self.assertEqual(0, ca.stat().st_size)
+
+    def test_postgres_s3_overlay_takes_a_private_ca(self):
+        with DockerFixture() as fixture:
+            model = production_model(fixture, overrides={
+                **self.s3_values(fixture), "POSTGRES_S3_CA_FILE": str(fixture.root / "s3-ca.crt")},
+                postgres_replica=True, overlays=("docker-compose.postgres-s3.yaml",))
+            self.assertEqual(str(fixture.root / "s3-ca.crt"), model["secrets"]["postgres_backup_s3_ca"]["file"])
+
+    def test_postgres_s3_overlay_requires_its_storage_and_keys(self):
+        for name in ("POSTGRES_S3_BUCKET", "POSTGRES_S3_ENDPOINT", "POSTGRES_S3_REGION", "POSTGRES_BACKUP_S3_FILE"):
+            with self.subTest(name=name), DockerFixture() as fixture:
+                with self.assertRaises(subprocess.CalledProcessError) as refused:
+                    production_model(fixture, overrides={**self.s3_values(fixture), name: ""}, postgres_replica=True,
+                                     overlays=("docker-compose.postgres-s3.yaml",))
+                self.assertIn(name, refused.exception.stderr)
+
+    def remote_standby_model(self, fixture, profiles=()):
+        return production_model(fixture, overrides={
+            **self.s3_values(fixture), "POSTGRES_PUBLISH_ADDRESS": "10.0.0.5",
+            "POSTGRES_PRIMARY_HOST": "db1.example.test", "POSTGRES_PRIMARY_CA_FILE": str(fixture.root / "ca.crt"),
+            "POSTGRES_TLS_CERT_FILE": str(fixture.root / "server.crt"),
+            "POSTGRES_TLS_KEY_FILE": str(fixture.root / "server.key"),
+        }, postgres_tls=True, postgres_replica=True, profiles=profiles, overlays=(
+            "docker-compose.postgres-s3.yaml", "docker-compose.postgres-remote-standby.yaml"))
+
+    def test_postgres_remote_standby_streams_over_verified_tls_from_another_host(self):
+        # The primary's host starts the suite as usual, and no standby with it.
+        with DockerFixture() as fixture:
+            self.assertNotIn("suite-postgres-standby", self.remote_standby_model(fixture)["services"])
+        with DockerFixture() as fixture:
+            model = self.remote_standby_model(fixture, profiles=("remote-standby",))
+            primary = model["services"]["suite-postgres"]
+            standby = model["services"]["suite-postgres-standby"]
+            self.assertEqual([("10.0.0.5", "5432", 5432)],
+                             [(port["host_ip"], port["published"], port["target"]) for port in primary["ports"]])
+            # A published primary refuses to start without its certificate.
+            self.assertEqual("true", primary["environment"]["POSTGRES_TLS_REQUIRED"])
+            self.assertEqual({"postgres_replication_password", "postgres_backup_s3", "postgres_backup_s3_ca",
+                              "postgres_primary_ca"}, {secret["source"] for secret in standby["secrets"]})
+            # The standby's host runs no primary, so nothing waits for one there.
+            self.assertFalse(standby.get("depends_on"))
+            self.assertEqual("db1.example.test", standby["environment"]["POSTGRES_PRIMARY_HOST"])
+            self.assertEqual("verify-full", standby["environment"]["PGSSLMODE"])
+            self.assertEqual("2", standby["environment"]["PGBACKREST_REPO"])
+            self.assertIn("postgres_primary_ca", {secret["source"] for secret in standby["secrets"]})
 
     def test_production_mounts_files_only_over_files_present_in_read_only_directories(self):
         # Docker cannot create a mount point inside a read-only bind mount, so a

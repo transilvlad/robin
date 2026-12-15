@@ -119,6 +119,11 @@ Add `.suite/docker-compose.postgres-replica.yaml` after the normal suite files
 for continuous WAL archiving with pgBackRest and a streaming standby of
 PostgreSQL. [PostgreSQL standby and point-in-time recovery](suite-operations.md#postgresql-standby-and-point-in-time-recovery)
 covers enabling it, backups, failover and restoring to a point in time.
+`docker-compose.postgres-s3.yaml` adds an encrypted copy of the backups in
+S3-compatible storage, self-hosted such as MinIO, Garage or Ceph, or a cloud's,
+and `docker-compose.postgres-remote-standby.yaml` runs the standby on another
+host. With these overlays, the `postgres` superuser logs in only through the
+container's socket, and other hosts must use TLS where it is enabled.
 
 ### PostgreSQL TLS
 
@@ -165,9 +170,14 @@ CA and retain `CLENS_POSTGRES_SSLMODE=verify-full` with host `postgres-backend`.
 Validate the connection from the client's private network, including rejection
 of an unrelated CA and a hostname absent from the certificate. PostgreSQL's
 ordinary readiness check does not establish client certificate verification.
-The overlay does not change `pg_hba.conf` or require TLS from existing clients;
-non-TLS clients remain compatible. PostgreSQL stays unpublished on the private
-suite network.
+On its own, the overlay does not change `pg_hba.conf` or require TLS from
+existing clients; non-TLS clients remain compatible, and PostgreSQL stays
+unpublished on the private suite network. With the
+[standby overlays](#postgresql-standby-and-backups), PostgreSQL writes its own
+client authentication at every start: clients on other hosts must use TLS,
+while the suite's own containers need not, and
+`docker-compose.postgres-remote-standby.yaml` publishes PostgreSQL on
+`POSTGRES_PUBLISH_ADDRESS` for a standby on another host.
 
 For certificate renewal, replace the operator-owned files and recreate only
 `suite-postgres` with the same Compose model. File replacement requires recreation
@@ -397,7 +407,8 @@ join the suite, such as Robin Admin, use the role aliases.
 
 `MAIL_BIND` defaults to `127.0.0.1`. Set it explicitly to an appropriate public
 interface (or `0.0.0.0`) only after reviewing the host firewall and TLS.
-PostgreSQL, scanners, LMTP and Robin APIs are not published.
+PostgreSQL, scanners, LMTP and Robin APIs are not published, except PostgreSQL
+on a private address with `docker-compose.postgres-remote-standby.yaml`.
 For temporary local diagnostics, explicitly include all three Compose files:
 
 ```bash

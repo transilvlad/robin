@@ -5,19 +5,26 @@
 # standby logs in to the primary only as replicator, whose role and slot the
 # primary keeps (replication-role.sh).
 set -eu
+. /etc/postgresql/suite-lib.sh
 
 primary="${POSTGRES_PRIMARY_HOST:-postgres-backend}"
 slot="${POSTGRES_STANDBY_SLOT:-suite_standby}"
-if [ ! -s /run/secrets/postgres_replication_password ]; then
-    echo "ERROR: Required PostgreSQL secret is missing or empty: /run/secrets/postgres_replication_password" >&2
-    exit 1
-fi
+check_secret postgres_replication_password || exit 1
 
 sh /etc/postgresql/suite-hba.sh /etc/postgresql/suite-hba.conf false
 chown postgres:postgres /var/log /var/lib/postgresql
 chmod 0750 /var/log
+pgbackrest_setup --server
+# A primary on another host (docker-compose.postgres-remote-standby.yaml) is
+# reached over TLS; PGSSLMODE and PGSSLROOTCERT apply to every connection to it.
+if has_secret postgres_primary_ca; then
+    check_secret postgres_primary_ca || exit 1
+    install -o postgres -g postgres -m 0644 /run/secrets/postgres_primary_ca /etc/postgresql/primary-ca.crt
+    export PGSSLROOTCERT=/etc/postgresql/primary-ca.crt
+fi
+sslmode="${PGSSLMODE:-prefer}"
 passfile=/var/lib/postgresql/.pgpass-replication
-printf '*:*:*:replicator:%s\n' "$(cat /run/secrets/postgres_replication_password)" > "$passfile"
+(umask 077 && printf '*:*:*:replicator:%s\n' "$(cat /run/secrets/postgres_replication_password)" > "$passfile")
 chown postgres:postgres "$passfile"
 chmod 0600 "$passfile"
 
@@ -58,10 +65,14 @@ elif [ ! -f "$PGDATA/standby.signal" ]; then
     exit 1
 fi
 
+# A standby archives nothing, but with archive_mode on, promoting it marks the new
+# timeline's history and WAL for archiving, so suite-postgres archives them later
+# on this data; the repository is read-only here.
 set -- postgres -c hba_file=/etc/postgresql/suite-hba.conf \
-    -c "primary_conninfo=host=$primary port=5432 user=replicator passfile=$passfile application_name=$slot" \
+    -c "primary_conninfo=host=$primary port=5432 user=replicator passfile=$passfile application_name=$slot sslmode=$sslmode${PGSSLROOTCERT:+ sslrootcert=$PGSSLROOTCERT}" \
     -c "primary_slot_name=$slot" \
     -c "restore_command=pgbackrest archive-get %f \"%p\"" \
+    -c archive_mode=on -c "archive_command=pgbackrest archive-push %p" \
     -c logging_collector=on -c log_directory=/var/log -c log_filename=postgresql-standby.log \
     -c log_rotation_age=0 -c log_rotation_size=0
 exec /usr/local/bin/docker-entrypoint.sh "$@"

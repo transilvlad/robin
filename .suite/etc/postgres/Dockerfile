@@ -1,11 +1,12 @@
 # PostgreSQL with pgBackRest, for docker-compose.postgres-replica.yaml.
 # Built on the reviewed PostgreSQL image; pgBackRest comes from the same
-# signed PostgreSQL apt repository the image already uses.
+# signed PostgreSQL apt repository the image already uses; the CA bundle lets it
+# trust an S3 endpoint with a public certificate.
 ARG POSTGRES_IMAGE=postgres:18
 FROM ${POSTGRES_IMAGE}
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends pgbackrest \
+    && apt-get install -y --no-install-recommends ca-certificates pgbackrest \
     && rm -rf /var/lib/apt/lists/*
 
 # One stanza, "robin", in /var/lib/pgbackrest. Keeps two full backups and the

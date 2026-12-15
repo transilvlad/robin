@@ -1,0 +1,34 @@
+# Optional: run the standby on another host. Apply on both hosts after
+# docker-compose.postgres-replica.yaml, docker-compose.postgres-s3.yaml and,
+# on the primary's host, docker-compose.postgres-tls.yaml. The primary's host
+# publishes PostgreSQL on POSTGRES_PUBLISH_ADDRESS and runs no standby: the
+# standby starts only when named. The other host runs only
+# suite-postgres-standby, which streams over TLS verified
+# against POSTGRES_PRIMARY_CA_FILE and fetches older WAL from S3
+# (suite-operations.md, "A standby on another host"). Docker publishes the port
+# past ufw and firewalld: restrict it with POSTGRES_PUBLISH_ADDRESS and the
+# DOCKER-USER chain. Through it, PostgreSQL takes only TLS and never the
+# superuser.
+services:
+  suite-postgres:
+    environment:
+      # Without the TLS overlay's certificate, PostgreSQL refuses to start
+      # rather than publish a server that cannot take TLS.
+      POSTGRES_TLS_REQUIRED: "true"
+    ports:
+      - "${POSTGRES_PUBLISH_ADDRESS:?Set POSTGRES_PUBLISH_ADDRESS to the primary host's private address}:5432:5432"
+
+  suite-postgres-standby:
+    profiles: [remote-standby]
+    depends_on: !reset {}
+    environment:
+      POSTGRES_PRIMARY_HOST: ${POSTGRES_PRIMARY_HOST:?Set POSTGRES_PRIMARY_HOST to a name in the primary's certificate}
+      PGSSLMODE: verify-full
+      # This host holds no copy of the primary's local repository.
+      PGBACKREST_REPO: "2"
+    secrets:
+      - postgres_primary_ca
+
+secrets:
+  postgres_primary_ca:
+    file: ${POSTGRES_PRIMARY_CA_FILE:?Set POSTGRES_PRIMARY_CA_FILE to the CA that signed the primary's certificate}

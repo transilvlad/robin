@@ -230,7 +230,9 @@ PostgreSQL, which holds the queue, users and configuration:
 Both run on this host. The standby covers a failed PostgreSQL, a damaged data
 volume, or a failed disk when Docker keeps its volumes on another disk; the
 archive covers the host, provided `POSTGRES_BACKUP_DIR` is on storage that does
-not fail with it, such as a network share or another machine's disk. Message
+not fail with it, such as a network share or another machine's disk. To cover
+the host without such storage, [copy the backups to S3](#copying-backups-to-s3)
+and run [the standby on another host](#a-standby-on-another-host). Message
 bodies and mailboxes are files: keep taking cold backups for them.
 
 Replication is asynchronous. In an unplanned failover the standby can miss the
@@ -242,7 +244,22 @@ a planned switchover, stop the primary first: PostgreSQL sends the standby all
 of its WAL as it stops.
 
 Cold backups leave the pgBackRest repository out: it is a backup already, and
-restoring an older copy of it would replace the backups taken since.
+restoring an older copy of it would replace the backups taken since. A
+database restored from a cold backup, though, carries on from the moment of the
+snapshot and writes WAL under the names of WAL the repository already holds
+from after it: archiving fails with `already exists in the repo1 archive with a
+different checksum`, and the WAL waits in the data volume. So after restoring a
+cold backup with the overlay, before PostgreSQL starts, either:
+
+- keep the snapshot's database and give it a new repository: set
+  `POSTGRES_BACKUP_DIR` to a new, empty directory and, with
+  [S3](#copying-backups-to-s3), `POSTGRES_S3_PATH` to a new path; then create
+  the stanza and take full backups as when [enabling](#enabling) it; or
+- restore the database from the repository instead, to the moment of the
+  snapshot or later, as in [restoring to a point in time](#restoring-to-a-point-in-time).
+
+Either way, [rebuild the standby](#rebuilding-the-standby), which the snapshot
+restored as it was.
 
 ### Enabling
 
@@ -284,10 +301,11 @@ restoring an older copy of it would replace the backups taken since.
    ```
 
 4. Start the standby. At every start, the primary gives the `replicator` role
-   the password in `secrets/postgres_replication_password` and creates the
-   standby's replication slot if it is missing, and logs a line starting
-   `Replication role replicator`. The standby logs in only as `replicator`, and
-   copies the database on its first start:
+   the password in `secrets/postgres_replication_password`, logging
+   `Replication role replicator is ready`, and from then on keeps the standby's
+   replication slot, logging `Created replication slot suite_standby` when it
+   creates it. The standby logs in only as `replicator`, and copies the database
+   on its first start:
 
    ```bash
    docker compose up -d suite-postgres-standby
@@ -332,10 +350,18 @@ Alert when either fails, and watch:
   point-in-time recovery cannot cross: take a full backup once the repository
   works again. `pgbackrest check` tests the whole path.
 - The primary's container log: a warning that postgres cannot write to
-  `/var/lib/pgbackrest` means archiving and backups fail until it can.
+  `/var/lib/pgbackrest` means archiving and backups fail until it can. The
+  primary keeps the standby's slot, and with S3 pushes WAL there, in background
+  jobs: `replication-role.sh stopped with status` or
+  `pgbackrest-archive-s3.sh stopped with status` means one failed, and it is
+  started again within 5 minutes.
 - `pg_stat_replication` on the primary: the standby should be `streaming`. A
   standby that stops for longer than `POSTGRES_MAX_SLOT_WAL_KEEP_SIZE` (8GB) of
-  writes loses its slot and catches up from the archive instead.
+  writes loses its slot: PostgreSQL invalidates it, and the standby replays WAL
+  from the archive only. Within a minute the primary creates the slot again,
+  logging `Replication slot suite_standby was invalidated`, and the standby
+  streams once it has caught up from the archive. If it still does not, [rebuild
+  it](#rebuilding-the-standby).
 
 ### Failing over to the standby
 
@@ -361,53 +387,273 @@ no client changes:
    ```
 
    ```bash
-   docker compose up -d suite-postgres
+   docker compose up -d --wait suite-postgres
    docker compose exec -u postgres suite-postgres pgbackrest check
    docker compose exec -u postgres suite-postgres pgbackrest backup --type=full
    ```
 
-3. Rebuild the standby. It refuses to start on the former primary's data. Once
-   that data is no longer needed, remove the standby's volume and start it, and
-   it copies the database again. After this failover that volume is
-   `suite-postgres-data`, and after the next, which swaps the two lines back,
-   `suite-postgres-standby-data`, so take its name from
-   `POSTGRES_STANDBY_VOLUME`. Docker refuses to remove a volume that a
-   container, such as `suite-postgres`, still uses:
+   With [S3](#copying-backups-to-s3), take a full backup there too: WAL still
+   waiting in the former primary's S3 queue never reaches S3, so the S3 archive
+   has a gap.
 
    ```bash
-   docker compose rm -sf suite-postgres-standby
-   standby_volume="$(docker compose config --environment | sed -n 's/^POSTGRES_STANDBY_VOLUME=//p')"
-   docker volume rm "suite-${standby_volume:-postgres-standby-data}"
-   docker compose up -d suite-postgres-standby
+   docker compose exec -u postgres suite-postgres pgbackrest backup --repo=2 --type=full
    ```
 
-In a test with Robin queueing about four messages a second, the primary was
-killed and the standby took over in 16 seconds; every accepted message was
-delivered once.
+3. [Rebuild the standby](#rebuilding-the-standby). It refuses to start on the
+   former primary's data.
+
+### Rebuilding the standby
+
+The standby refuses to start on data that is not a standby's, and does not
+follow a primary whose history was undone. Once its data is no longer needed,
+remove its volume and start it, and it copies the database again. The volume
+is the one `POSTGRES_STANDBY_VOLUME` names: after a failover
+`suite-postgres-data`, and after the next, which swaps the two lines back,
+`suite-postgres-standby-data`. Docker refuses to remove a volume that a
+container, such as `suite-postgres`, still uses. On the host that runs the
+standby:
+
+```bash
+docker compose rm -sf suite-postgres-standby
+standby_volume="$(docker compose config --environment | sed -n 's/^POSTGRES_STANDBY_VOLUME=//p')"
+docker volume rm "suite-${standby_volume:-postgres-standby-data}"
+docker compose up -d --no-deps suite-postgres-standby
+```
 
 ### Restoring to a point in time
 
 To undo a mistake, such as a deleted table, restore the database as it was
-just before it. Stop the whole suite, restore, and start PostgreSQL alone to
-take a new full backup. The standby still holds the history the restore
-undid, so rebuild it before starting the rest, removing the volume
-`POSTGRES_STANDBY_VOLUME` names as after a failover:
+just before it. Stop the whole suite, restore, and start PostgreSQL alone.
+PostgreSQL answers, and passes its healthcheck, while it still replays the
+archive, and pgBackRest backs up only a primary, so wait until it takes writes
+before taking a new full backup:
 
 ```bash
 docker compose stop
-docker compose run --rm --no-deps -u postgres --entrypoint pgbackrest suite-postgres \
+docker compose run --rm --no-deps suite-postgres pgbackrest \
   restore --delta --type=time --target="2026-12-14 09:30:00+00" --target-action=promote
 docker compose up -d --no-deps suite-postgres
+until docker compose exec -T -u postgres suite-postgres psql -XAtc 'SELECT NOT pg_is_in_recovery()' 2>/dev/null | grep -qx t; do sleep 5; done
 docker compose exec -u postgres suite-postgres pgbackrest backup --type=full
-docker compose rm -sf suite-postgres-standby
-docker volume rm suite-postgres-standby-data
+```
+
+The standby still holds the history the restore undid: [rebuild
+it](#rebuilding-the-standby) before starting the rest.
+
+Queue rows come back as they were at the target time, while message files stay
+as they are now. Messages accepted since have files but no rows, and Robin
+removes such files once they are a day old: before starting Robin, copy each
+node's queue folder (`<storage path>/queue`) aside to recover them from. Rows
+for messages delivered since come back without their files, which delivery
+removed, so they cannot be sent again; delete them from the queue once Robin
+runs. Then start the rest:
+
+```bash
 docker compose up -d
 ```
 
-Queue rows come back as they were at
-the target time, while message files stay as they are now: rows for messages
-delivered since will deliver them again, and messages accepted since have files
-but no rows.
+### Copying backups to S3
+
+`.suite/docker-compose.postgres-s3.yaml` adds a second pgBackRest repository in
+S3-compatible object storage: a store you run yourself, such as MinIO, Garage
+or Ceph's object gateway, on another machine or site, or a cloud's, such as
+Amazon S3. WAL is archived to the local repository and then copied to S3, and
+backups are taken to each. pgBackRest encrypts what it stores there; keep the
+passphrase with the other secrets, since the copy cannot be restored without
+it. The S3 copy is optional: the local repository and the standby on this host
+never depend on it.
+
+1. Create a bucket and an access key that may read and write it, and write the
+   key and a passphrase to a file only the operator can read:
+
+   ```ini
+   [global]
+   repo2-s3-key=<access key ID>
+   repo2-s3-key-secret=<secret access key>
+   repo2-cipher-pass=<output of: openssl rand -base64 48>
+   ```
+
+2. Add the overlay after `docker-compose.postgres-replica.yaml` in
+   `.suite/.env`, with the store's address. pgBackRest reaches S3 only over
+   HTTPS. For a store whose certificate comes from a private CA, set
+   `POSTGRES_S3_CA_FILE` to that CA's certificate in PEM, and pgBackRest
+   trusts it alone; no change to the image is needed. Without it, the empty
+   `secrets/postgres_backup_s3_ca` that `init-secrets.sh` creates applies, and
+   pgBackRest trusts the public CAs the image carries, as for Amazon S3. For a
+   self-hosted store:
+
+   ```dotenv
+   COMPOSE_FILE=...:docker-compose.postgres-replica.yaml:docker-compose.postgres-s3.yaml
+   POSTGRES_BACKUP_S3_FILE=/etc/robin/pgbackrest-s3.conf
+   POSTGRES_S3_CA_FILE=/etc/robin/s3-ca.crt
+   POSTGRES_S3_ENDPOINT=s3.backup.internal.example
+   POSTGRES_S3_PORT=9000
+   POSTGRES_S3_REGION=us-east-1
+   POSTGRES_S3_BUCKET=robin-backups
+   ```
+
+   The region is the one the store is configured with: `us-east-1` unless
+   changed for MinIO, `s3_region` for Garage. Requests name the bucket in their
+   path; for a store that takes it only as a host name, set
+   `POSTGRES_S3_URI_STYLE=host`. For Amazon S3, set `POSTGRES_S3_ENDPOINT` to
+   the region's endpoint, such as `s3.eu-west-1.amazonaws.com`, with that
+   region, and leave out `POSTGRES_S3_PORT`.
+
+3. Restart PostgreSQL, create the stanza in the new repository and take a full
+   backup there; then add `--repo=2` copies of the two cron lines:
+
+   ```bash
+   docker compose up -d suite-postgres suite-postgres-standby
+   docker compose exec -u postgres suite-postgres pgbackrest stanza-create
+   docker compose exec -u postgres suite-postgres pgbackrest check
+   docker compose exec -u postgres suite-postgres pgbackrest backup --repo=2 --type=full
+   ```
+
+`stanza-create` and `check` need both repositories, so run them while S3 can be
+reached. A refused certificate shows there as a TLS error from `repo2`. When
+the S3 file is not a non-empty file, or the CA file is neither empty nor PEM
+certificates, the container log says so at start: PostgreSQL and the standby
+run without the S3 copy, while a `pgbackrest` command through
+`docker compose run` stops.
+
+PostgreSQL's `archive_command` stores each WAL segment in the local repository
+and then queues a copy in `pgbackrest-s3-queue` on the data volume, which
+`suite-postgres` pushes to S3 in the background, oldest first. pgBackRest's own
+`archive-push` writes to every repository in turn, and while one cannot be
+reached, the others get about one segment per connection timeout (a minute);
+in a test, that left the local archive behind and then dropped WAL from both
+repositories. With the queue, an S3 outage holds back only the S3 copy:
+
+- `pg_stat_archiver` reports only the local repository.
+- The primary's container log warns `Cannot push ... to the S3 repository`
+  every few minutes while S3 fails, with pgBackRest's reason. The push runs in
+  the background and is started again whenever it stops, which the log reports
+  as `pgbackrest-archive-s3.sh stopped with status`.
+- The queue holds up to `POSTGRES_S3_QUEUE_MAX` (4GB) of WAL, on top of
+  PostgreSQL's own. Past that, new WAL is left out of the S3 copy, and
+  PostgreSQL's log says `dropped ... from the S3 copy` for each segment. The
+  S3 archive then has a gap: take a full backup there once S3 is back. The
+  local archive has none. The limit is digits and `MB`, `GB` or `TB`; the
+  container log reports any other value at start, and 4GB applies.
+- `pgbackrest info` shows each repository's newest WAL; during normal
+  operation the S3 one trails the local one by seconds. Alert when WAL waits
+  in the queue longer than ten minutes, which this lists:
+
+  ```bash
+  docker compose exec suite-postgres find /var/lib/postgresql/pgbackrest-s3-queue -type f -mmin +10
+  ```
+
+In a test with the S3 endpoint unreachable, PostgreSQL kept archiving every
+segment to the local repository, and the standby on this host kept streaming.
+
+### A standby on another host
+
+`.suite/docker-compose.postgres-remote-standby.yaml` runs the standby on a
+second host, so losing the primary's host loses neither the database nor its
+history. The standby streams from the primary over TLS, verified against the
+primary's CA, and fetches older WAL from the S3 repository, since its host has
+no copy of the primary's local one.
+
+1. On the primary's host, enable [TLS](robin-suite.md#postgresql-tls) with a certificate that
+   also names the host the standby connects to, and publish PostgreSQL on a
+   private address; without the certificate, PostgreSQL refuses to start. The
+   overlay starts the standby only when it is named, so `docker compose up -d`
+   starts none here.
+
+   Through that port, PostgreSQL takes only TLS, refuses the `postgres`
+   superuser, and asks every other role for its password, so allow only the
+   standby's host, and any [Robin node](#adding-a-robin-node) added there, to
+   reach it. Docker publishes ports past the host's firewall: it forwards them
+   before the INPUT rules that ufw and firewalld manage, so a rule there does
+   not stop anyone. Set `POSTGRES_PUBLISH_ADDRESS` to an address only the
+   private network reaches, such as one on a VLAN or WireGuard interface, never
+   `0.0.0.0`, and filter in Docker's `DOCKER-USER` chain, for example:
+
+   ```bash
+   iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdst 10.0.0.5 --ctorigdstport 5432 ! -s 10.0.0.6 -j DROP
+   ```
+
+   where 10.0.0.6 is the standby's host. Keep the rule across reboots, as your
+   distribution does for iptables rules.
+
+2. On both hosts, use the same suite files and add the overlay after
+   `docker-compose.postgres-s3.yaml`. Copy `secrets/postgres_replication_password`,
+   the S3 files and the other suite secrets, which the suite there needs after a
+   failover, but not `secrets/postgres_password`: the standby logs in only as
+   `replicator`, and PostgreSQL keeps the superuser's password in the database
+   it copies. Let `init-secrets.sh` create a different one there. Each host
+   names its own certificate and key, from the same CA: the standby's host
+   needs them once it is promoted, as PostgreSQL there refuses to start
+   without them. On the primary's host:
+
+   ```dotenv
+   COMPOSE_FILE=...:docker-compose.postgres-tls.yaml:docker-compose.postgres-replica.yaml:docker-compose.postgres-s3.yaml:docker-compose.postgres-remote-standby.yaml
+   POSTGRES_TLS_CERT_FILE=/etc/robin/postgres/server.crt
+   POSTGRES_TLS_KEY_FILE=/etc/robin/postgres/server.key
+   POSTGRES_PUBLISH_ADDRESS=10.0.0.5
+   POSTGRES_PRIMARY_HOST=db1.internal.example
+   POSTGRES_PRIMARY_CA_FILE=/etc/robin/postgres-ca.crt
+   ```
+
+   with the S3 settings of [Copying backups to S3](#copying-backups-to-s3).
+   The standby's host takes the same lines, with its own certificate, key and
+   address.
+
+3. On the standby's host, with an empty `POSTGRES_BACKUP_DIR`, start only the
+   standby; on the primary, check that it streams over TLS:
+
+   ```bash
+   docker compose up -d --no-deps suite-postgres-standby
+   docker compose exec -u postgres suite-postgres psql -c 'SELECT application_name, usename, state, ssl FROM pg_stat_replication JOIN pg_stat_ssl USING (pid)'
+   ```
+
+   `suite_standby | replicator | streaming | t` means it follows the primary
+   over TLS. This standby reads older WAL only from S3, so while S3 cannot be
+   reached, it takes minutes after each start before it streams.
+
+When the primary's host is lost, promote the standby and run PostgreSQL there.
+Docker restarts the old primary's containers when its host comes back, so first
+make sure it cannot rejoin the network while its suite runs: two primaries
+would each take mail and write to the same S3 repository. On the standby's
+host, swap the volumes as in a local failover, set
+`POSTGRES_PUBLISH_ADDRESS` to this host's address, and start PostgreSQL. Its
+local repository is empty, so create the stanza there and take full backups to
+both repositories:
+
+```bash
+docker compose exec -u postgres suite-postgres-standby psql -c 'SELECT pg_promote()'
+docker compose stop suite-postgres-standby
+# .suite/.env: POSTGRES_DATA_VOLUME=postgres-standby-data, POSTGRES_STANDBY_VOLUME=postgres-data,
+# POSTGRES_PUBLISH_ADDRESS=<this host's address>
+docker compose up -d --no-deps --wait suite-postgres
+docker compose exec -u postgres suite-postgres pgbackrest stanza-create
+docker compose exec -u postgres suite-postgres pgbackrest backup --repo=1 --type=full
+docker compose exec -u postgres suite-postgres pgbackrest backup --repo=2 --type=full
+```
+
+Then start the rest of the suite on this host with `docker compose up -d`.
+Before the old primary's host rejoins, stop its suite (`docker compose stop`).
+To make it the new standby, swap the hosts' addresses in both `.env` files and,
+once the old data is no longer needed, [rebuild the standby](#rebuilding-the-standby)
+there. Replication is asynchronous, so a failure can lose the last moments'
+transactions.
+
+A whole-site restore needs only the S3 repository and its secret file: on a new
+host with the suite files and the overlays, restore into the empty data volume
+and start PostgreSQL:
+
+```bash
+docker compose run --rm --no-deps suite-postgres pgbackrest restore --repo=2
+docker compose up -d --no-deps suite-postgres
+```
+
+Add `--type=time --target=...` to stop at a point in time. Then, once it takes
+writes, as after a [point-in-time restore](#restoring-to-a-point-in-time),
+create the stanza and take full backups as after a failover.
+
+After any point-in-time restore, [rebuild the standby](#rebuilding-the-standby)
+on its host too: it still holds the history the restore undid.
 
 ## Upgrade and rollback
 

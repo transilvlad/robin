@@ -1,0 +1,46 @@
+# Optional second pgBackRest repository in S3-compatible object storage, for
+# docker-compose.postgres-replica.yaml: an encrypted copy of the backups and WAL
+# away from this host, and the WAL source for a standby on another host
+# (docker-compose.postgres-remote-standby.yaml). Apply after the replica overlay.
+# Self-hosted storage such as MinIO, Garage or Ceph works as well as a cloud's.
+# POSTGRES_BACKUP_S3_FILE is a pgBackRest configuration file holding the keys
+# and the cipher passphrase. POSTGRES_S3_CA_FILE is the CA that signed the
+# endpoint's certificate; by default, the empty secrets/postgres_backup_s3_ca
+# from init-secrets.sh, which trusts the image's CAs, as for a public endpoint
+# (suite-operations.md, "Copying backups to S3").
+# WAL reaches S3 from a queue on the data volume, after the local repository
+# has it, so an S3 outage never holds back the local archive; past
+# POSTGRES_S3_QUEUE_MAX waiting, new WAL is left out of the S3 copy.
+x-backup-s3: &backup-s3
+  environment: &backup-s3-environment
+    POSTGRES_S3_QUEUE_MAX: ${POSTGRES_S3_QUEUE_MAX:-4GB}
+    PGBACKREST_REPO2_TYPE: s3
+    PGBACKREST_REPO2_PATH: ${POSTGRES_S3_PATH:-/robin}
+    PGBACKREST_REPO2_S3_BUCKET: ${POSTGRES_S3_BUCKET:?Set POSTGRES_S3_BUCKET to the backup bucket}
+    PGBACKREST_REPO2_S3_ENDPOINT: ${POSTGRES_S3_ENDPOINT:?Set POSTGRES_S3_ENDPOINT, such as minio.internal.example}
+    PGBACKREST_REPO2_S3_REGION: ${POSTGRES_S3_REGION:?Set POSTGRES_S3_REGION, such as us-east-1 for MinIO}
+    PGBACKREST_REPO2_S3_URI_STYLE: ${POSTGRES_S3_URI_STYLE:-path}
+    PGBACKREST_REPO2_STORAGE_PORT: ${POSTGRES_S3_PORT:-443}
+    PGBACKREST_REPO2_RETENTION_FULL: "2"
+    PGBACKREST_REPO2_CIPHER_TYPE: aes-256-cbc
+  tmpfs:
+    - /etc/pgbackrest/conf.d:rw,noexec,nosuid,nodev,size=1m,mode=0700
+  secrets:
+    - postgres_backup_s3
+    - postgres_backup_s3_ca
+
+services:
+  suite-postgres: *backup-s3
+  suite-postgres-standby:
+    <<: *backup-s3
+    environment:
+      <<: *backup-s3-environment
+      # This host's standby reads WAL only from the local repository, so an S3
+      # outage never delays its recovery.
+      PGBACKREST_REPO: "1"
+
+secrets:
+  postgres_backup_s3:
+    file: ${POSTGRES_BACKUP_S3_FILE:?Set POSTGRES_BACKUP_S3_FILE to the pgBackRest file with the S3 keys and cipher passphrase}
+  postgres_backup_s3_ca:
+    file: ${POSTGRES_S3_CA_FILE:-./secrets/postgres_backup_s3_ca}
