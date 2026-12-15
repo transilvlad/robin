@@ -43,6 +43,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     private HikariDataSource dataSource;
     // Characters the table's last_error column holds.
     private volatile TextRange errorTextRange = TextRange.UNICODE;
+    // Cleared once the database refuses claims at READ COMMITTED, which then run at its own level.
+    private volatile boolean readCommittedClaims = true;
 
     /**
      * Stats cache TTL.
@@ -50,6 +52,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
      * avoids repeated aggregation queries. Invalidated on local mutations.
      */
     private static final long STATS_CACHE_TTL_MILLIS = 5000;
+    // MariaDB error refusing a write it cannot log, as at READ COMMITTED with binlog_format=STATEMENT.
+    private static final int BINLOG_STATEMENT_REFUSED = 1665;
     private static final int UID_LOOKUP_BATCH = 500;
     // Characters of error text stored; a MariaDB TEXT column holds 65,535 bytes, up to 4 per character.
     private static final int MAX_ERROR_LENGTH = 16_000;
@@ -842,54 +846,98 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         }
     }
 
+    /**
+     * Claims due rows for databases without PostgreSQL's single-statement claim.
+     * <p>The due rows are read without locking, then claimed by key only while still ready and
+     * this node's to claim, so a row another node claimed meanwhile is left out. A locking read
+     * would lock every row it scans, other nodes' due rows among them, and under InnoDB's default
+     * REPEATABLE READ the gaps between them, which blocks new rows. The claim runs at READ
+     * COMMITTED, so it takes no gap locks either; the pool restores the connection's own level
+     * when it is returned.
+     * <p>A server logging statements, with {@code binlog_format=STATEMENT}, refuses writes at READ
+     * COMMITTED, so claims then run at the connection's own level, with a warning logged once.
+     */
     private List<QueueItem<T>> claimReadyLegacy(int limit, long nowEpochSeconds, String consumerId, long claimUntilEpochSeconds) {
+        try {
+            try {
+                return claimReadyLegacy(limit, nowEpochSeconds, consumerId, claimUntilEpochSeconds, readCommittedClaims);
+            } catch (SQLException e) {
+                if (!readCommittedClaims || e.getErrorCode() != BINLOG_STATEMENT_REFUSED) {
+                    throw e;
+                }
+                readCommittedClaims = false;
+                log.warn("{} refuses queue claims at READ COMMITTED while it logs statements (binlog_format=STATEMENT), "
+                        + "so they run at the connection's own isolation level, where they may wait on other nodes' "
+                        + "claims. Set binlog_format to MIXED or ROW: {}", getDatabaseType(), e.getMessage());
+                return claimReadyLegacy(limit, nowEpochSeconds, consumerId, claimUntilEpochSeconds, false);
+            }
+        } catch (SQLException e) {
+            log.error("Failed to claim ready items: {}", e.getMessage(), e);
+            throw new RuntimeException("Failed to claim ready items", e);
+        }
+    }
+
+    private List<QueueItem<T>> claimReadyLegacy(int limit, long nowEpochSeconds, String consumerId,
+                                                long claimUntilEpochSeconds, boolean readCommitted)
+            throws SQLException {
         String selectSql = "SELECT queue_uid FROM " + tableName
                 + " WHERE state = ? AND next_attempt_at <= ?" + ownerCondition()
-                + " ORDER BY next_attempt_at, created_epoch LIMIT ? FOR UPDATE SKIP LOCKED";
-        String updateSql = "UPDATE " + tableName
-                + " SET state = ?, claim_owner = ?, claimed_until = ?, updated_epoch = ?"
-                + " WHERE queue_uid = ?";
+                + " ORDER BY next_attempt_at, created_epoch LIMIT ?";
 
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
+            if (readCommitted) {
+                connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+            }
 
-            List<String> claimedUids = new ArrayList<>();
+            List<String> dueUids = new ArrayList<>();
             try (PreparedStatement select = connection.prepareStatement(selectSql)) {
                 select.setString(1, QueueItemState.READY.name());
                 select.setLong(2, nowEpochSeconds);
                 select.setInt(bindOwner(select, 3), limit);
                 try (ResultSet rs = select.executeQuery()) {
                     while (rs.next()) {
-                        claimedUids.add(rs.getString(1));
+                        dueUids.add(rs.getString(1));
                     }
                 }
             }
 
-            if (claimedUids.isEmpty()) {
+            if (dueUids.isEmpty()) {
                 connection.commit();
                 return List.of();
             }
 
+            String updateSql = "UPDATE " + tableName
+                    + " SET state = ?, claim_owner = ?, claimed_until = ?, updated_epoch = ?"
+                    + " WHERE queue_uid IN (" + String.join(",", Collections.nCopies(dueUids.size(), "?")) + ")"
+                    + " AND state = ? AND next_attempt_at <= ?" + ownerCondition();
             try (PreparedStatement update = connection.prepareStatement(updateSql)) {
-                for (String uid : claimedUids) {
-                    update.setString(1, QueueItemState.CLAIMED.name());
-                    update.setString(2, consumerId);
-                    update.setLong(3, claimUntilEpochSeconds);
-                    update.setLong(4, nowEpochSeconds);
-                    update.setString(5, uid);
-                    update.addBatch();
+                int index = 1;
+                update.setString(index++, QueueItemState.CLAIMED.name());
+                update.setString(index++, consumerId);
+                update.setLong(index++, claimUntilEpochSeconds);
+                update.setLong(index++, nowEpochSeconds);
+                for (String uid : dueUids) {
+                    update.setString(index++, uid);
                 }
-                update.executeBatch();
+                update.setString(index++, QueueItemState.READY.name());
+                update.setLong(index++, nowEpochSeconds);
+                bindOwner(update, index);
+                update.executeUpdate();
             }
 
-            List<QueueItem<T>> items = fetchByUIDs(connection, claimedUids);
+            // Only the rows this claim took.
+            List<QueueItem<T>> items = fetchByUIDs(connection, dueUids).stream()
+                    .filter(item -> item.getState() == QueueItemState.CLAIMED
+                            && consumerId.equals(item.getClaimOwner())
+                            && item.getClaimedUntilEpochSeconds() == claimUntilEpochSeconds)
+                    .toList();
             connection.commit();
-            cachedStats = null;
+            if (!items.isEmpty()) {
+                cachedStats = null;
+            }
             items.forEach(QueueItem::holdClaim);
             return items;
-        } catch (SQLException e) {
-            log.error("Failed to claim ready items: {}", e.getMessage(), e);
-            throw new RuntimeException("Failed to claim ready items", e);
         }
     }
 

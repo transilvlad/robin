@@ -219,7 +219,11 @@ Redis provides high-performance in-memory queue persistence with optional disk p
 
 ### MariaDB
 MariaDB provides a robust SQL-based queue with transaction support and LONGBLOB storage for serialized objects.
-It needs MariaDB 10.6 or later: nodes claim rows with `FOR UPDATE SKIP LOCKED`.
+Nodes read the due rows without locking them and then claim them by key at READ COMMITTED, so one
+node's claim locks no other node's rows and does not hold back new ones. A server whose binary log
+uses `binlog_format=STATEMENT` refuses writes at READ COMMITTED, so keep it at `MIXED`, MariaDB's
+default, or `ROW`: otherwise nodes warn once and claim at the connection's own isolation level, where
+one node's claim may wait on another's.
 
 MariaDB Connector/J 4 defaults to `sslMode=verify-full`. When upgrading from
 Connector/J 3, ensure the database supports TLS and its certificate is trusted
