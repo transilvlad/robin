@@ -248,8 +248,14 @@ CREATE TABLE IF NOT EXISTS queue (
   session_uid VARCHAR(255) NULL,
   last_error TEXT NULL,
   data LONGBLOB NOT NULL
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
+
+A table created before Robin declared utf8mb4 has its database's default
+character set, such as latin1. Robin then stores the characters of an error
+text that the column does not hold, such as those of a non-English reply, as
+`?`, and logs a warning at startup. To keep them, convert the table during a
+quiet period: `ALTER TABLE queue CONVERT TO CHARACTER SET utf8mb4`.
 
 ### PostgreSQL
 PostgreSQL provides enterprise-grade queue persistence with ACID compliance and BYTEA storage for serialized objects.

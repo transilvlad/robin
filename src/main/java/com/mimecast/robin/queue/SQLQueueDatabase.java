@@ -41,6 +41,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     // Node whose rows this queue claims; null for a single node that owns only unowned rows.
     private final String nodeId;
     private HikariDataSource dataSource;
+    // Characters the table's last_error column holds.
+    private volatile TextRange errorTextRange = TextRange.UNICODE;
 
     /**
      * Stats cache TTL.
@@ -49,6 +51,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
      */
     private static final long STATS_CACHE_TTL_MILLIS = 5000;
     private static final int UID_LOOKUP_BATCH = 500;
+    // Characters of error text stored; a MariaDB TEXT column holds 65,535 bytes, up to 4 per character.
+    private static final int MAX_ERROR_LENGTH = 16_000;
 
     /**
      * Matches a row only while it is still claimed under the claim a worker holds.
@@ -118,6 +122,30 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
 
     protected abstract String getCreateTableSQL();
 
+    /**
+     * Characters a text column holds.
+     */
+    protected enum TextRange {
+        /** Every character. */
+        UNICODE,
+        /** Those of the Basic Multilingual Plane, as in MariaDB's three-byte {@code utf8}. */
+        BMP,
+        /** ASCII, which every other character set holds. */
+        ASCII
+    }
+
+    /**
+     * Gets the characters the table's {@code last_error} column holds.
+     * <p>Backends whose existing tables may use a character set short of Unicode override this.
+     *
+     * @param connection Database connection.
+     * @return Characters held.
+     * @throws SQLException If the column cannot be inspected.
+     */
+    protected TextRange errorTextRange(Connection connection) throws SQLException {
+        return TextRange.UNICODE;
+    }
+
     protected List<String> getCreateIndexSQL() {
         return List.of(
                 "CREATE INDEX IF NOT EXISTS " + tableName + "_state_attempt_idx ON " + tableName + " (state, next_attempt_at, created_epoch)",
@@ -161,6 +189,11 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                 createTable(connection, statement);
                 validateQueueSchema(connection);
                 ensureOwnerColumn(connection);
+                errorTextRange = errorTextRange(connection);
+                if (errorTextRange != TextRange.UNICODE) {
+                    log.warn("Queue table {} stores error text in a character set that does not hold every character, "
+                            + "so those it does not hold are stored as '?'; convert it to utf8mb4 to keep them", tableName);
+                }
                 for (String sql : getCreateIndexSQL()) {
                     try {
                         statement.execute(sql);
@@ -560,7 +593,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
              PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, QueueItemState.DEAD.name());
             statement.setLong(2, System.currentTimeMillis() / 1000);
-            setNullableString(statement, 3, lastError);
+            setErrorText(statement, 3, lastError);
             statement.setString(4, uid);
             boolean updated = statement.executeUpdate() > 0;
             cachedStats = null;
@@ -935,7 +968,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             statement.setInt(4, item.getRetryCount());
             setNullableString(statement, 5, item.getProtocol());
             setNullableString(statement, 6, item.getSessionUid());
-            setNullableString(statement, 7, item.getLastError());
+            setErrorText(statement, 7, item.getLastError());
             statement.setBytes(8, QueuePayloadCodec.serialize(item.getPayload()));
             statement.setString(9, item.getUid());
             return 10;
@@ -954,7 +987,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             statement.setInt(3, item.getRetryCount());
             setNullableString(statement, 4, item.getProtocol());
             setNullableString(statement, 5, item.getSessionUid());
-            setNullableString(statement, 6, item.getLastError());
+            setErrorText(statement, 6, item.getLastError());
             statement.setBytes(7, QueuePayloadCodec.serialize(item.getPayload()));
             statement.setString(8, item.getUid());
             return 9;
@@ -1045,7 +1078,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         statement.setInt(8, item.getRetryCount());
         setNullableString(statement, 9, item.getProtocol());
         setNullableString(statement, 10, item.getSessionUid());
-        setNullableString(statement, 11, item.getLastError());
+        setErrorText(statement, 11, item.getLastError());
         statement.setBytes(12, QueuePayloadCodec.serialize(item.getPayload()));
         setNullableString(statement, 13, nodeId);
     }
@@ -1182,6 +1215,45 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         } else {
             statement.setString(index, value);
         }
+    }
+
+    /**
+     * Binds error text, such as a remote server's reply, in a form both databases store.
+     */
+    private void setErrorText(PreparedStatement statement, int index, String text) throws SQLException {
+        setNullableString(statement, index, storedErrorText(text, errorTextRange));
+    }
+
+    /**
+     * Gets error text in a form a Unicode column of either database stores.
+     *
+     * @see #storedErrorText(String, TextRange)
+     */
+    static String storedErrorText(String text) {
+        return storedErrorText(text, TextRange.UNICODE);
+    }
+
+    /**
+     * Drops the NUL characters PostgreSQL text cannot hold, replaces with {@code ?} those the
+     * column's character set does not hold, and shortens the text to what a MariaDB TEXT column
+     * holds, so a reply carrying any of them does not fail the commit of its outcome.
+     */
+    static String storedErrorText(String text, TextRange range) {
+        if (text == null) {
+            return null;
+        }
+        String stored = text.indexOf('\0') < 0 ? text : text.replace("\0", "");
+        int limit = range == TextRange.BMP ? Character.MAX_VALUE : range == TextRange.ASCII ? 0x7F : Character.MAX_CODE_POINT;
+        if (stored.codePoints().anyMatch(c -> c > limit)) {
+            StringBuilder held = new StringBuilder(stored.length());
+            stored.codePoints().forEach(c -> held.appendCodePoint(c > limit ? '?' : c));
+            stored = held.toString();
+        }
+        if (stored.length() <= MAX_ERROR_LENGTH) {
+            return stored;
+        }
+        int end = Character.isHighSurrogate(stored.charAt(MAX_ERROR_LENGTH - 1)) ? MAX_ERROR_LENGTH - 1 : MAX_ERROR_LENGTH;
+        return stored.substring(0, end);
     }
 
     private String validateTableName(String tableName) {

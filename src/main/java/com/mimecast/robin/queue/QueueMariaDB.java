@@ -5,6 +5,10 @@ import com.mimecast.robin.main.Config;
 import com.zaxxer.hikari.HikariConfig;
 
 import java.io.Serializable;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 
 /**
  * MariaDB implementation of QueueDatabase.
@@ -76,6 +80,33 @@ public class QueueMariaDB<T extends Serializable> extends SQLQueueDatabase<T> {
                 "session_uid VARCHAR(255) NULL, " +
                 "last_error TEXT NULL, " +
                 "data LONGBLOB NOT NULL" +
-                ") ENGINE=InnoDB";
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
+    }
+
+    /**
+     * Reads the character set of the {@code last_error} column, as a table created before Robin
+     * declared utf8mb4 has its database's default, such as latin1.
+     */
+    @Override
+    protected TextRange errorTextRange(Connection connection) throws SQLException {
+        String sql = "SELECT CHARACTER_SET_NAME FROM information_schema.COLUMNS"
+                + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'last_error'";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tableName);
+            try (ResultSet rs = statement.executeQuery()) {
+                return textRange(rs.next() ? rs.getString(1) : null);
+            }
+        }
+    }
+
+    /**
+     * @param charset MariaDB character set, or null when not known.
+     * @return Characters it holds, all of them when not known.
+     */
+    static TextRange textRange(String charset) {
+        if (charset == null || charset.equalsIgnoreCase("utf8mb4")) {
+            return TextRange.UNICODE;
+        }
+        return charset.equalsIgnoreCase("utf8") || charset.equalsIgnoreCase("utf8mb3") ? TextRange.BMP : TextRange.ASCII;
     }
 }
