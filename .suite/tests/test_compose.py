@@ -164,6 +164,29 @@ class ComposeModelTest(unittest.TestCase):
                 production_model(fixture, overrides={"POSTGRES_BACKUP_DIR": ""}, postgres_replica=True)
             self.assertIn("POSTGRES_BACKUP_DIR", refused.exception.stderr)
 
+    def test_production_mounts_files_only_over_files_present_in_read_only_directories(self):
+        # Docker cannot create a mount point inside a read-only bind mount, so a
+        # file mounted into one needs a file of the same name already there.
+        for backend in ("dovecot", "cyrus"):
+            with self.subTest(backend=backend), DockerFixture() as fixture:
+                model = production_model(fixture, backend)
+                suite = fixture.root / ".suite"
+                for name, service in model["services"].items():
+                    binds = [mount for mount in service.get("volumes", []) if mount["type"] == "bind"]
+                    for directory in binds:
+                        if not directory.get("read_only"):
+                            continue
+                        source = Path(directory["source"])
+                        if source.is_relative_to(suite):
+                            source = SUITE / source.relative_to(suite)
+                        if not source.is_dir():
+                            continue
+                        for mount in binds:
+                            if mount["target"].startswith(directory["target"].rstrip("/") + "/"):
+                                inside = mount["target"][len(directory["target"].rstrip("/")) + 1:]
+                                self.assertTrue((source / inside).exists(),
+                                                f"{name}: {mount['target']} has no file to mount over in {source}")
+
     def test_ansible_template_supplies_production_authentication_for_both_backends(self):
         import yaml
         from jinja2 import Environment, StrictUndefined

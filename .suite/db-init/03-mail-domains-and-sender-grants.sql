@@ -1,0 +1,4 @@
+-- New demo databases do not run the managed mail domain migration.
+-- docker-compose.production.yaml mounts migration/001-mail-domains-and-sender-grants.sql
+-- over this file, and Docker can only mount over a file that exists in this
+-- read-only directory.
