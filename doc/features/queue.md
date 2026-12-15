@@ -164,6 +164,16 @@ claim, so the delivered message is removed even if another worker has claimed
 it since. An administrator bounce claims the item the same way; a bounce whose
 claim expired before it was committed reports the item as not ready.
 
+Outcomes are committed in batches. After three failed commits in a row, they
+are committed one at a time, so an outcome the database refuses does not hold
+back the others. An outcome refused alone three times or more, over a minute, while the database
+takes other writes, the other outcomes or, for an outcome with none beside it,
+an extension of its claim, is set aside: it is logged as an error and counted
+as discarded, and its item is delivered again once its claim expires. Nothing
+is set aside while the database takes no write, as while it is down or
+read-only. The claim of an outcome waiting to be
+committed is not extended past `queue.maxDeliverySeconds` after it was taken.
+
 ## Supported Backends
 
 ### MapDB (Default for Production)

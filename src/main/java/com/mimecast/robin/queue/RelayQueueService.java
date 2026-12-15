@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -26,6 +27,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * Queue runtime that continuously dispatches ready work and periodically releases expired claims.
@@ -63,6 +65,12 @@ public class RelayQueueService {
             Config.getServer().getQueue().getLongProperty("outcomeBatchSize", (long) Math.max(1, WORKER_THREADS))
     );
     private static final long OUTCOME_FLUSH_MILLIS = Config.getServer().getQueue().getLongProperty("outcomeFlushMillis", 5L);
+    // Failed flushes in a row after which outcomes are committed one at a time, and failed commits
+    // of one outcome alone, while others commit, after which it is set aside.
+    static final int OUTCOME_COMMIT_ATTEMPTS = 3;
+    // How long an outcome must keep failing alone before it is set aside, so a fault that passes,
+    // as a lock held on its row, does not have its item delivered again.
+    static final long OUTCOME_SET_ASIDE_MILLIS = 60_000L;
 
     private static volatile ScheduledExecutorService scheduler;
     private static volatile ExecutorService dispatcherExecutor;
@@ -182,6 +190,7 @@ public class RelayQueueService {
         RelayDequeue dequeue = new RelayDequeue(queue);
         QueueMutationBatch.Builder<RelaySession> mutationBuilder = QueueMutationBatch.builder();
         List<PendingCleanup> pendingCleanupPaths = new ArrayList<>();
+        CommitFailures commitFailures = new CommitFailures();
         int runningTasks = 0;
         long oldestPendingOutcomeMillis = 0L;
         long lastClaimRenewMillis = 0L;
@@ -213,7 +222,7 @@ public class RelayQueueService {
                 }
 
                 if (shouldFlush(mutationBuilder, oldestPendingOutcomeMillis, runningTasks, nowMillis)) {
-                    if (flushMutations(queue, mutationBuilder, pendingCleanupPaths)) {
+                    if (flushMutations(queue, mutationBuilder, pendingCleanupPaths, commitFailures)) {
                         oldestPendingOutcomeMillis = 0L;
                         progress = true;
                     }
@@ -277,11 +286,11 @@ public class RelayQueueService {
         // Also when the grace ended before the loop saw the node stop.
         stopUnstarted(queue, workerExecutor, Instant.now().getEpochSecond());
         runningTasks = collectFinished(completionService, runningTasks, mutationBuilder, pendingCleanupPaths);
-        flushMutations(queue, mutationBuilder, pendingCleanupPaths);
+        flushMutations(queue, mutationBuilder, pendingCleanupPaths, commitFailures);
         releaseClaims(queue, Instant.now().getEpochSecond());
         // A delivery that finished after the first collection was no longer running when claims were released.
         collectFinished(completionService, runningTasks, mutationBuilder, pendingCleanupPaths);
-        flushMutations(queue, mutationBuilder, pendingCleanupPaths);
+        flushMutations(queue, mutationBuilder, pendingCleanupPaths, commitFailures);
     }
 
     /**
@@ -596,12 +605,15 @@ public class RelayQueueService {
      * <p>A commit that fails may still have been applied, such as when the database's reply is
      * lost, so its outcomes are then found stale when it is tried again. Such an outcome counts as
      * applied when its notifications are queued, or, for a delivered item, when its row is gone.
+     * <p>After {@value #OUTCOME_COMMIT_ATTEMPTS} failed flushes in a row, outcomes are committed one
+     * at a time, so one the database refuses does not hold back the others, nor, once set aside,
+     * later outcomes of its item.
      *
      * @return True when anything was committed or cleaned up.
      */
     static boolean flushMutations(PersistentQueue<RelaySession> relayQueue,
                                   QueueMutationBatch.Builder<RelaySession> mutationBuilder,
-                                  List<PendingCleanup> pendingCleanupPaths) {
+                                  List<PendingCleanup> pendingCleanupPaths, CommitFailures failures) {
         if (mutationBuilder.isEmpty() && pendingCleanupPaths.isEmpty()) {
             return false;
         }
@@ -617,35 +629,25 @@ public class RelayQueueService {
         try {
             while (!mutationBuilder.isEmpty() || !pendingCleanupPaths.isEmpty()) {
                 batch = mutationBuilder.build();
-                Set<String> stale = batch.isEmpty() ? Set.of() : relayQueue.applyMutations(batch);
-                committed += batch.mutations().size();
-                if (!stale.isEmpty()) {
-                    log.warn("Discarded queue outcomes the queue did not apply, their claim expired or the item was set aside: uids={}", stale);
-                    QueueMetrics.incrementDiscardedOutcomes(stale.size());
-                }
-                Set<QueueMutation<RelaySession>> outcomes = Collections.newSetFromMap(new IdentityHashMap<>());
-                outcomes.addAll(batch.mutations());
-                for (var iterator = pendingCleanupPaths.iterator(); iterator.hasNext(); ) {
-                    PendingCleanup cleanup = iterator.next();
-                    if (cleanup.outcome() != null && !outcomes.contains(cleanup.outcome()) && !batch.isEmpty()) {
-                        continue; // Its outcome waits for a following batch.
+                if (failures.failedFlushes >= OUTCOME_COMMIT_ATTEMPTS && !batch.mutations().isEmpty()) {
+                    QueueMutationBatch<RelaySession> failing = batch;
+                    batch = null; // Each part marks its own cleanups when it fails.
+                    int committedAlone = commitAlone(relayQueue, mutationBuilder, pendingCleanupPaths, failing, failures);
+                    committed += committedAlone;
+                    flushed |= committedAlone > 0 || !failing.newItems().isEmpty();
+                    if (failing.mutations().stream().anyMatch(failures.failedAlone::containsKey)) {
+                        return flushed; // Tried alone again at the next flush.
                     }
-                    if (cleanup.outcome() != null && (batch.isEmpty() || stale.contains(cleanup.outcome().item().getUid()))) {
-                        // The item may be claimed again, or was set aside, and still needs its files.
-                        // The discarded outcome's notifications were not queued.
-                        deletePaths(cleanup.uncertain() ? uncertainCleanupPaths(relayQueue, cleanup)
-                                : cleanup.notificationPaths());
-                    } else {
-                        deletePaths(cleanup.paths());
-                    }
-                    iterator.remove();
+                    continue;
                 }
-                mutationBuilder.remove(batch);
+                committed += commit(relayQueue, mutationBuilder, pendingCleanupPaths, batch, failures);
                 batch = null;
                 flushed = true;
             }
+            failures.failedFlushes = 0;
             return flushed;
         } catch (Exception e) {
+            failures.failedFlushes++;
             log.error("RelayQueueService commit error: {}", e.getMessage(), e);
             if (batch != null) {
                 markUncertain(batch, pendingCleanupPaths);
@@ -655,6 +657,142 @@ public class RelayQueueService {
             currentOutcomeQueueDepth = mutationBuilder.size();
             lastMutationBatchSize = committed;
             lastMutationCommitDurationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+        }
+    }
+
+    /**
+     * Commits one batch, then removes the files of its committed outcomes, and of its discarded
+     * ones those the item no longer needs.
+     *
+     * @return Outcomes committed.
+     */
+    private static int commit(PersistentQueue<RelaySession> relayQueue,
+                              QueueMutationBatch.Builder<RelaySession> mutationBuilder,
+                              List<PendingCleanup> pendingCleanupPaths, QueueMutationBatch<RelaySession> batch,
+                              CommitFailures failures) {
+        Set<String> stale = batch.isEmpty() ? Set.of() : relayQueue.applyMutations(batch);
+        if (!stale.isEmpty()) {
+            log.warn("Discarded queue outcomes the queue did not apply, their claim expired or the item was set aside: uids={}", stale);
+            QueueMetrics.incrementDiscardedOutcomes(stale.size());
+        }
+        Set<QueueMutation<RelaySession>> outcomes = Collections.newSetFromMap(new IdentityHashMap<>());
+        outcomes.addAll(batch.mutations());
+        for (var iterator = pendingCleanupPaths.iterator(); iterator.hasNext(); ) {
+            PendingCleanup cleanup = iterator.next();
+            if (cleanup.outcome() != null && !outcomes.contains(cleanup.outcome()) && !batch.isEmpty()) {
+                continue; // Its outcome waits for a following batch.
+            }
+            if (cleanup.outcome() != null && (batch.isEmpty() || stale.contains(cleanup.outcome().item().getUid()))) {
+                // The item may be claimed again, or was set aside, and still needs its files.
+                // The discarded outcome's notifications were not queued.
+                deletePaths(cleanup.uncertain() ? uncertainCleanupPaths(relayQueue, cleanup)
+                        : cleanup.notificationPaths());
+            } else {
+                deletePaths(cleanup.paths());
+            }
+            iterator.remove();
+        }
+        mutationBuilder.remove(batch);
+        batch.mutations().forEach(failures.failedAlone::remove);
+        return batch.mutations().size();
+    }
+
+    /**
+     * Commits a batch that keeps failing one part at a time, its new items first, so an outcome
+     * the database refuses does not hold back the others. An outcome that fails alone while the
+     * database takes other writes, {@value #OUTCOME_COMMIT_ATTEMPTS} times or more over as many
+     * flushes and {@value #OUTCOME_SET_ASIDE_MILLIS} ms, is set aside. Those writes are the other
+     * parts or, when none commits, as for an outcome alone in its batch, an extension of a failed
+     * outcome's claim to when it already ends.
+     *
+     * @return Outcomes committed.
+     * @throws RuntimeException When the database takes no write, as when it is down or read-only,
+     *                          so no outcome is blamed.
+     */
+    private static int commitAlone(PersistentQueue<RelaySession> relayQueue,
+                                   QueueMutationBatch.Builder<RelaySession> mutationBuilder,
+                                   List<PendingCleanup> pendingCleanupPaths, QueueMutationBatch<RelaySession> batch,
+                                   CommitFailures failures) {
+        boolean anyCommitted = false;
+        if (!batch.newItems().isEmpty()) {
+            // New items failing alone are no outcome's fault, so this flush fails.
+            commit(relayQueue, mutationBuilder, pendingCleanupPaths,
+                    new QueueMutationBatch<>(List.of(), batch.newItems()), failures);
+            anyCommitted = true;
+        }
+        int committed = 0;
+        List<QueueMutation<RelaySession>> failed = new ArrayList<>();
+        RuntimeException failure = null;
+        for (QueueMutation<RelaySession> outcome : batch.mutations()) {
+            QueueMutationBatch<RelaySession> part = new QueueMutationBatch<>(List.of(outcome), List.of());
+            try {
+                committed += commit(relayQueue, mutationBuilder, pendingCleanupPaths, part, failures);
+                anyCommitted = true;
+            } catch (RuntimeException e) {
+                markUncertain(part, pendingCleanupPaths);
+                failed.add(outcome);
+                failure = e;
+                if (!anyCommitted) {
+                    // Reading the item tells a database that is down, which fails this flush, from one
+                    // that refuses this outcome.
+                    relayQueue.getByUID(outcome.item().getUid());
+                }
+            }
+        }
+        if (!anyCommitted && !takesWrites(relayQueue, failed)) {
+            throw failure;
+        }
+        for (QueueMutation<RelaySession> outcome : failed) {
+            if (failures.keepsFailingAlone(outcome)) {
+                setAside(relayQueue, mutationBuilder, pendingCleanupPaths, outcome, failures);
+            }
+        }
+        return committed;
+    }
+
+    /**
+     * Checks whether the queue takes a write while it refuses these outcomes, by extending the
+     * claim of the first that holds one to when it already ends.
+     */
+    private static boolean takesWrites(PersistentQueue<RelaySession> relayQueue,
+                                       List<QueueMutation<RelaySession>> outcomes) {
+        for (QueueMutation<RelaySession> outcome : outcomes) {
+            QueueItem<RelaySession> item = outcome.item();
+            if (item.hasHeldClaim()) {
+                try {
+                    // Answered either way, even when the claim is no longer held.
+                    relayQueue.extendClaim(item, item.getHeldClaimUntilEpochSeconds());
+                    return true;
+                } catch (RuntimeException e) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Discards an outcome the database keeps refusing while it takes other writes. Its claim is no
+     * longer extended, so once it expires the item is delivered again; the notifications that went
+     * with the outcome are not queued.
+     */
+    private static void setAside(PersistentQueue<RelaySession> relayQueue,
+                                 QueueMutationBatch.Builder<RelaySession> mutationBuilder,
+                                 List<PendingCleanup> pendingCleanupPaths, QueueMutation<RelaySession> outcome,
+                                 CommitFailures failures) {
+        mutationBuilder.remove(new QueueMutationBatch<>(List.of(outcome), List.of()));
+        failures.failedAlone.remove(outcome);
+        log.error("Queue outcome set aside after its commit kept failing for {} s while the queue took other writes, the item is delivered again once its claim expires: uid={}",
+                TimeUnit.MILLISECONDS.toSeconds(OUTCOME_SET_ASIDE_MILLIS), outcome.item().getUid());
+        QueueMetrics.incrementDiscardedOutcomes(1);
+        for (var iterator = pendingCleanupPaths.iterator(); iterator.hasNext(); ) {
+            PendingCleanup cleanup = iterator.next();
+            if (cleanup.outcome() == outcome) {
+                // A failed commit may still have been applied.
+                deletePaths(cleanup.uncertain() ? uncertainCleanupPaths(relayQueue, cleanup)
+                        : cleanup.notificationPaths());
+                iterator.remove();
+            }
         }
     }
 
@@ -679,13 +817,63 @@ public class RelayQueueService {
         QueueMutation<RelaySession> outcome = cleanup.outcome();
         try {
             boolean applied = outcome.derivedItems().isEmpty()
-                    ? outcome.type() == QueueMutationType.ACK && relayQueue.getByUID(outcome.item().getUid()) == null
+                    ? isStoredAsLeftBy(outcome, relayQueue.getByUID(outcome.item().getUid()))
                     : outcome.derivedItems().stream().anyMatch(item -> relayQueue.getByUID(item.getUID()) != null);
             return applied ? cleanup.paths() : cleanup.notificationPaths();
         } catch (RuntimeException e) {
             log.warn("Kept the files of queue item {}, not knowing whether its outcome was applied: {}",
                     outcome.item().getUid(), e.getMessage());
             return List.of();
+        }
+    }
+
+    /**
+     * Checks whether an item is stored as an outcome leaves it: removed, dead with the outcome's
+     * error, or ready at the time the outcome tries it again.
+     *
+     * @param stored The item as stored, or null when it is not.
+     */
+    private static boolean isStoredAsLeftBy(QueueMutation<RelaySession> outcome, QueueItem<RelaySession> stored) {
+        return switch (outcome.type()) {
+            case ACK -> stored == null;
+            case DEAD -> stored != null && stored.getState() == QueueItemState.DEAD
+                    && Objects.equals(stored.getLastError(), outcome.lastError());
+            case RESCHEDULE -> stored != null && stored.getState() == QueueItemState.READY
+                    && stored.getNextAttemptAtEpochSeconds() == outcome.nextAttemptAtEpochSeconds();
+        };
+    }
+
+    /**
+     * Failed commits of pending outcomes, kept by the dispatcher between flushes.
+     */
+    static final class CommitFailures {
+        private final LongSupplier clock;
+        private int failedFlushes;
+        // Outcomes that failed alone while others committed: how often, and since when.
+        private final Map<QueueMutation<RelaySession>, AloneFailures> failedAlone = new IdentityHashMap<>();
+
+        CommitFailures() {
+            this(System::currentTimeMillis);
+        }
+
+        CommitFailures(LongSupplier clock) {
+            this.clock = clock;
+        }
+
+        /**
+         * Counts a commit of an outcome that failed alone.
+         *
+         * @return True once it failed {@value #OUTCOME_COMMIT_ATTEMPTS} times or more, the first
+         * {@value #OUTCOME_SET_ASIDE_MILLIS} ms ago or longer.
+         */
+        boolean keepsFailingAlone(QueueMutation<RelaySession> outcome) {
+            long now = clock.getAsLong();
+            AloneFailures failed = failedAlone.merge(outcome, new AloneFailures(1, now),
+                    (known, first) -> new AloneFailures(known.count() + 1, known.sinceMillis()));
+            return failed.count() >= OUTCOME_COMMIT_ATTEMPTS && now - failed.sinceMillis() >= OUTCOME_SET_ASIDE_MILLIS;
+        }
+
+        private record AloneFailures(int count, long sinceMillis) {
         }
     }
 
