@@ -112,6 +112,7 @@ public class QueueOperationsHandler {
 
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("nodeId", queue.getNodeId());
+            response.put("queueId", queue.getQueueId());
             response.put("backend", queue.getBackendName());
             response.put("claimTimeoutSeconds", RelayQueueService.getClaimTimeoutSeconds());
             response.put("counts", counts);

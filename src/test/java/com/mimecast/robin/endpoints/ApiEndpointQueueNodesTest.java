@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
@@ -83,6 +84,8 @@ class ApiEndpointQueueNodesTest {
                 .uri(URI.create(BASE_URL + "/client/queue/info")).GET().build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, info.statusCode());
         assertEquals("node-a", json(info.body()).get("nodeId"));
+        assertNotNull(database.getQueueId());
+        assertEquals(database.getQueueId(), json(info.body()).get("queueId"));
 
         HttpResponse<String> list = httpClient.send(HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/client/queue/list?node=node-b"))

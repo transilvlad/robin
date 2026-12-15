@@ -185,6 +185,13 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
         return database.getNodeId();
     }
 
+    /**
+     * ID of the queue, the same on every node sharing it, or null when it cannot be read.
+     */
+    public String getQueueId() {
+        return database.getQueueId();
+    }
+
     public boolean isEmpty() {
         return size() == 0;
     }

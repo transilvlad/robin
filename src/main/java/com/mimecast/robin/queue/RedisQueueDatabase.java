@@ -19,6 +19,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Redis-backed scheduled work queue.
@@ -33,6 +35,8 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     private final String host;
     private final int port;
     private final String queueKey;
+    // Set while reading the queue ID fails, so the failure is logged once.
+    private final AtomicBoolean queueIdFailing = new AtomicBoolean();
 
     public RedisQueueDatabase() {
         BasicConfig queueConfig = Config.getServer().getQueue();
@@ -509,6 +513,28 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
         return "Redis";
     }
 
+    /**
+     * Reads the ID kept under the queue's keys, storing a new one when there is none; nodes
+     * starting together store only the first.
+     */
+    @Override
+    public String getQueueId() {
+        try (Jedis jedis = jedisPool.getResource()) {
+            String id = jedis.get(idKey());
+            if (id == null) {
+                jedis.setnx(idKey(), UUID.randomUUID().toString());
+                id = jedis.get(idKey());
+            }
+            queueIdFailing.set(false);
+            return id;
+        } catch (Exception e) {
+            if (!queueIdFailing.getAndSet(true)) {
+                log.warn("Queue ID not read: {}", e.getMessage());
+            }
+            return null;
+        }
+    }
+
     @Override
     public void close() {
         if (jedisPool != null && !jedisPool.isClosed()) {
@@ -618,5 +644,9 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
 
     private String deadKey() {
         return queueKey + ":dead";
+    }
+
+    private String idKey() {
+        return queueKey + ":id";
     }
 }

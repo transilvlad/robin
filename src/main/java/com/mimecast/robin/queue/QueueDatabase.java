@@ -189,4 +189,15 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
     default String getNodeId() {
         return null;
     }
+
+    /**
+     * ID of the queue, the same on every node sharing it, so nodes on one queue can be told apart
+     * from nodes on another. Backends keep it with the queue, creating it when first asked.
+     * <p>Never throws: a queue that cannot keep or read its ID returns null.
+     *
+     * @return The ID, or null when it cannot be read.
+     */
+    default String getQueueId() {
+        return null;
+    }
 }

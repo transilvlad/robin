@@ -116,9 +116,47 @@ class QueueMetricsTest {
         assertDoesNotThrow(() -> {
             QueueMetrics.incrementLostClaim();
             QueueMetrics.recordRows(List.of(new QueueOwnerCount("node-a", QueueItemState.READY, 4)));
+            QueueMetrics.recordQueueId("queue-1");
         });
         assertNull(testRegistry.find("robin.queue.claim.lost").counter());
         assertNull(testRegistry.find("robin.queue.rows").gauge());
+        assertNull(testRegistry.find("robin.queue.info").gauge());
+    }
+
+    @Test
+    void theQueueIdIsGaugedAsOneTaggedWithIt() {
+        QueueMetrics.recordQueueId("5f0c2a3e-9b1d-4c7e-8a2f-3d6b9e1c4a70");
+
+        assertEquals(1.0, testRegistry.get("robin.queue.info")
+                .tag("queue", "5f0c2a3e-9b1d-4c7e-8a2f-3d6b9e1c4a70").gauge().value());
+        assertTrue(testRegistry.scrape().contains("robin_queue_info{queue=\"5f0c2a3e-9b1d-4c7e-8a2f-3d6b9e1c4a70\"} 1"),
+                testRegistry.scrape());
+    }
+
+    @Test
+    void aNewQueueIdReplacesTheLastOneAndAnUnreadOneKeepsIt() {
+        QueueMetrics.recordQueueId("queue-1");
+        QueueMetrics.recordQueueId(null);
+
+        assertEquals(1.0, testRegistry.get("robin.queue.info").tag("queue", "queue-1").gauge().value(),
+                "A queue that could not be read keeps the ID last read");
+
+        QueueMetrics.recordQueueId("queue-2");
+
+        assertNull(testRegistry.find("robin.queue.info").tag("queue", "queue-1").gauge());
+        assertEquals(1, testRegistry.find("robin.queue.info").gauges().size());
+        assertEquals(1.0, testRegistry.get("robin.queue.info").tag("queue", "queue-2").gauge().value());
+    }
+
+    @Test
+    void theQueueIdFollowsARegistryRegisteredLater() {
+        QueueMetrics.recordQueueId("queue-1");
+
+        testRegistry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        MetricsRegistry.register(testRegistry, null);
+        QueueMetrics.recordQueueId("queue-1");
+
+        assertEquals(1.0, testRegistry.get("robin.queue.info").tag("queue", "queue-1").gauge().value());
     }
 
     @Test

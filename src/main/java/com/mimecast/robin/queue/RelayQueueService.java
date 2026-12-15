@@ -139,11 +139,7 @@ public class RelayQueueService {
                 log.error("RelayQueueService housekeeping error: {}", e.getMessage(), e);
             }
             // Recorded even when storage checks fail, when the counts matter most.
-            try {
-                QueueMetrics.recordRows(queue.countByOwner());
-            } catch (Exception e) {
-                log.error("Queue rows not counted: {}", e.getMessage());
-            }
+            reportQueue(queue);
             // Hourly, and even when storage is short of space, which it frees.
             long now = Instant.now().getEpochSecond();
             if (FILE_SWEEP && now >= nextFileSweepEpochSeconds) {
@@ -365,6 +361,23 @@ public class RelayQueueService {
             }
             return Optional.of(new RelayQueueWorkResult(limits.defer(item, now, maximumAge,
                     "Queue worker capacity unavailable"), List.of(), List.of()));
+        }
+    }
+
+    /**
+     * Gauges the queue's rows by owner and its ID, during housekeeping.
+     * <p>Neither stops housekeeping when the queue does not answer.
+     */
+    static void reportQueue(PersistentQueue<RelaySession> relayQueue) {
+        try {
+            QueueMetrics.recordRows(relayQueue.countByOwner());
+        } catch (Exception e) {
+            log.error("Queue rows not counted: {}", e.getMessage());
+        }
+        try {
+            QueueMetrics.recordQueueId(relayQueue.getQueueId());
+        } catch (Exception e) {
+            log.error("Queue ID not recorded: {}", e.getMessage());
         }
     }
 

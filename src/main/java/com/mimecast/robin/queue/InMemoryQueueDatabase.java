@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 
 /**
  * In-memory scheduled work queue used in tests.
@@ -21,6 +22,8 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
     private final NavigableMap<IndexKey, String> createdIndex = new TreeMap<>();
     private final NavigableMap<IndexKey, String> readyIndex = new TreeMap<>();
     private final NavigableMap<IndexKey, String> claimedIndex = new TreeMap<>();
+    // The queue lives as long as this instance, and so does its ID.
+    private final String queueId = UUID.randomUUID().toString();
 
     @Override
     public synchronized void initialize() {
@@ -255,6 +258,11 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
     @Override
     public String getBackendName() {
         return "InMemory";
+    }
+
+    @Override
+    public String getQueueId() {
+        return queueId;
     }
 
     @Override

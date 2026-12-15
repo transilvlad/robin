@@ -17,12 +17,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Relay queue Micrometer metrics.
  *
  * <p>Counts the claims and outcomes the dispatcher loses or gives up, and gauges the queue rows
- * each node owns.
+ * each node owns and the ID of the queue, which nodes sharing it report alike.
  * <p>Uses a composite registry to write metrics to both Prometheus and Graphite simultaneously.
  */
 public final class QueueMetrics {
@@ -34,6 +35,7 @@ public final class QueueMetrics {
     public static final String UNOWNED_NODE = "none";
 
     private static final String ROWS = "robin.queue.rows";
+    private static final String INFO = "robin.queue.info";
 
     /**
      * Counted queue events.
@@ -58,6 +60,8 @@ public final class QueueMetrics {
 
     // Gauge values by node and state, kept for the life of the process.
     private static final Map<List<String>, AtomicLong> rows = new ConcurrentHashMap<>();
+    // ID of the queue last recorded.
+    private static final AtomicReference<String> queueId = new AtomicReference<>();
 
     /**
      * Private constructor for utility class.
@@ -178,6 +182,40 @@ public final class QueueMetrics {
         }
     }
 
+    /**
+     * Records the ID of the queue as a gauge of 1 tagged with it, so the rows a node reports can be
+     * matched to the queue they count: nodes reporting the same ID share a queue.
+     * <p>A null ID, as when the queue could not be read, leaves the last one recorded; a new ID
+     * replaces it.
+     *
+     * @param id Queue ID from {@code PersistentQueue.getQueueId()}.
+     */
+    public static void recordQueueId(String id) {
+        if (id == null) {
+            return;
+        }
+        try {
+            MeterRegistry registry = MetricsRegistry.getCompositeRegistry();
+            if (registry == null) {
+                return;
+            }
+            String previous = queueId.getAndSet(id);
+            if (previous != null && !previous.equals(id)) {
+                Gauge gauge = registry.find(INFO).tag("queue", previous).gauge();
+                if (gauge != null) {
+                    registry.remove(gauge);
+                }
+            }
+            Gauge.builder(INFO, () -> 1)
+                    .description("Queue this node uses, tagged with its ID; nodes sharing a queue report the same ID")
+                    .tag("queue", id)
+                    .strongReference(true)
+                    .register(registry);
+        } catch (Exception e) {
+            log.warn("Failed to record queue ID: {}", e.getMessage());
+        }
+    }
+
     private static void increment(Event event, double amount) {
         try {
             MeterRegistry registry = MetricsRegistry.getCompositeRegistry();
@@ -194,9 +232,10 @@ public final class QueueMetrics {
     }
 
     /**
-     * Forget the recorded rows (for testing purposes).
+     * Forget the recorded rows and queue ID (for testing purposes).
      */
     static void resetRows() {
         rows.clear();
+        queueId.set(null);
     }
 }

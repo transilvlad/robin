@@ -398,8 +398,9 @@ Endpoints
 
 - **`GET /client/queue/info`** — Describes the queue this node uses.
   - Response: `application/json; charset=utf-8`
-  - Returns the node ID (`null` when rows are not scoped to a node), the backend, the claim
-    timeout and the item counts of the whole queue
+  - Returns the node ID (`null` when rows are not scoped to a node), the queue ID (`queueId`,
+    the same on every node sharing the queue), the backend, the claim timeout and the item
+    counts of the whole queue
 
 - **`GET /client/queue/list`** — Lists all items currently in the relay queue.
   - Filters: `state`, `protocol`, `retryMin`, `retryMax`, `node` (the owning node) and `unowned=true` (no owner)

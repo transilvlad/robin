@@ -265,6 +265,7 @@ they own.
 ```json
 {
   "nodeId": "mta-1",
+  "queueId": "5f0c2a3e-9b1d-4c7e-8a2f-3d6b9e1c4a70",
   "backend": "PostgreSQL",
   "claimTimeoutSeconds": 300,
   "counts": {"ready": 10, "claimed": 2, "dead": 1, "active": 12},
@@ -273,9 +274,12 @@ they own.
 }
 ```
 
-`nodeId` is `null` unless `queue.nodeId` is set on a MariaDB or PostgreSQL queue. The
-backend is one of `InMemory`, `MapDB`, `Redis`, `MariaDB` or `PostgreSQL`. Counts cover
-the whole queue, which several nodes may share.
+`nodeId` is `null` unless `queue.nodeId` is set on a MariaDB or PostgreSQL queue.
+`queueId` is the same on every node sharing the queue, so nodes on one queue can be told
+from nodes on another; it is `null` when the queue cannot keep one (see
+[Queue ID](../features/queue.md#queue-id)). The backend is one of `InMemory`, `MapDB`,
+`Redis`, `MariaDB` or `PostgreSQL`. Counts cover the whole queue, which several nodes may
+share.
 
 ### 3.6 Adopt a retired node's queue
 

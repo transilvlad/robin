@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
+import redis.clients.jedis.Jedis;
 
 import java.time.Instant;
 import java.util.List;
@@ -16,6 +17,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -328,6 +330,35 @@ class RedisQueueDatabaseTest {
                 .map(QueueItem::getUid).toList());
         assertEquals(1, database.stats().claimedCount());
         assertEquals(0, database.stats().readyCount());
+    }
+
+    @Test
+    void nodesSharingTheQueueKeyReportOneQueueId() {
+        RedisQueueDatabase<RelaySession> other = new RedisQueueDatabase<>();
+        other.initialize();
+        try (Jedis jedis = new Jedis("localhost", 6379)) {
+            jedis.del("robin:queue:id");
+            String id = database.getQueueId();
+
+            assertNotNull(id);
+            assertEquals(id, other.getQueueId());
+            database.clear();
+            assertEquals(id, database.getQueueId(), "Clearing the queue keeps its ID");
+
+            jedis.del("robin:queue:id");
+            String renewed = other.getQueueId();
+            assertNotEquals(id, renewed, "A deleted ID is replaced");
+            assertEquals(renewed, database.getQueueId(), "Every node follows the new ID");
+        } finally {
+            other.close();
+        }
+    }
+
+    @Test
+    void aQueueThatCannotBeReachedReportsNoQueueId() {
+        database.close();
+
+        assertNull(database.getQueueId());
     }
 
     private RelaySession relaySession(String sessionUid) {

@@ -408,6 +408,31 @@ a node's ID, `GET /client/queue/list?node=<id>` lists a node's rows, and
 `GET /client/queue/list?unowned=true` the rows no node owns; both list ready and
 claimed rows unless `state=READY,CLAIMED,DEAD` asks for dead rows too.
 
+### Queue ID
+
+Every queue has an ID, reported alike by every node using it, so an
+administration tool can tell the nodes sharing a queue from nodes running their
+own: `GET /client/queue/info` returns it as `queueId`, and the
+`robin_queue_info{queue}` gauge carries it next to the queue's rows.
+
+- MariaDB and PostgreSQL keep it in a `<tableName>_info` table, which Robin
+  creates next to the queue table the first time it is asked for the ID. Nodes
+  starting together store one ID between them.
+- Redis keeps it under `<queueKey>:id`, and MapDB in its queue file.
+- The in-memory queue gets a new ID each time it starts.
+
+A database user that cannot create the table still starts Robin, which then
+logs a warning and reports no ID. Create the table for it, with the queue
+table's name:
+
+```sql
+CREATE TABLE robin_queue_info (name VARCHAR(64) NOT NULL PRIMARY KEY, value VARCHAR(255) NOT NULL);
+```
+
+and grant the user `SELECT` and `INSERT` on it. A database restored from another
+queue's backup keeps that queue's ID; delete its `queue_id` row to give it a new
+one, which every node reads at its next housekeeping.
+
 ### Queue metrics
 
 Each node publishes these on `/metrics/prometheus` and to Graphite:
@@ -415,6 +440,7 @@ Each node publishes these on `/metrics/prometheus` and to Graphite:
 | Metric | Meaning |
 |--------|---------|
 | `robin_queue_rows{node,state}` | Rows by owning node and state (`ready`, `claimed`, `dead`), counted during housekeeping across every node sharing the queue; rows no node owns have `node="none"`. A node left with no rows is shown at `0` once, then removed. |
+| `robin_queue_info{queue}` | `1`, tagged with the [ID](#queue-id) of the queue the node uses, read during housekeeping. Nodes reporting the same ID share a queue. |
 | `robin_queue_outcome_discarded_total` | Delivery outcomes not applied because their claim expired or the item was set aside. |
 | `robin_queue_claim_lost_total` | Claims that expired while their item was being delivered; the item may be delivered twice. |
 | `robin_queue_delivery_overdue_total` | Deliveries still running after `maxDeliverySeconds`, whose claim is no longer extended. |
@@ -422,8 +448,8 @@ Each node publishes these on `/metrics/prometheus` and to Graphite:
 | `robin_queue_claim_renewal_error_total` | Claim extensions the backend failed. |
 | `robin_queue_claim_released_total` | Expired claims released by housekeeping, and claims a stopping node released. |
 
-Every node sharing a table reports the same rows, so aggregate them with `max`,
-not `sum`. Rows owned by a node that no longer runs show which rows to adopt.
+Every node sharing a table reports the same rows, so aggregate them with `max`
+over the nodes reporting one queue ID, not `sum`. Rows owned by a node that no longer runs show which rows to adopt.
 Backends that do not record owners report every row under `node="none"`.
 
 ## Backend Selection Priority

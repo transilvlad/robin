@@ -140,6 +140,7 @@ Robin exposes the following custom SMTP, storage and queue metrics:
 
 ### Queue Metrics
 - `robin_queue_rows` - Queue rows, tagged by owning `node` (`none` for rows no node owns) and `state`
+- `robin_queue_info` - 1, tagged with the ID of the `queue` the node uses; nodes reporting the same ID share a queue
 - `robin_queue_outcome_discarded` - Delivery outcomes the queue did not apply, their claim expired or the item was set aside
 - `robin_queue_claim_lost` - Queue claims that expired while their item was being delivered
 - `robin_queue_delivery_overdue` - Deliveries still running after `queue.maxDeliverySeconds`, whose claim is no longer extended

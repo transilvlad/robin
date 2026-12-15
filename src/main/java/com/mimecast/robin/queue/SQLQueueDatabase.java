@@ -22,6 +22,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * SQL-backed scheduled work queue.
@@ -57,6 +59,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     private static final int UID_LOOKUP_BATCH = 500;
     // Characters of error text stored; a MariaDB TEXT column holds 65,535 bytes, up to 4 per character.
     private static final int MAX_ERROR_LENGTH = 16_000;
+    // Row of the queue's info table holding its ID.
+    private static final String QUEUE_ID = "queue_id";
 
     /**
      * Matches a row only while it is still claimed under the claim a worker holds.
@@ -67,6 +71,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     private volatile CachedStats cachedStats;
+    // Set while reading the queue ID fails, so the failure is logged once.
+    private final AtomicBoolean queueIdFailing = new AtomicBoolean();
 
     protected SQLQueueDatabase(DBConfig config) {
         this.jdbcUrl = config.jdbcUrl;
@@ -288,6 +294,10 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
 
     private static boolean isMissingColumn(SQLException e) {
         return "42703".equals(e.getSQLState()) || "42S22".equals(e.getSQLState());
+    }
+
+    private static boolean isMissingTable(SQLException e) {
+        return "42P01".equals(e.getSQLState()) || "42S02".equals(e.getSQLState());
     }
 
     /**
@@ -852,6 +862,92 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     @Override
     public String getNodeId() {
         return nodeId;
+    }
+
+    /**
+     * Reads the ID kept in the queue's info table, {@code <tableName>_info}, creating the table and
+     * the ID when missing. Nodes starting together store only the first ID, and every node reads
+     * it again each time, so all follow the table they use.
+     */
+    @Override
+    public String getQueueId() {
+        try (Connection connection = dataSource.getConnection()) {
+            String id = readQueueId(connection);
+            if (id == null) {
+                id = storeQueueId(connection);
+            }
+            queueIdFailing.set(false);
+            return id;
+        } catch (SQLException | RuntimeException e) {
+            if (!queueIdFailing.getAndSet(true)) {
+                log.warn("Queue ID not read from {}: {}", infoTable(), e.getMessage());
+            }
+            return null;
+        }
+    }
+
+    private String infoTable() {
+        return tableName + "_info";
+    }
+
+    /**
+     * @return The stored ID, or null when the info table or its ID row is missing.
+     */
+    private String readQueueId(Connection connection) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT value FROM " + infoTable() + " WHERE name = ?")) {
+            statement.setString(1, QUEUE_ID);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        } catch (SQLException e) {
+            if (!isMissingTable(e)) {
+                throw e;
+            }
+            if (!connection.getAutoCommit()) {
+                connection.rollback();
+            }
+            return null;
+        }
+    }
+
+    /**
+     * Creates the info table if missing and stores a new ID, then reads back whichever ID was
+     * stored: another node starting at the same time may have stored one first.
+     */
+    private String storeQueueId(Connection connection) throws SQLException {
+        SQLException failure = null;
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE IF NOT EXISTS " + infoTable()
+                    + " (name VARCHAR(64) NOT NULL PRIMARY KEY, value VARCHAR(255) NOT NULL)");
+        } catch (SQLException e) {
+            failure = e;
+        }
+        boolean stored = false;
+        String id = UUID.randomUUID().toString();
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO " + infoTable() + " (name, value) VALUES (?, ?)")) {
+            statement.setString(1, QUEUE_ID);
+            statement.setString(2, id);
+            stored = statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            if (failure == null) {
+                failure = e;
+            } else {
+                failure.addSuppressed(e);
+            }
+        }
+        if (failure != null && !connection.getAutoCommit()) {
+            connection.rollback();
+        }
+        String read = readQueueId(connection);
+        if (read == null) {
+            throw failure != null ? failure : new SQLException("No queue ID stored in " + infoTable());
+        }
+        if (stored && read.equals(id)) {
+            log.info("Stored queue ID {} in {}", id, infoTable());
+        }
+        return read;
     }
 
     @Override

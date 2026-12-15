@@ -16,6 +16,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * MapDB-backed scheduled work queue.
@@ -34,6 +35,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     private BTreeMap<String, String> readyIndex;
     private BTreeMap<String, String> claimedIndex;
     private Atomic.Long deadCount;
+    private Atomic.String queueId;
     private final boolean validateOnStartup;
     private final int maxValidationEntries;
     private final Set<String> quarantinedUids = new HashSet<>();
@@ -74,6 +76,9 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
             this.readyIndex = db.treeMap("queue_ready_index", Serializer.STRING, Serializer.STRING).createOrOpen();
             this.claimedIndex = db.treeMap("queue_claimed_index", Serializer.STRING, Serializer.STRING).createOrOpen();
             this.deadCount = db.atomicLong("queue_dead_count").createOrOpen();
+            // Kept in the file, so the queue keeps its ID across restarts.
+            this.queueId = db.atomicString("queue_id", UUID.randomUUID().toString()).createOrOpen();
+            commit();
 
             if (validateOnStartup) {
                 validateIntegrity();
@@ -365,6 +370,11 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     @Override
     public String getBackendName() {
         return "MapDB";
+    }
+
+    @Override
+    public synchronized String getQueueId() {
+        return queueId != null && db != null && !db.isClosed() ? queueId.get() : null;
     }
 
     @Override
