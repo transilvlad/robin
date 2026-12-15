@@ -106,14 +106,12 @@ public class QueueFactory {
 
     /**
      * Initializes the selected queue and warns when its configuration asks for what it ignores.
+     * <p>A missing node ID is checked by the relay queue service, at start and during housekeeping.
      */
     private static <T extends java.io.Serializable> QueueDatabase<T> initialize(QueueDatabase<T> database,
                                                                                BasicConfig queueConfig) {
         database.initialize();
         String warning = ignoredNodeId(queueConfig.getStringProperty("nodeId", ""), database);
-        if (warning == null) {
-            warning = missingNodeId(database);
-        }
         if (warning != null) {
             log.warn(warning);
         }
@@ -126,17 +124,10 @@ public class QueueFactory {
      * their message files are only on this node.
      *
      * @return The warning, or null when the node ID is set or no node owns a row.
+     * @throws RuntimeException When the queue does not answer.
      */
     static String missingNodeId(QueueDatabase<?> database) {
-        if (database.getNodeId() != null || !(database instanceof SQLQueueDatabase<?> sql)) {
-            return null;
-        }
-        try {
-            if (!sql.hasNodeOwnedRows()) {
-                return null;
-            }
-        } catch (RuntimeException e) {
-            log.warn("Queue row owners not checked: {}", e.getMessage());
+        if (database.getNodeId() != null || !(database instanceof SQLQueueDatabase<?> sql) || !sql.hasNodeOwnedRows()) {
             return null;
         }
         return "queue.nodeId is not set, but other nodes own rows of this " + database.getBackendName()

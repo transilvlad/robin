@@ -186,6 +186,16 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
     }
 
     /**
+     * Explains a missing node ID on a MariaDB or PostgreSQL queue other nodes own rows of.
+     *
+     * @return The warning, or null when the node ID is set or no node owns a row.
+     * @throws RuntimeException When the queue does not answer.
+     */
+    public String missingNodeId() {
+        return QueueFactory.missingNodeId(database);
+    }
+
+    /**
      * ID of the queue, the same on every node sharing it, or null when it cannot be read.
      */
     public String getQueueId() {

@@ -93,6 +93,8 @@ public class RelayQueueService {
     private static volatile int currentOutcomeQueueDepth = 0;
     private static volatile int currentInFlight = 0;
     private static volatile int lastMutationBatchSize = 0;
+    // Warning last logged about this node's missing node ID, so each is logged once.
+    private static volatile String missingNodeIdWarning;
     private static volatile long lastMutationCommitDurationMillis = 0L;
 
     public static synchronized void run() {
@@ -103,6 +105,7 @@ public class RelayQueueService {
         RetryScheduler.validateConfiguration();
         destinations = DestinationConcurrency.fromConfig(WORKER_THREADS);
         queue = PersistentQueue.getInstance();
+        checkNodeId(queue);
         workerExecutor = new ThreadPoolExecutor(
                 WORKER_THREADS,
                 WORKER_THREADS,
@@ -365,8 +368,9 @@ public class RelayQueueService {
     }
 
     /**
-     * Gauges the queue's rows by owner and its ID, during housekeeping.
-     * <p>Neither stops housekeeping when the queue does not answer.
+     * Gauges the queue's rows by owner and its ID, and checks this node's node ID, during
+     * housekeeping.
+     * <p>None of them stops housekeeping when the queue does not answer.
      */
     static void reportQueue(PersistentQueue<RelaySession> relayQueue) {
         try {
@@ -379,6 +383,27 @@ public class RelayQueueService {
         } catch (Exception e) {
             log.error("Queue ID not recorded: {}", e.getMessage());
         }
+        checkNodeId(relayQueue);
+    }
+
+    /**
+     * Warns when this node has no node ID while other nodes own rows of its MariaDB or PostgreSQL
+     * queue, as they may then claim the rows it queues though their message files are only here.
+     * <p>Checked at start and again during housekeeping, as nodes starting together on a new table
+     * own no rows yet. Each warning is logged once; a queue that does not answer keeps the last.
+     */
+    static void checkNodeId(PersistentQueue<RelaySession> relayQueue) {
+        String warning;
+        try {
+            warning = relayQueue.missingNodeId();
+        } catch (Exception e) {
+            log.debug("Queue row owners not checked: {}", e.getMessage());
+            return;
+        }
+        if (warning != null && !warning.equals(missingNodeIdWarning)) {
+            log.warn(warning);
+        }
+        missingNodeIdWarning = warning;
     }
 
     /**

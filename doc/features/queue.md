@@ -362,8 +362,10 @@ walks through it for the suite:
 - A node claims, and releases expired claims on, only its own rows and rows with
   no owner.
 - A node without `nodeId` uses only rows with no owner, which keeps single-node
-  installations unchanged. It logs a warning at startup when other nodes own
-  rows of its table, as any node may claim the rows it queues.
+  installations unchanged. It logs a warning when other nodes own rows of its
+  table, as any node may claim the rows it queues though their message files are
+  only on it. It checks at startup and again during housekeeping, as nodes
+  starting together on a new table own no rows yet.
 
 Rows with no owner were created before node ownership or by a node without an
 ID, and any node may claim them. Nodes running a release without node ownership
