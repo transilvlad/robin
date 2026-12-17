@@ -22,7 +22,7 @@ import java.net.SocketException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -59,37 +59,44 @@ public class SmtpListener {
      */
     private final ThreadPoolExecutor executor;
 
-    // Admission of connections from one IP is serialised by the lock its address hashes to.
-    private final Object[] admissionLocks = new Object[64];
-
     // Connections on this node, over every listener, from each tracked IP, from accept until they end.
     private static final Map<String, Integer> connectionsOnNode = new ConcurrentHashMap<>();
+
+    // Connections on this node being checked against their per-IP limits or recorded.
+    private static final Admissions checking = new Admissions();
 
     // Connections on this node that passed their per-IP limits and are being recorded.
     private static final Admissions admissions = new Admissions();
 
     /**
-     * Connections being recorded, in the order they started.
+     * Connections being admitted, in the order they started, by IP.
      */
     private static final class Admissions {
-        private final TreeSet<Long> recording = new TreeSet<>();
+        private final TreeMap<Long, String> admitting = new TreeMap<>();
         private long next;
 
-        synchronized long start() {
+        synchronized long start(String remoteIp) {
             long ticket = next++;
-            recording.add(ticket);
+            admitting.put(ticket, remoteIp);
             return ticket;
         }
 
         /**
-         * @return Connections that started being recorded before this one and still are.
+         * @return Connections that started before this one and are still being admitted.
          */
         synchronized int before(long ticket) {
-            return recording.headSet(ticket).size();
+            return admitting.headMap(ticket).size();
+        }
+
+        /**
+         * @return Connections from the same IP that started before this one and are still being admitted.
+         */
+        synchronized int before(long ticket, String remoteIp) {
+            return (int) admitting.headMap(ticket).values().stream().filter(remoteIp::equals).count();
         }
 
         synchronized void end(long ticket) {
-            recording.remove(ticket);
+            admitting.remove(ticket);
         }
     }
 
@@ -133,9 +140,6 @@ public class SmtpListener {
         this.proxyProtocolTrusted = config.getProxyProtocolTrusted();
 
         // Initialize and configure the thread pool executor.
-        for (int i = 0; i < admissionLocks.length; i++) {
-            admissionLocks[i] = new Object();
-        }
         this.executor = new ThreadPoolExecutor(
                 config.getMinimumPoolSize(),
                 config.getMaximumPoolSize(),
@@ -404,9 +408,13 @@ public class SmtpListener {
 
     /**
      * Checks the connection limits and records the connection.
-     * <p>Connections from one IP are checked and recorded one at a time, so the per-IP limits hold
-     * exactly on this node, as when the accept loop checked them; connections from other IPs are
-     * checked meanwhile.
+     * <p>No lock is held while the counts are read or the connection recorded, so a slow shared
+     * store holds up only the connections waiting on it. Connections from the same IP still being
+     * admitted when this one started count against its per-IP limits as taken: one that has finished
+     * was recorded first, so the counts read hold it. So of two connections from one IP admitted
+     * together the later always counts the earlier, and the per-IP limits hold on this node, as when
+     * the accept loop checked them one at a time. One recorded while the counts are read may be
+     * counted twice, which only errs on the side of the limits.
      * <p>The global limit counts the connections already being recorded as taken, so connections
      * from different IPs admitted together cannot pass it either.
      *
@@ -417,11 +425,12 @@ public class SmtpListener {
      * @return True if the connection is admitted.
      */
     boolean admitConnection(Socket sock, String remoteIp, boolean geoLimited, ListenerConfig effective) {
-        synchronized (admissionLocks[Math.floorMod(remoteIp.hashCode(), admissionLocks.length)]) {
-            if (!checkConnectionLimits(sock, remoteIp, geoLimited, effective)) {
+        long check = checking.start(remoteIp);
+        try {
+            if (!checkConnectionLimits(sock, remoteIp, geoLimited, effective, checking.before(check, remoteIp))) {
                 return false;
             }
-            long ticket = admissions.start();
+            long ticket = admissions.start(remoteIp);
             try {
                 if (!checkTotalConnections(sock, remoteIp, effective, ticket)) {
                     return false;
@@ -431,11 +440,14 @@ public class SmtpListener {
             } finally {
                 admissions.end(ticket);
             }
+        } finally {
+            checking.end(check);
         }
     }
 
     /**
-     * Checks the global connection limit.
+     * Checks the global connection limit, which is this node's: its own connections are counted,
+     * also when counts are shared between nodes.
      * <p>Connections that started being recorded earlier, and still are, are counted as taken; one
      * that has finished was recorded first, so the total read after counting them holds it. So of
      * two connections admitted together the later always counts the earlier, and the limit is not
@@ -454,7 +466,7 @@ public class SmtpListener {
             return true;
         }
         int earlier = admissions.before(ticket);
-        if (ConnectionTracker.getTotalActiveConnections() + earlier >= maxTotal) {
+        if (ConnectionTracker.getNodeActiveConnections() + earlier >= maxTotal) {
             log.warn("Rejecting connection from {}: global connection limit reached ({} connections)",
                     remoteIp, maxTotal);
             SmtpMetrics.incrementDosConnectionLimitRejection();
@@ -480,12 +492,14 @@ public class SmtpListener {
      * @param remoteIp   The remote IP address.
      * @param geoLimited True if the connection originates from a GeoIP-limited country.
      * @param effective  The effective listener limits.
+     * @param admitting  Connections from the IP being admitted, which the counts may not hold yet.
      * @return True if connection should be accepted, false if rejected.
      */
-    private boolean checkConnectionLimits(Socket sock, String remoteIp, boolean geoLimited, ListenerConfig effective) {
+    private boolean checkConnectionLimits(Socket sock, String remoteIp, boolean geoLimited, ListenerConfig effective,
+                                          int admitting) {
         // Check per-IP connection limit (halved for GeoIP-limited countries).
         int maxPerIp = maxPerIp(effective, geoLimited);
-        int currentConnections = ConnectionTracker.getActiveConnections(remoteIp);
+        int currentConnections = ConnectionTracker.getActiveConnections(remoteIp) + admitting;
         if (maxPerIp > 0 && currentConnections >= maxPerIp) {
             log.warn("Rejecting connection from {}: per-IP connection limit reached ({}/{} connections)",
                     remoteIp, currentConnections, maxPerIp);
@@ -500,7 +514,7 @@ public class SmtpListener {
                 : effective.getMaxConnectionsPerWindow();
         int windowSeconds = effective.getRateLimitWindowSeconds();
         if (maxPerWindow > 0 && windowSeconds > 0) {
-            int recentConnections = ConnectionTracker.getRecentConnectionCount(remoteIp, windowSeconds);
+            int recentConnections = ConnectionTracker.getRecentConnectionCount(remoteIp, windowSeconds) + admitting;
             if (recentConnections >= maxPerWindow) {
                 log.warn("Rejecting connection from {}: rate limit exceeded ({} connections in {}s window)",
                         remoteIp, recentConnections, windowSeconds);

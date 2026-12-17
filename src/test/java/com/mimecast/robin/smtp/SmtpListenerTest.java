@@ -194,19 +194,26 @@ class SmtpListenerTest {
 
     @Test
     void aSlowConnectionStoreDoesNotHoldUpConnectionsFromOtherAddresses() throws Exception {
+        // Addresses whose hashes are equal modulo 64, so a lock per hash bucket would admit them one at a time.
+        List<String> addresses = new ArrayList<>();
+        for (int i = 2; addresses.size() < 8; i++) {
+            String address = "127.0." + (i / 256) + "." + (i % 256);
+            if (Math.floorMod(address.hashCode(), 64) == Math.floorMod("127.0.0.2".hashCode(), 64)) {
+                addresses.add(address);
+            }
+        }
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
              Socket probe = new Socket()) {
-            probe.bind(new InetSocketAddress("127.0.0.2", 0));
+            probe.bind(new InetSocketAddress(addresses.getLast(), 0));
             probe.connect(server.getLocalSocketAddress(), 1000);
         } catch (IOException e) {
-            Assumptions.abort("This platform cannot connect from 127.0.0.2");
+            Assumptions.abort("This platform cannot connect from " + addresses.getLast());
         }
         // Each limit check takes as long as a hung Redis's timeout, adaptive limits' included.
         withListener(new SlowStore(500), Map.of("maxConnectionsPerIp", 100L), "adaptiveRate:{enabled:true}", port -> {
             try (var executor = Executors.newFixedThreadPool(8)) {
                 List<Future<String>> greetings = new ArrayList<>();
-                for (int i = 0; i < 8; i++) {
-                    String address = "127.0.0." + (i + 2);
+                for (String address : addresses) {
                     greetings.add(executor.submit(() -> greeting(address, port)));
                 }
                 // Checked one after another, as the accept loop did, the last would wait 8 x 1.5 seconds.
@@ -245,6 +252,37 @@ class SmtpListenerTest {
                 }
             }
         });
+    }
+
+    @Test
+    void thePerIpLimitsHoldWithOtherNodesConnectionsWhenConnectionsArriveTogether() throws Exception {
+        Files.writeString(directory.resolve("server.json5"),
+                "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:false}}");
+        Config.initServer(directory.resolve("server.json5").toString());
+        var config = new ListenerConfig(Map.of("dosProtectionEnabled", true, "maxTotalConnections", 100L,
+                "maxConnectionsPerIp", 3L, "maxConnectionsPerWindow", 1000L));
+        var listener = new SmtpListener(0, "127.0.0.1", config, false, false);
+        // Other nodes hold two connections from the address, so this node may admit one more.
+        ConnectionTracker.setStore(new LateReplyStore(100) {
+            @Override
+            public int getActiveConnections(String ipAddress) {
+                return super.getActiveConnections(ipAddress) + 2;
+            }
+        });
+        try (var executor = Executors.newFixedThreadPool(12)) {
+            List<Future<Boolean>> admitted = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                admitted.add(executor.submit(() -> listener.admitConnection(new Socket(), "10.0.0.1", false, config)));
+            }
+            int count = 0;
+            for (Future<Boolean> admission : admitted) {
+                count += admission.get(10, TimeUnit.SECONDS) ? 1 : 0;
+            }
+            assertEquals(1, count, "Admitted of 12 with 2 of 3 taken on other nodes");
+        } finally {
+            ConnectionTracker.setStore(new LocalConnectionStore());
+            ConfigLoader.load("src/test/resources/cfg/");
+        }
     }
 
     @Test
@@ -297,7 +335,7 @@ class SmtpListenerTest {
                 count += admission.get(10, TimeUnit.SECONDS) ? 1 : 0;
             }
             assertEquals(3, count, "Admitted of 12 with a limit of 3");
-            assertEquals(3, ConnectionTracker.getTotalActiveConnections());
+            assertEquals(3, ConnectionTracker.getNodeActiveConnections());
         } finally {
             ConnectionTracker.setStore(new LocalConnectionStore());
             ConfigLoader.load("src/test/resources/cfg/");
@@ -359,7 +397,7 @@ class SmtpListenerTest {
      * Counts connections in process, and answers each count as it was when asked, a while later,
      * as Redis does over a slow network.
      */
-    private static final class LateReplyStore extends LocalConnectionStore {
+    private static class LateReplyStore extends LocalConnectionStore {
         private final long delayMillis;
 
         LateReplyStore(long delayMillis) {
@@ -381,8 +419,8 @@ class SmtpListenerTest {
         }
 
         @Override
-        public int getTotalActiveConnections() {
-            return late(super.getTotalActiveConnections());
+        public int getNodeActiveConnections() {
+            return late(super.getNodeActiveConnections());
         }
 
         @Override
@@ -416,9 +454,9 @@ class SmtpListenerTest {
         }
 
         @Override
-        public int getTotalActiveConnections() {
+        public int getNodeActiveConnections() {
             pause();
-            return super.getTotalActiveConnections();
+            return super.getNodeActiveConnections();
         }
 
         @Override

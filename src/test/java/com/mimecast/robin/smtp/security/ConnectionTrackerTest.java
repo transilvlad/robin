@@ -31,7 +31,7 @@ class ConnectionTrackerTest {
         ConnectionTracker.recordConnection(ip);
 
         assertEquals(1, ConnectionTracker.getActiveConnections(ip));
-        assertEquals(1, ConnectionTracker.getTotalActiveConnections());
+        assertEquals(1, ConnectionTracker.getNodeActiveConnections());
     }
 
     @Test
@@ -43,7 +43,7 @@ class ConnectionTrackerTest {
 
         ConnectionTracker.recordDisconnection(ip);
         assertEquals(0, ConnectionTracker.getActiveConnections(ip));
-        assertEquals(0, ConnectionTracker.getTotalActiveConnections());
+        assertEquals(0, ConnectionTracker.getNodeActiveConnections());
     }
 
     @Test
@@ -55,7 +55,7 @@ class ConnectionTrackerTest {
         ConnectionTracker.recordConnection(ip);
 
         assertEquals(3, ConnectionTracker.getActiveConnections(ip));
-        assertEquals(3, ConnectionTracker.getTotalActiveConnections());
+        assertEquals(3, ConnectionTracker.getNodeActiveConnections());
     }
 
     @Test
@@ -72,7 +72,7 @@ class ConnectionTrackerTest {
         assertEquals(2, ConnectionTracker.getActiveConnections(ip1));
         assertEquals(1, ConnectionTracker.getActiveConnections(ip2));
         assertEquals(1, ConnectionTracker.getActiveConnections(ip3));
-        assertEquals(4, ConnectionTracker.getTotalActiveConnections());
+        assertEquals(4, ConnectionTracker.getNodeActiveConnections());
     }
 
     @Test
@@ -148,11 +148,11 @@ class ConnectionTrackerTest {
         ConnectionTracker.recordConnection(ip2);
         ConnectionTracker.recordCommand(ip1);
 
-        assertEquals(2, ConnectionTracker.getTotalActiveConnections());
+        assertEquals(2, ConnectionTracker.getNodeActiveConnections());
 
         ConnectionTracker.reset();
 
-        assertEquals(0, ConnectionTracker.getTotalActiveConnections());
+        assertEquals(0, ConnectionTracker.getNodeActiveConnections());
         assertEquals(0, ConnectionTracker.getActiveConnections(ip1));
         assertEquals(0, ConnectionTracker.getActiveConnections(ip2));
         assertEquals(0, ConnectionTracker.getCommandsPerMinute(ip1));
@@ -239,7 +239,7 @@ class ConnectionTrackerTest {
         ConnectionTracker.recordConnection("192.168.1.102");
 
         // Verify at least 3 IPs tracked (method returns list)
-        assertTrue(ConnectionTracker.getTotalActiveConnections() >= 3);
+        assertTrue(ConnectionTracker.getNodeActiveConnections() >= 3);
     }
 
     @Test

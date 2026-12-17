@@ -8,6 +8,7 @@ import redis.clients.jedis.Jedis;
 import redis.clients.jedis.args.ClientPauseMode;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -55,11 +56,11 @@ class RedisConnectionStoreTest {
             store.recordConnection("10.0.0.1");
             store.recordConnection("10.0.0.2");
             assertEquals(2, store.getActiveConnections("10.0.0.1"));
-            assertEquals(3, store.getTotalActiveConnections());
+            assertEquals(3, store.getNodeActiveConnections());
 
             store.recordDisconnection("10.0.0.1");
             assertEquals(1, store.getActiveConnections("10.0.0.1"));
-            assertEquals(2, store.getTotalActiveConnections());
+            assertEquals(2, store.getNodeActiveConnections());
         }
     }
 
@@ -71,10 +72,22 @@ class RedisConnectionStoreTest {
             nodeB.recordConnection("10.0.0.1");
             nodeB.recordConnection("10.0.0.1");
             assertEquals(3, nodeA.getActiveConnections("10.0.0.1"));
-            assertEquals(3, nodeB.getTotalActiveConnections());
+            assertEquals(1, nodeA.getNodeActiveConnections(), "Each node also knows its own");
+            assertEquals(2, nodeB.getNodeActiveConnections());
 
             nodeB.close();
             assertEquals(1, nodeA.getActiveConnections("10.0.0.1"), "A stopped node stops counting at once");
+        }
+    }
+
+    @Test
+    void onlyCountsPerIpAreShared() {
+        try (RedisConnectionStore store = new RedisConnectionStore(config());
+             Jedis jedis = new Jedis("localhost", 6379)) {
+            store.recordConnection("10.0.0.1");
+            store.recordDisconnection("10.0.0.1");
+            store.beat();
+            assertFalse(jedis.exists(prefix + "connections"), "This node's total is its own, kept in process");
         }
     }
 
@@ -85,14 +98,12 @@ class RedisConnectionStoreTest {
             store.recordConnection("10.0.0.1");
             // A node that crashed left its counts and a heartbeat that is no longer renewed.
             jedis.hset(prefix + "connections:10.0.0.1", "crashed-node", "5");
-            jedis.hset(prefix + "connections", "crashed-node", "5");
             jedis.setex(prefix + "node:crashed-node", 2, "1");
             assertEquals(6, store.getActiveConnections("10.0.0.1"));
 
             Thread.sleep(2500);
 
             assertEquals(1, store.getActiveConnections("10.0.0.1"));
-            assertEquals(1, store.getTotalActiveConnections());
             assertFalse(jedis.hexists(prefix + "connections:10.0.0.1", "crashed-node"), "Its counts are removed");
         }
     }
@@ -179,8 +190,7 @@ class RedisConnectionStoreTest {
             } finally {
                 jedis.clientUnpause();
             }
-            assertEquals("1", jedis.hget(prefix + "connections:10.0.0.1",
-                    jedis.hkeys(prefix + "connections").iterator().next()), "The lost write left the count");
+            assertEquals(List.of("1"), jedis.hvals(prefix + "connections:10.0.0.1"), "The lost write left the count");
 
             Thread.sleep(1100);
             store.beat();
@@ -200,7 +210,7 @@ class RedisConnectionStoreTest {
             store.recordCommand("10.0.0.1");
             long started = System.nanoTime();
             assertEquals(2, store.getActiveConnections("10.0.0.1"));
-            assertEquals(2, store.getTotalActiveConnections());
+            assertEquals(2, store.getNodeActiveConnections());
             assertEquals(2, store.getRecentConnectionCount("10.0.0.1", 60));
             assertEquals(1, store.getCommandsPerMinute("10.0.0.1"));
             assertTrue(java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 100,
@@ -246,7 +256,7 @@ class RedisConnectionStoreTest {
         try (RedisConnectionStore store = new RedisConnectionStore(config())) {
             store.recordConnection("10.0.0.4");
             store.reset();
-            assertEquals(0, store.getTotalActiveConnections());
+            assertEquals(0, store.getNodeActiveConnections());
             assertEquals(0, store.getActiveConnections("10.0.0.4"));
         }
     }

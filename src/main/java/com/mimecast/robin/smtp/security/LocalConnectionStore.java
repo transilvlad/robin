@@ -81,7 +81,7 @@ public class LocalConnectionStore implements ConnectionStore {
     }
 
     @Override
-    public int getTotalActiveConnections() {
+    public int getNodeActiveConnections() {
         return totalConnections.get();
     }
 

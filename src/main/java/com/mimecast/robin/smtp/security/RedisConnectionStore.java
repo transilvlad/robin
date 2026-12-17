@@ -30,7 +30,6 @@ import java.util.concurrent.TimeUnit;
  * <ul>
  *   <li>{@code {prefix}connections:{ip}} — HASH, a field per running node with that node's active
  *   connections from the IP</li>
- *   <li>{@code {prefix}connections} — HASH, a field per running node with its active connections</li>
  *   <li>{@code {prefix}node:{node}} — STRING, the node's heartbeat, expiring after
  *   {@code leaseSeconds} unless renewed</li>
  *   <li>{@code {prefix}history:{ip}} — SORTED SET of connection timestamps</li>
@@ -165,12 +164,8 @@ public class RedisConnectionStore implements ConnectionStore {
     }
 
     @Override
-    public int getTotalActiveConnections() {
-        try {
-            return sum(prefix + "connections");
-        } catch (DistributedRedis.Unavailable e) {
-            return local.getTotalActiveConnections();
-        }
+    public int getNodeActiveConnections() {
+        return local.getNodeActiveConnections();
     }
 
     @Override
@@ -294,7 +289,7 @@ public class RedisConnectionStore implements ConnectionStore {
     }
 
     /**
-     * Writes this node's count for an IP and its total, as they are now.
+     * Writes this node's count for an IP, as it is now.
      *
      * @return The IP's count written.
      */
@@ -307,9 +302,6 @@ public class RedisConnectionStore implements ConnectionStore {
         } else {
             pipeline.hdel(key, node);
         }
-        String totalKey = prefix + "connections";
-        pipeline.hset(totalKey, node, Integer.toString(local.getTotalActiveConnections()));
-        pipeline.expire(totalKey, ttlSeconds);
         return active;
     }
 

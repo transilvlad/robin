@@ -38,12 +38,14 @@ public class AdaptiveRateLimiter {
             return base;
         }
 
-        double load = ConnectionTracker.getTotalActiveConnections() / (double) maxTotal;
+        // The node's own load: maxTotalConnections is each node's limit, also when counts are shared.
+        int active = ConnectionTracker.getNodeActiveConnections();
+        double load = active / (double) maxTotal;
 
         if (load >= adaptive.getHighThreshold()) {
             double factor = adaptive.getReductionFactor();
             log.info("High server load detected ({} active / {} max): reducing connection limits by factor {}",
-                    ConnectionTracker.getTotalActiveConnections(), maxTotal, factor);
+                    active, maxTotal, factor);
             SmtpMetrics.incrementAdaptiveRateLimitApplied();
             return buildReducedConfig(base, factor);
         }

@@ -34,11 +34,12 @@ public interface ConnectionStore {
     int getActiveConnections(String ipAddress);
 
     /**
-     * Gets the total number of active connections across all IPs.
+     * Gets the number of active connections on this node, across all IPs.
+     * <p>Only this node's, also on a store shared between nodes.
      *
-     * @return Total active connections.
+     * @return This node's active connections.
      */
-    int getTotalActiveConnections();
+    int getNodeActiveConnections();
 
     /**
      * Gets the number of recent connections from an IP within the specified window.

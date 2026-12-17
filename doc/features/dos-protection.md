@@ -163,10 +163,10 @@ here.
 |-----------|---------|-------------|
 | `dosProtectionEnabled` | `true` | Master switch for all DoS protections |
 | `maxConnectionsPerIp` | `10` | Maximum concurrent connections from one IP (0=disable) |
-| `maxTotalConnections` | `100` | Maximum total concurrent connections (0=disable) |
+| `maxTotalConnections` | `100` | Maximum total concurrent connections on the node (0=disable) |
 | `rateLimitWindowSeconds` | `60` | Time window for measuring connection rate |
 | `maxConnectionsPerWindow` | `30` | Maximum new connections per IP within window (0=disable) |
-| `maxCommandsPerMinute` | `100` | Maximum SMTP commands per connection per minute (0=disable) |
+| `maxCommandsPerMinute` | `100` | Maximum SMTP commands per IP per minute (0=disable) |
 | `minDataRateBytesPerSecond` | `10240` | Minimum DATA/BDAT transfer rate in B/s (0=disable) |
 | `maxDataTimeoutSeconds` | `300` | Absolute maximum time for DATA/BDAT commands |
 | `tarpitDelayMillis` | `1000` | Base delay for progressive tarpitting (0=disable) |
@@ -195,6 +195,20 @@ smtpConfig: {
 With `enabled: true` in `distributed-rate.json5`, every node using the same
 Redis shares its connection counts and rate windows, submission limits and
 queue destination concurrency. Without it, each node limits on its own.
+
+With Redis, limits on a sender hold across the cluster, and limits on a node's
+own capacity stay per node, so adding a node adds capacity:
+
+| Limit | With Redis |
+|-------|------------|
+| `maxConnectionsPerIp` | Across the cluster |
+| `maxConnectionsPerWindow` | Across the cluster |
+| `maxCommandsPerMinute` | Across the cluster |
+| Submission limits | Across the cluster |
+| Queue `maxConcurrentPerDestination` | Across the cluster |
+| `maxTotalConnections` | Per node |
+| Adaptive rate limiting | Per node: a node's own connections against its `maxTotalConnections` |
+| `minDataRateBytesPerSecond`, `maxDataTimeoutSeconds`, tarpitting | Per connection |
 
 | Setting | Default | Description |
 |---------|---------|-------------|
@@ -240,7 +254,7 @@ own limits for `retrySeconds`, then go to the new master. The ACL user given to
 the sentinels needs to subscribe to their channels.
 
 Each node counts its own active connections, per IP and in total, and Redis
-holds those counts per node: a node that crashes stops counting once its
+holds each node's count per IP: a node that crashes stops counting once its
 heartbeat expires, after `leaseSeconds`, and a count write lost while Redis was
 unavailable, or refused by it, is corrected by the node's next heartbeat. A node
 counts at least its own connections, so its limits hold when Redis is back
@@ -270,8 +284,11 @@ failed call and logged at most once a minute.
 
 Connection limits, adaptive ones included, are checked on the worker that serves
 the connection, not on the thread accepting connections, so a slow Redis never
-holds up accepting connections from other addresses. Connections from one address are checked
-one at a time, so the per-IP limit holds exactly on each node, and connections
+holds up accepting connections. No lock is held while Redis is read, so the
+checks of connections from different addresses run side by side, each holding
+its own worker for as long as Redis takes, at most a few times `timeoutMillis`.
+Connections from one address being checked together count against its per-IP
+limits as taken, so the per-IP limit holds exactly on each node, and connections
 being admitted together count against the global limit, so it holds on each
 node too. An address that already has as many connections on the node as its
 configured per-IP limit allows is rejected at once, before any check that reads

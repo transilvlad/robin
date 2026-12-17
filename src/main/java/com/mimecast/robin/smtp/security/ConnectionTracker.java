@@ -68,12 +68,12 @@ public final class ConnectionTracker {
     }
 
     /**
-     * Gets the total number of active connections across all IPs.
+     * Gets the number of active connections on this node, across all IPs.
      *
-     * @return Total active connections.
+     * @return This node's active connections.
      */
-    public static int getTotalActiveConnections() {
-        return store.getTotalActiveConnections();
+    public static int getNodeActiveConnections() {
+        return store.getNodeActiveConnections();
     }
 
     /**

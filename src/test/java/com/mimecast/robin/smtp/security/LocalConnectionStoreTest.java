@@ -28,7 +28,7 @@ class LocalConnectionStoreTest {
         store.recordConnection("192.168.1.100");
 
         assertEquals(1, store.getActiveConnections("192.168.1.100"));
-        assertEquals(1, store.getTotalActiveConnections());
+        assertEquals(1, store.getNodeActiveConnections());
     }
 
     @Test
@@ -37,7 +37,7 @@ class LocalConnectionStoreTest {
         store.recordDisconnection("192.168.1.100");
 
         assertEquals(0, store.getActiveConnections("192.168.1.100"));
-        assertEquals(0, store.getTotalActiveConnections());
+        assertEquals(0, store.getNodeActiveConnections());
     }
 
     @Test
@@ -47,7 +47,7 @@ class LocalConnectionStoreTest {
         store.recordConnection("192.168.1.100");
 
         assertEquals(3, store.getActiveConnections("192.168.1.100"));
-        assertEquals(3, store.getTotalActiveConnections());
+        assertEquals(3, store.getNodeActiveConnections());
     }
 
     @Test
@@ -60,7 +60,7 @@ class LocalConnectionStoreTest {
         assertEquals(2, store.getActiveConnections("10.0.0.1"));
         assertEquals(1, store.getActiveConnections("10.0.0.2"));
         assertEquals(1, store.getActiveConnections("10.0.0.3"));
-        assertEquals(4, store.getTotalActiveConnections());
+        assertEquals(4, store.getNodeActiveConnections());
     }
 
     @Test
@@ -108,11 +108,11 @@ class LocalConnectionStoreTest {
     void testReset() {
         store.recordConnection("10.0.0.1");
         store.recordConnection("10.0.0.2");
-        assertEquals(2, store.getTotalActiveConnections());
+        assertEquals(2, store.getNodeActiveConnections());
 
         store.reset();
 
-        assertEquals(0, store.getTotalActiveConnections());
+        assertEquals(0, store.getNodeActiveConnections());
         assertEquals(0, store.getActiveConnections("10.0.0.1"));
         assertEquals(0, store.getActiveConnections("10.0.0.2"));
     }
@@ -126,7 +126,7 @@ class LocalConnectionStoreTest {
         assertEquals(0, store.getActiveConnections(null));
         assertEquals(0, store.getRecentConnectionCount(null, 60));
         assertEquals(0, store.getCommandsPerMinute(null));
-        assertEquals(0, store.getTotalActiveConnections());
+        assertEquals(0, store.getNodeActiveConnections());
     }
 
     @Test
