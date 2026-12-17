@@ -37,7 +37,7 @@ Here is an example `clamav.json5` file:
 
 - **enabled**: A boolean to enable or disable ClamAV scanning. Defaults to `false`.
 - **scanAttachments**: A boolean to enable or disable individual attachment scanning. Defaults to `false`.
-- **host**: The hostname or IP address of the ClamAV daemon. Defaults to `localhost`.
+- **host**: The hostname or IP address of the ClamAV daemon. Defaults to `localhost`. When the name resolves to several addresses, such as a Compose service with replicas or a Kubernetes headless service, scans go to each address in turn and move to the next one when an address does not accept the connection. An address whose connection or scan timed out, such as a daemon that accepts connections but no longer answers, is tried last for a minute.
 - **port**: The port number of the ClamAV daemon. Defaults to `3310`.
 - **timeout**: Positive total scan timeout in seconds, including connection, blocked socket upload and response. Defaults to `30`.
 - **onVirus**: The action to take when a virus is found.

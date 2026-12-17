@@ -6,16 +6,26 @@ import org.junit.jupiter.api.Test;
 import xyz.capybara.clamav.commands.scan.result.ScanResult;
 
 import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -96,6 +106,20 @@ class ClamAVClientTest {
         ClamAVClient unavailableClient = new ClamAVClient("non-existent-host", 9999);
         boolean result = unavailableClient.ping();
         assertFalse(result, "ClamAV server should not be available with invalid host/port");
+    }
+
+    @Test
+    void pingAndVersionResolveTheNameWhenCalledNotWhenTheClientIsCreated() {
+        AtomicInteger lookups = new AtomicInteger();
+        ClamAVClient named = new ClamAVClient("clamav-pool", serverPort, 5, host -> {
+            lookups.incrementAndGet();
+            return new InetAddress[]{InetAddress.getByName("127.0.0.1")};
+        });
+        assertEquals(0, lookups.get(), "Creating a client looks up nothing");
+
+        assertTrue(named.ping());
+        assertTrue(named.getVersion().isPresent());
+        assertEquals(2, lookups.get());
     }
 
     @Test
@@ -269,6 +293,131 @@ class ClamAVClientTest {
             } finally {
                 waiting.countDown();
                 accepted.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void scansMoveToTheNextAddressOfTheHostWhenOneIsDown() throws Exception {
+        try (var server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"));
+             var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            var scanned = worker.submit(() -> {
+                for (int scan = 0; scan < 2; scan++) {
+                    try (var socket = server.accept()) {
+                        var input = new DataInputStream(socket.getInputStream());
+                        while (input.readByte() != 0) { }
+                        int count;
+                        while ((count = input.readInt()) != 0) {
+                            input.readNBytes(count);
+                        }
+                        socket.getOutputStream().write("stream: OK\0".getBytes(StandardCharsets.US_ASCII));
+                        socket.getOutputStream().flush();
+                    }
+                }
+                return null;
+            });
+            // Nothing listens on the IPv6 loopback address. Scans start from a different
+            // address each time, so one of the two starts with the address that is down.
+            ClamAVClient pool = new ClamAVClient("clamav-pool", server.getLocalPort(), 5, host ->
+                    new InetAddress[]{InetAddress.getByName("::1"),
+                            InetAddress.getByName("127.0.0.1")});
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                assertFalse(pool.isInfected(new byte[]{1}));
+                assertFalse(pool.isInfected(new byte[]{1}));
+            });
+            scanned.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void anAddressWhoseScanTimedOutIsTriedLastForAMinute() throws Exception {
+        InetAddress[] addresses = {InetAddress.getByName("127.0.0.1"), InetAddress.getByName("127.0.0.2")};
+        // A port no other test uses, since the marks are shared by all clients.
+        int port = 7;
+        InetSocketAddress first = new InetSocketAddress(addresses[0], port);
+        InetSocketAddress second = new InetSocketAddress(addresses[1], port);
+        long now = System.nanoTime();
+        ClamAVClient.slow(first, now);
+
+        assertEquals(List.of(second, first), ClamAVClient.order(addresses, 0, port, now + 1));
+        assertEquals(List.of(second, first), ClamAVClient.order(addresses, 1, port, now + 1));
+        assertEquals(List.of(first, second), ClamAVClient.order(addresses, 0, port, now + ClamAVClient.SLOW_NANOS),
+                "First again once the minute is over");
+    }
+
+    @Test
+    void marksWhoseMinuteIsOverAreDroppedWhenAnAddressIsMarked() throws Exception {
+        // A port no other test uses, and times a minute and more in the past, since the marks are shared
+        // by all clients and other tests mark addresses at the same time.
+        InetSocketAddress gone = new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 13);
+        InetSocketAddress timedOut = new InetSocketAddress(InetAddress.getByName("127.0.0.2"), 13);
+        long now = System.nanoTime();
+        ClamAVClient.slow(gone, now - 2 * ClamAVClient.SLOW_NANOS);
+        ClamAVClient.slow(timedOut, now - ClamAVClient.SLOW_NANOS / 2);
+
+        assertFalse(ClamAVClient.marked(gone), "No longer kept for an address the host name may not give again");
+        assertTrue(ClamAVClient.marked(timedOut));
+    }
+
+    @Test
+    void aDaemonThatStopsAnsweringIsTriedLastWhileTheOtherAnswers() throws Exception {
+        // The servers close first, which ends the tasks waiting to accept, so closing the worker does not wait forever.
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor();
+             var answering = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+             var hung = new ServerSocket(answering.getLocalPort(), 50, InetAddress.getByName("127.0.0.2"))) {
+            AtomicInteger hungConnections = new AtomicInteger();
+            List<Socket> held = new CopyOnWriteArrayList<>();
+            worker.submit(() -> {
+                // Accepts connections and never answers, like a paused daemon.
+                while (!hung.isClosed()) {
+                    held.add(hung.accept());
+                    hungConnections.incrementAndGet();
+                }
+                return null;
+            });
+            worker.submit(() -> {
+                while (!answering.isClosed()) {
+                    Socket socket = answering.accept();
+                    worker.submit(() -> {
+                        try (socket) {
+                            DataInputStream input = new DataInputStream(socket.getInputStream());
+                            while (input.readByte() != 0) { }
+                            int count;
+                            while ((count = input.readInt()) != 0) {
+                                input.readNBytes(count);
+                            }
+                            socket.getOutputStream().write("stream: OK\0".getBytes(StandardCharsets.US_ASCII));
+                            socket.getOutputStream().flush();
+                        }
+                        return null;
+                    });
+                }
+                return null;
+            });
+            ClamAVClient pool = new ClamAVClient("clamav-pool", answering.getLocalPort(), 1, host ->
+                    new InetAddress[]{InetAddress.getByName("127.0.0.1"), InetAddress.getByName("127.0.0.2")});
+
+            // Scans start from each address in turn, so one soon reaches the daemon that does not answer. Other tests
+            // move the shared turn too, so it may not be the first or second.
+            int failed = 0;
+            for (int scan = 0; scan < 20 && failed == 0; scan++) {
+                try {
+                    pool.isInfected(new byte[]{1});
+                } catch (UncheckedIOException e) {
+                    failed++;
+                }
+            }
+            assertEquals(1, failed);
+            assertEquals(1, hungConnections.get());
+
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                for (int scan = 0; scan < 6; scan++) {
+                    assertFalse(pool.isInfected(new byte[]{1}));
+                }
+            });
+            assertEquals(1, hungConnections.get(), "Not tried again while the other address answers");
+            for (Socket socket : held) {
+                socket.close();
             }
         }
     }

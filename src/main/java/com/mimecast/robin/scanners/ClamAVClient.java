@@ -13,26 +13,60 @@ import java.io.InputStream;
 import java.io.DataOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * ClamAV antivirus scanner client.
  * <p>
  * This class provides functionality to scan files and streams for viruses
  * using the ClamAV antivirus engine through the capybara clamav-client library.
+ * <p>Scans go to each address the host name resolves to in turn, and move to the
+ * next address when one does not accept the connection, so one name can front
+ * several ClamAV daemons.
  */
 public class ClamAVClient {
     private static final Logger log = LogManager.getLogger(ClamAVClient.class);
 
-    private final ClamavClient client;
+    /**
+     * Resolves a host name to the addresses scans may use.
+     */
+    @FunctionalInterface
+    interface AddressResolver {
+        InetAddress[] resolve(String host) throws UnknownHostException;
+    }
+
+    private static final AtomicInteger NEXT_ADDRESS = new AtomicInteger();
+
+    /**
+     * How long an address whose scan timed out is tried last.
+     * <p>A daemon that accepts connections but no longer answers then holds up one scan, not one in every few.
+     */
+    static final long SLOW_NANOS = TimeUnit.MINUTES.toNanos(1);
+
+    /**
+     * Addresses whose last scan timed out, with the {@link System#nanoTime()} until which they are tried last.
+     */
+    private static final Map<InetSocketAddress, Long> SLOW_UNTIL = new ConcurrentHashMap<>();
+
+    private final String host;
+    private final int port;
+    private final AddressResolver resolver;
     private final int timeoutMillis;
     private Map<String, Collection<String>> viruses;
 
@@ -73,12 +107,41 @@ public class ClamAVClient {
      * @param timeoutSeconds Positive scan timeout in seconds.
      */
     public ClamAVClient(String host, int port, int timeoutSeconds) {
+        this(host, port, timeoutSeconds, InetAddress::getAllByName);
+    }
+
+    /**
+     * Creates a client that resolves the host name with the given resolver.
+     *
+     * @param host ClamAV hostname.
+     * @param port ClamAV port.
+     * @param timeoutSeconds Positive scan timeout in seconds.
+     * @param resolver Resolves the host name before each scan.
+     */
+    ClamAVClient(String host, int port, int timeoutSeconds, AddressResolver resolver) {
         if (timeoutSeconds <= 0) {
             throw new IllegalArgumentException("ClamAV timeout must be positive");
         }
         timeoutMillis = Math.multiplyExact(timeoutSeconds, 1000);
-        client = new ClamavClient(host, port);
+        this.host = host;
+        this.port = port;
+        this.resolver = resolver;
         log.trace("ClamAV client initialized with {}:{}", host, port);
+    }
+
+    /**
+     * Gets a library client for the first address of the host name, resolved now rather than when this client
+     * is created, so creating one for each message does no name lookup.
+     *
+     * @return Library client.
+     * @throws UnknownHostException If the host name does not resolve.
+     */
+    private ClamavClient client() throws UnknownHostException {
+        InetAddress[] addresses = resolver.resolve(host);
+        if (addresses.length == 0) {
+            throw new UnknownHostException(host);
+        }
+        return new ClamavClient(new InetSocketAddress(addresses[0], port));
     }
 
     /**
@@ -88,7 +151,7 @@ public class ClamAVClient {
      */
     public boolean ping() {
         try {
-            client.ping();
+            client().ping();
             log.trace("ClamAV server ping successful");
             return true;
         } catch (Exception e) {
@@ -104,7 +167,7 @@ public class ClamAVClient {
      */
     public Optional<String> getVersion() {
         try {
-            String version = client.version();
+            String version = client().version();
             log.trace("ClamAV server version: {}", version);
             return Optional.of(version);
         } catch (Exception e) {
@@ -149,17 +212,19 @@ public class ClamAVClient {
         log.trace("Scanning input stream");
         viruses = null;
         // The library's INSTREAM transport has no socket/scan timeout. Keep its
-        // result types, but bound both upload and response with a closable socket.
-        try (Socket socket = new Socket()) {
+        // result types, but bound connecting, upload and response with a closable socket.
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        try (Socket socket = connect(deadlineNanos)) {
+            AtomicBoolean expired = new AtomicBoolean();
             var deadline = SCAN_TIMEOUTS.schedule(() -> {
+                expired.set(true);
                 try {
                     socket.close();
                 } catch (IOException e) {
                     log.error("Unable to close timed-out ClamAV socket: {}", e.getMessage());
                 }
-            }, timeoutMillis, TimeUnit.MILLISECONDS);
+            }, Math.max(1, remainingMillis(deadlineNanos)), TimeUnit.MILLISECONDS);
             try {
-                socket.connect(client.getServer(), timeoutMillis);
                 socket.setSoTimeout(timeoutMillis);
                 DataOutputStream output = new DataOutputStream(socket.getOutputStream());
                 output.write("zINSTREAM\0".getBytes(StandardCharsets.US_ASCII));
@@ -198,6 +263,11 @@ public class ClamAVClient {
                     }
                 }
                 throw new IOException("ClamAV scan failed: " + result);
+            } catch (IOException e) {
+                if (expired.get() || e instanceof SocketTimeoutException) {
+                    slow((InetSocketAddress) socket.getRemoteSocketAddress(), System.nanoTime());
+                }
+                throw e;
             } finally {
                 deadline.cancel(false);
             }
@@ -205,6 +275,105 @@ public class ClamAVClient {
             log.error("ClamAV scan failed: {}", e.getMessage());
             throw new UncheckedIOException("ClamAV scan failed", e);
         }
+    }
+
+    /**
+     * Connects to the first address of the host name that accepts, starting from a
+     * different address on each scan to spread scans across them.
+     * <p>Addresses whose connection or scan timed out in the last minute are tried last.
+     * Each address gets an equal share of the time left, so one that never
+     * answers cannot use up the scan's whole timeout.
+     *
+     * @param deadlineNanos {@link System#nanoTime()} by which the scan must finish.
+     * @return A connected socket.
+     * @throws IOException If no address accepted in time.
+     */
+    private Socket connect(long deadlineNanos) throws IOException {
+        InetAddress[] addresses = resolver.resolve(host);
+        if (addresses.length == 0) {
+            throw new UnknownHostException(host);
+        }
+        List<InetSocketAddress> order = order(addresses, Math.floorMod(NEXT_ADDRESS.getAndIncrement(), addresses.length),
+                port, System.nanoTime());
+        IOException failure = null;
+        for (int i = 0; i < order.size(); i++) {
+            long remaining = remainingMillis(deadlineNanos);
+            if (remaining <= 0) {
+                break;
+            }
+            InetSocketAddress address = order.get(i);
+            Socket socket = new Socket();
+            try {
+                socket.connect(address, (int) Math.max(1, remaining / (order.size() - i)));
+                return socket;
+            } catch (IOException e) {
+                socket.close();
+                if (e instanceof SocketTimeoutException) {
+                    slow(address, System.nanoTime());
+                }
+                log.warn("ClamAV at {} did not accept the connection: {}", address, e.getMessage());
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        throw failure != null ? failure : new SocketTimeoutException("ClamAV connection timed out");
+    }
+
+    /**
+     * Orders the addresses of a scan: in turn from the given one, then those whose scan timed out recently.
+     *
+     * @param addresses Addresses of the host name.
+     * @param start     Index of the address to try first.
+     * @param port      ClamAV port.
+     * @param now       Current {@link System#nanoTime()}.
+     * @return Addresses to try, in order.
+     */
+    static List<InetSocketAddress> order(InetAddress[] addresses, int start, int port, long now) {
+        List<InetSocketAddress> order = new ArrayList<>(addresses.length);
+        List<InetSocketAddress> slow = new ArrayList<>();
+        for (int i = 0; i < addresses.length; i++) {
+            InetSocketAddress address = new InetSocketAddress(addresses[(start + i) % addresses.length], port);
+            Long until = SLOW_UNTIL.get(address);
+            if (until != null && until - now > 0) {
+                slow.add(address);
+            } else {
+                if (until != null) {
+                    SLOW_UNTIL.remove(address, until);
+                }
+                order.add(address);
+            }
+        }
+        order.addAll(slow);
+        return order;
+    }
+
+    /**
+     * Marks an address whose connection or scan timed out, so it is tried last for a minute.
+     * <p>Drops the marks whose minute is over, so those of addresses the host name no longer gives do not stay.
+     *
+     * @param address Address and port.
+     * @param now     {@link System#nanoTime()} of the timeout.
+     */
+    static void slow(InetSocketAddress address, long now) {
+        SLOW_UNTIL.values().removeIf(until -> until - now <= 0);
+        SLOW_UNTIL.put(address, now + SLOW_NANOS);
+    }
+
+    /**
+     * Tells whether an address has a mark, over or not.
+     *
+     * @param address Address and port.
+     * @return True if the address is marked.
+     */
+    static boolean marked(InetSocketAddress address) {
+        return SLOW_UNTIL.containsKey(address);
+    }
+
+    private static long remainingMillis(long deadlineNanos) {
+        return TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
     }
 
     /**
