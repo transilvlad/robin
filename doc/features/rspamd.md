@@ -48,7 +48,7 @@ Here is an example `rspamd.json5` file:
 ### Options
 
 - **enabled**: A boolean to enable or disable Rspamd scanning. Defaults to `false`.
-- **host**: The hostname or IP address of the Rspamd daemon. Defaults to `localhost`.
+- **host**: The hostname or IP address of the Rspamd daemon. Defaults to `localhost`. When the name resolves to several addresses, such as a Compose service with replicas or a Kubernetes headless service, new connections go to each address in turn, and move to the next one within a quarter second when an address does not connect. An address that did not connect in time, or that got a whole scan request and did not answer in time, such as a daemon that accepts connections but does not answer, is tried last for a minute. A scan of a large message that runs out of time while the message is still being sent does not count. A scan that times out also closes the idle keep-alive connections, so later scans open new connections rather than wait on one kept to that daemon.
 - **port**: The port number of the Rspamd daemon. Defaults to `11333`.
 - **timeout**: Positive scan request timeout in seconds, including connection, upload and response. Defaults to `30`.
 - **onFailure**: Action when Rspamd is unavailable or cannot return a usable scan. Defaults to `defer`; `continue` records the failure and continues without a Rspamd verdict, while `reject` returns a permanent `550`.

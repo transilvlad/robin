@@ -2,7 +2,7 @@
   // Enable/disable Rspamd scanning.
   enabled: false,
 
-  // Rspamd server host.
+  // Rspamd server host. A name with several addresses spreads scans across them and skips those that are down.
   host: "localhost",
 
   // Rspamd server port.

@@ -1,6 +1,7 @@
 package com.mimecast.robin.scanners;
 
 import com.google.gson.JsonObject;
+import com.mimecast.robin.http.SpreadDns;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
@@ -487,4 +488,110 @@ class RspamdClientTest {
         assertThrows(IllegalArgumentException.class, () -> client.setQueueId("bad\r\nUser: forged"));
     }
 
+
+    @Test
+    void scansSpreadAcrossTheAddressesOfTheHostAndSkipOneThatIsDown() throws Exception {
+        try (MockWebServer first = new MockWebServer(); MockWebServer second = new MockWebServer()) {
+            first.start(java.net.InetAddress.getByName("127.0.0.1"), 0);
+            second.start(java.net.InetAddress.getByName("127.0.0.2"), first.getPort());
+            for (int i = 0; i < 6; i++) {
+                // Each scan opens a new connection, so each resolves the name again.
+                first.enqueue(new MockResponse().setBody("{\"score\": 1.0}").setHeader("Connection", "close"));
+                second.enqueue(new MockResponse().setBody("{\"score\": 1.0}").setHeader("Connection", "close"));
+            }
+            RspamdClient pool = new RspamdClient("rspamd-pool", first.getPort(), 5, new SpreadDns(host -> java.util.List.of(
+                    java.net.InetAddress.getByName("127.0.0.1"), java.net.InetAddress.getByName("127.0.0.2"))));
+
+            for (int i = 0; i < 4; i++) {
+                pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8));
+            }
+            assertEquals(2, first.getRequestCount(), "Scans alternate between the two daemons");
+            assertEquals(2, second.getRequestCount(), "Scans alternate between the two daemons");
+
+            second.shutdown();
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+                for (int i = 0; i < 2; i++) {
+                    assertEquals(1.0, pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8)).get("score"));
+                }
+            });
+            assertEquals(4, first.getRequestCount(), "The daemon that is up takes every scan");
+        }
+    }
+
+    @Test
+    void aDaemonThatStopsAnsweringIsTriedLastWhileTheOtherAnswers() throws Exception {
+        try (MockWebServer answering = new MockWebServer(); MockWebServer hung = new MockWebServer()) {
+            answering.start(java.net.InetAddress.getByName("127.0.0.1"), 0);
+            hung.start(java.net.InetAddress.getByName("127.0.0.2"), answering.getPort());
+            for (int i = 0; i < 6; i++) {
+                answering.enqueue(new MockResponse().setBody("{\"score\": 1.0}").setHeader("Connection", "close"));
+            }
+            // Answers once on a connection that is kept, then reads scans but never answers them.
+            hung.enqueue(new MockResponse().setBody("{\"score\": 1.0}"));
+            for (int i = 0; i < 5; i++) {
+                hung.enqueue(new MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE));
+            }
+            RspamdClient pool = new RspamdClient("rspamd-pool", answering.getPort(), 1, new SpreadDns(host -> java.util.List.of(
+                    java.net.InetAddress.getByName("127.0.0.1"), java.net.InetAddress.getByName("127.0.0.2"))));
+
+            pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8));
+            pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8));
+            assertThrows(UncheckedIOException.class, () -> pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8)),
+                    "The next scan on the kept connection times out");
+
+            assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+                for (int i = 0; i < 4; i++) {
+                    assertEquals(1.0, pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8)).get("score"));
+                }
+            });
+            assertEquals(5, answering.getRequestCount(), "New connections go to the daemon that answers");
+            assertEquals(2, hung.getRequestCount());
+        }
+    }
+
+    @Test
+    void idleConnectionsToADaemonThatStopsAnsweringAreNotReusedAfterAScanTimesOut() throws Exception {
+        try (MockWebServer answering = new MockWebServer(); MockWebServer hung = new MockWebServer()) {
+            java.net.InetAddress first = java.net.InetAddress.getByName("127.0.0.1");
+            java.net.InetAddress second = java.net.InetAddress.getByName("127.0.0.2");
+            answering.start(first, 0);
+            hung.start(second, answering.getPort());
+            java.util.concurrent.atomic.AtomicReference<java.util.List<java.net.InetAddress>> addresses =
+                    new java.util.concurrent.atomic.AtomicReference<>(java.util.List.of(second));
+            RspamdClient pool = new RspamdClient("rspamd-pool", answering.getPort(), 1,
+                    new SpreadDns(host -> addresses.get()));
+
+            // Two scans at once leave two kept connections to the daemon that then stops answering.
+            for (int i = 0; i < 2; i++) {
+                hung.enqueue(new MockResponse().setBody("{\"score\": 1.0}")
+                        .setBodyDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS));
+            }
+            var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                var scans = java.util.List.of(
+                        executor.submit(() -> pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8))),
+                        executor.submit(() -> pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8))));
+                for (var scan : scans) {
+                    scan.get();
+                }
+            } finally {
+                executor.shutdownNow();
+            }
+            assertEquals(0, hung.takeRequest().getSequenceNumber());
+            assertEquals(0, hung.takeRequest().getSequenceNumber(), "Each scan had a connection of its own");
+
+            for (int i = 0; i < 2; i++) {
+                hung.enqueue(new MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE));
+            }
+            answering.enqueue(new MockResponse().setBody("{\"score\": 1.0}"));
+            addresses.set(java.util.List.of(first, second));
+
+            assertThrows(UncheckedIOException.class, () -> pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8)),
+                    "The next scan on a kept connection times out");
+            assertEquals(1.0, pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8)).get("score"),
+                    "The scan after it does not wait on the other kept connection");
+            assertEquals(3, hung.getRequestCount());
+            assertEquals(1, answering.getRequestCount());
+        }
+    }
 }
