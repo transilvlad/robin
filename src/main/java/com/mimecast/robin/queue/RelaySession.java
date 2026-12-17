@@ -96,7 +96,9 @@ public class RelaySession implements Serializable {
         relaySession.maxRetryCount = maxRetryCount;
         relaySession.lastRetryTime = lastRetryTime;
         if (session != null) {
-            session.setRetry(retryCount);
+            // Earlier versions stored the queue retry count here, which made each delivery
+            // attempt connect once for every earlier one.
+            session.setRetry(0);
         }
         return relaySession;
     }
@@ -201,7 +203,6 @@ public class RelaySession implements Serializable {
      */
     public RelaySession bumpRetryCount() {
         this.retryCount++;
-        session.setRetry(retryCount);
         this.lastRetryTime = Instant.now().getEpochSecond();
         return this;
     }

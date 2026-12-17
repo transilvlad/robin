@@ -118,6 +118,19 @@ class QueuePayloadCodecTest {
     }
 
     @Test
+    void queueRetriesDoNotAddConnectionAttempts() {
+        // Earlier versions stored the queue retry count as the session's connection attempts.
+        Session session = new Session().setMx(List.of("lmtp1.example.com", "lmtp2.example.com")).setRetry(7);
+        RelaySession relaySession = new RelaySession(session).bumpRetryCount().bumpRetryCount();
+        assertEquals(7, session.getRetry(), "A queue retry leaves the session's connection attempts alone");
+
+        RelaySession restored = QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(relaySession));
+
+        assertEquals(2, restored.getRetryCount());
+        assertEquals(0, restored.getSession().getRetry());
+    }
+
+    @Test
     void relayPayloadDoesNotContainSubmissionOrQuerySecrets() {
         Session session = new Session().setUsername("private-principal")
                 .setPassword("private-password").setAuth(true);
