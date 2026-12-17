@@ -66,6 +66,7 @@ public class DkimSigningLookup {
         hc.setUsername(config.getUser());
         hc.setPassword(config.getPassword());
         hc.setMaximumPoolSize(config.getMaxPoolSize());
+        hc.setMinimumIdle(1);
         hc.setPoolName("DkimSigningPool");
         this.ds = new HikariDataSource(hc);
         this.signingQuery = config.getSigningQuery();

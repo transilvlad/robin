@@ -32,6 +32,14 @@ class SharedDataSourceTest {
     }
 
     @Test
+    void poolsKeepOneIdleConnectionAndGrowToTheirSize() {
+        var config = SharedDataSource.poolConfig("Pool", "jdbc:postgresql://db:5432/robin", "robin", "robin",
+                12, 5000, 1, 60);
+        assertEquals(12, config.getMaximumPoolSize());
+        assertEquals(1, config.getMinimumIdle());
+    }
+
+    @Test
     void connectionWaitFollowsTheSettingWithAFloor() {
         assertEquals(5000, config("jdbc:postgresql://db:5432/robin", 5000, 60).getConnectionTimeout());
         assertEquals(250, config("jdbc:postgresql://db:5432/robin", 0, 60).getConnectionTimeout(),

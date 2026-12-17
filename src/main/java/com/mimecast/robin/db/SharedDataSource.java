@@ -102,6 +102,9 @@ public final class SharedDataSource {
         cfg.setUsername(user);
         cfg.setPassword(password);
         cfg.setMaximumPoolSize(Math.max(1, maxPoolSize));
+        // Open connections as lookups need them, as the queue pool does, so idle nodes do not
+        // hold a full pool each on a database many nodes share.
+        cfg.setMinimumIdle(1);
         cfg.setConnectionTimeout(Math.max(250, connectionTimeoutMillis));
         cfg.setInitializationFailTimeout(initializationFailTimeoutMillis);
         cfg.setPoolName(name);
