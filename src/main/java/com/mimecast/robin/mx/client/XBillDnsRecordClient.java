@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentMap;
  * <p>Uses DNS Java library.
  * <p>A custom resolver can be provided via Lookup.setDefaultResolver().
  * <p>One such resolver is provided for testing purposes.
+ * <p>Lookups use the default cache of class IN, which the {@code dns} configuration sets up.
  *
  * @see Lookup
  * @see LocalDnsResolver
@@ -37,7 +38,6 @@ import java.util.concurrent.ConcurrentMap;
 public class XBillDnsRecordClient implements DnsRecordClient {
     private static final Logger log = LogManager.getLogger(XBillDnsRecordClient.class);
 
-    private static final Cache CACHE = new Cache();
     private static final ConcurrentMap<String, PtrCacheEntry> PTR_CACHE = new ConcurrentHashMap<>();
 
     /**
@@ -212,7 +212,6 @@ public class XBillDnsRecordClient implements DnsRecordClient {
         try {
             Lookup lookup = new Lookup(domain, type);
             lookup.setResolver(Lookup.getDefaultResolver());
-            lookup.setCache(CACHE);
             Record[] records = lookup.run();
             if (lookup.getResult() == Lookup.HOST_NOT_FOUND) {
                 throw new MailRoutingException("NXDOMAIN: " + domain, true);
@@ -303,7 +302,6 @@ public class XBillDnsRecordClient implements DnsRecordClient {
                 resolver = new ExtendedResolver();
             }
             lookup.setResolver(resolver);
-            lookup.setCache(CACHE);
             return lookup.run();
         } catch (Exception e) {
             log.error("Record URI could not resolve: {} - {}", uri, e.getMessage());

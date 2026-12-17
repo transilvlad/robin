@@ -18,16 +18,30 @@ import static org.junit.jupiter.api.Assertions.*;
 @Isolated
 class DeliveryDnsResolutionTest {
     private Resolver previous;
+    private Cache previousCache;
 
     @BeforeEach
     void setUp() {
         previous = Lookup.getDefaultResolver();
+        previousCache = Lookup.getDefaultCache(DClass.IN);
         Lookup.setDefaultResolver(new DeliveryResolver());
     }
 
     @AfterEach
     void restore() {
         Lookup.setDefaultResolver(previous);
+        Lookup.setDefaultCache(previousCache, DClass.IN);
+    }
+
+    @Test
+    void deliveryLookupsUseTheCacheTheDnsConfigurationSets() throws TextParseException {
+        Cache cache = new Cache(DClass.IN);
+        Lookup.setDefaultCache(cache, DClass.IN);
+
+        new XBillDnsRecordClient().getDeliveryMxRecords("delivery-cache.test.");
+
+        assertTrue(cache.lookupRecords(Name.fromString("delivery-cache.test."), Type.A, Credibility.NORMAL)
+                .isSuccessful());
     }
 
     @Test

@@ -82,7 +82,7 @@ public class DnsConfig {
     }
 
     /**
-     * Maximum number of positive (successful) entries in the shared cache. Default: 0 (dnsjava default).
+     * Maximum number of entries, answers and negative answers alike, in the shared cache. Default: 0 (dnsjava default).
      * Tune this on high-traffic servers where memory is constrained.
      * 0 means use the dnsjava built-in default.
      */
@@ -93,14 +93,16 @@ public class DnsConfig {
     }
 
     /**
-     * Maximum number of negative (NXDOMAIN / NODATA) entries in the shared cache. Default: 0 (dnsjava default).
-     * Negative caching prevents repeated DNS lookups for non-existent domains.
-     * 0 means use the dnsjava built-in default.
+     * Longest time, in seconds, the shared cache keeps a negative (NXDOMAIN / NODATA) answer, which otherwise
+     * stays for the zone's negative TTL. Default: 0 (no limit).
+     * <p>Read from {@code cacheMaxNegativeSeconds}, or from its former name {@code cacheMaxNegativeEntries},
+     * which was never a number of entries.
      */
-    public int getCacheMaxNegativeEntries() {
-        return map.containsKey("cacheMaxNegativeEntries")
-                ? ((Number) map.get("cacheMaxNegativeEntries")).intValue()
-                : 0;
+    public int getCacheMaxNegativeSeconds() {
+        Object value = map.containsKey("cacheMaxNegativeSeconds")
+                ? map.get("cacheMaxNegativeSeconds")
+                : map.get("cacheMaxNegativeEntries");
+        return value instanceof Number number ? number.intValue() : 0;
     }
 
     /**
