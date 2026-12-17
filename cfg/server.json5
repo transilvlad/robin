@@ -277,7 +277,7 @@
 
     // List of RBL providers to check against. IPv4 and IPv6 clients are both checked.
     // An answer that is an error code, such as Spamhaus's 127.255.255.254 for a query through
-    // a public DNS resolver, lists nothing: query through a local recursive resolver.
+    // a public DNS resolver, lists nothing: set dns.servers to a local recursive resolver.
     providers: [
       "zen.spamhaus.org",
       "bl.spamcop.net",
@@ -308,7 +308,26 @@
   // and is intended strictly for development and testing purposes.
   xclientEnabled: false,
 
-  // DNS negative TTL (seconds) for caching NXDOMAIN/NODATA responses (default: 300).
-  // Reduces DNS lookups for non-existent domains.
+  // Resolvers and response cache for every DNS lookup Robin makes: MX and address lookups for delivery,
+  // MTA-STS, DANE, RBL and DBL, FCrDNS and others.
+  // Without servers the system resolver is used. Blocklists such as Spamhaus refuse queries through
+  // public resolvers, so list a local recursive resolver when the system one is public.
+  // dns: {
+  //   // Tried in turn when one fails or times out.
+  //   servers: ["127.0.0.1"],
+  //   // Per-query timeout (seconds, default: 5), port (default: 53), and TCP for every query (default: false).
+  //   timeoutSeconds: 5,
+  //   port: 53,
+  //   tcp: false,
+  //   // Whether answers are cached (default: true). Disable only for debugging.
+  //   cacheEnabled: true,
+  //   // Most answers the response cache keeps (default: dnsjava's), and the longest a negative
+  //   // answer, such as an NXDOMAIN that bounces delivery, is kept (seconds, default: its TTL).
+  //   cacheMaxEntries: 0,
+  //   cacheMaxNegativeSeconds: 0
+  // },
+
+  // How long (seconds) a reverse DNS (PTR) result is remembered, found or not (default: 300).
+  // Other lookups use the dns cache above.
   dnsNegativeTtl: 300
 }

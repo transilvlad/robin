@@ -1,5 +1,6 @@
 package com.mimecast.robin.scanners.rbl;
 
+import com.mimecast.robin.util.LogThrottle;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.xbill.DNS.Lookup;
@@ -9,9 +10,6 @@ import org.xbill.DNS.Type;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 
 /**
  * A DNS blocklist's answer to a query.
@@ -32,12 +30,6 @@ import java.util.concurrent.TimeUnit;
  */
 record BlocklistAnswer(boolean listed, boolean failed, List<String> addresses) {
     private static final Logger log = LogManager.getLogger(BlocklistAnswer.class);
-
-    // How often a blocklist failing lookups is logged, so an outage does not log every connection.
-    private static final long WARN_MILLIS = TimeUnit.HOURS.toMillis(1);
-
-    // When each blocklist's failures may be logged again, by blocklist and kind of failure.
-    private static final Map<String, Long> WARN_AT = new ConcurrentHashMap<>();
 
     /**
      * Queries a blocklist.
@@ -62,7 +54,7 @@ record BlocklistAnswer(boolean listed, boolean failed, List<String> addresses) {
                 return new BlocklistAnswer(false, false, List.of());
             }
             default -> {
-                if (warnDue(provider + " failed")) {
+                if (LogThrottle.due("Blocklist " + provider + " failed")) {
                     log.warn("Blocklist lookup {} failed: {}", name, lookup.getErrorString());
                 }
                 return new BlocklistAnswer(false, true, List.of());
@@ -85,29 +77,13 @@ record BlocklistAnswer(boolean listed, boolean failed, List<String> addresses) {
         if (addresses.isEmpty()) {
             return new BlocklistAnswer(false, false, List.of());
         }
-        if (warnDue(provider + " refused")) {
+        if (LogThrottle.due("Blocklist " + provider + " refused")) {
             log.warn("Blocklist {} answered {} with {}, an error code rather than a listing, so its lookups fail. "
-                    + "Spamhaus refuses queries through public DNS resolvers: use a local recursive resolver",
+                    + "Spamhaus refuses queries through public DNS resolvers: "
+                    + "set dns.servers to a local recursive resolver",
                     provider, name, addresses);
         }
         return new BlocklistAnswer(false, true, List.copyOf(addresses));
-    }
-
-    /**
-     * @param key A blocklist and kind of failure.
-     * @return True when that failure was not logged within the last hour.
-     */
-    private static boolean warnDue(String key) {
-        long now = System.currentTimeMillis();
-        boolean[] due = {false};
-        WARN_AT.compute(key, (k, at) -> {
-            if (at != null && now < at) {
-                return at;
-            }
-            due[0] = true;
-            return now + WARN_MILLIS;
-        });
-        return due[0];
     }
 
     /**

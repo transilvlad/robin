@@ -1960,8 +1960,8 @@ public class EmailAnalysisBot implements BotProcessor {
     private static CheckResult unansweredBlocklist(CheckResult.Builder b, String subject) {
         return b.status(Status.WARN)
                 .summary(subject + " was not listed, but not every configured blocklist answered.")
-                .remediation("Check the DNS resolver Robin uses: blocklists such as Spamhaus refuse queries "
-                        + "through public resolvers.")
+                .remediation("Check the DNS resolver Robin uses, set by dns.servers: blocklists such as Spamhaus "
+                        + "refuse queries through public resolvers.")
                 .build();
     }
 
