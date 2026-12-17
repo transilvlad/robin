@@ -4,6 +4,9 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.xbill.DNS.TextParseException;
 
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -169,8 +172,9 @@ public class RblChecker {
     }
 
     /**
-     * Reverse an IPv4 address for RBL lookup.
-     * E.g., 192.168.0.1 becomes 1.0.168.192
+     * Reverse an IP address for RBL lookup.
+     * E.g., 192.168.0.1 becomes 1.0.168.192, and an IPv6 address becomes its 32 nibbles in reverse
+     * order (RFC 5782), so 2001:db8::1 becomes 1.0.0.0. ... .8.b.d.0.1.0.0.2
      *
      * @param ip The IP address to reverse
      * @return The reversed IP address
@@ -184,6 +188,21 @@ public class RblChecker {
         // Validate IP format first
         if (!isValidIp(ip)) {
             throw new IllegalArgumentException("Invalid IP address format: " + ip);
+        }
+
+        if (ip.indexOf(':') >= 0) {
+            InetAddress address = ipv6Literal(ip);
+            if (!(address instanceof Inet6Address)) {
+                // An IPv4-mapped IPv6 address, which is the IPv4 address.
+                return reverseIp(address.getHostAddress());
+            }
+            byte[] bytes = address.getAddress();
+            StringBuilder reversed = new StringBuilder(64);
+            for (int i = bytes.length - 1; i >= 0; i--) {
+                reversed.append(Character.forDigit(bytes[i] & 0x0F, 16)).append('.')
+                        .append(Character.forDigit((bytes[i] >> 4) & 0x0F, 16)).append('.');
+            }
+            return reversed.substring(0, reversed.length() - 1);
         }
 
         try {
@@ -207,12 +226,15 @@ public class RblChecker {
     /**
      * Check if an IP address is valid.
      *
-     * @param ip The IP address to validate
+     * @param ip The IP address to validate, IPv4 or IPv6
      * @return true if the IP address is valid, false otherwise
      */
     public static boolean isValidIp(String ip) {
         if (ip == null || ip.isEmpty()) {
             return false;
+        }
+        if (ip.indexOf(':') >= 0) {
+            return ipv6Literal(ip) != null;
         }
 
         // Regex for IPv4 format (doesn't validate octet values)
@@ -231,5 +253,23 @@ public class RblChecker {
         }
 
         return true;
+    }
+
+    /**
+     * Parses an IPv6 address literal, without any DNS lookup.
+     *
+     * @param ip The address.
+     * @return The address, or null when it is not an IPv6 literal.
+     */
+    private static InetAddress ipv6Literal(String ip) {
+        // Only hexadecimal digits, colons and the dots of an embedded IPv4 address: never a host name.
+        if (!ip.matches("^[0-9A-Fa-f:.]+$")) {
+            return null;
+        }
+        try {
+            return InetAddress.getByName(ip);
+        } catch (UnknownHostException e) {
+            return null;
+        }
     }
 }

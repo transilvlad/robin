@@ -248,6 +248,21 @@ class RblCheckerTest {
         }
     }
 
+    @Test
+    void ipv6ClientsAreLookedUpByTheirNibbles() {
+        String reversed = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2";
+        assertEquals(reversed, RblChecker.reverseIp("2001:db8::1"));
+        assertEquals("1.0.0.10", RblChecker.reverseIp("::ffff:10.0.0.1"), "An IPv4-mapped address is its IPv4 address");
+        assertTrue(RblChecker.isValidIp("2001:db8::1"));
+        assertFalse(RblChecker.isValidIp("2001:db8::zz"));
+        assertFalse(RblChecker.isValidIp("mail.example.com"));
+
+        LocalDnsResolver.put(reversed + ".test-rbl-1.example.com", Type.A, List.of("127.0.0.2"));
+        RblResult result = RblChecker.checkIpAgainstRbl("2001:db8::1", "test-rbl-1.example.com");
+        assertTrue(result.isListed());
+        assertFalse(result.isFailed());
+    }
+
     /**
      * Helper method to find a result by RBL provider name.
      */

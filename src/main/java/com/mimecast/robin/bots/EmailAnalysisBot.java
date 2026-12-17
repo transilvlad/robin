@@ -45,7 +45,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
-import java.net.Inet4Address;
 import java.net.IDN;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -1051,11 +1050,6 @@ public class EmailAnalysisBot implements BotProcessor {
                 .evidence("Domain", domain)
                 .evidence("MX host", host)
                 .evidence("MX IP", ip);
-        if (!isIpv4(ip)) {
-            return b.status(Status.SKIPPED)
-                    .summary("MX IP reputation checks currently query IPv4 DNSBL zones only.")
-                    .build();
-        }
         List<RblResult> results = RblChecker.checkIpAgainstRbls(ip, cfg.getRblProviders(), cfg.getRblTimeoutSeconds());
         boolean listed = results.stream().anyMatch(RblResult::isListed);
         for (RblResult result : results) {
@@ -1950,15 +1944,6 @@ public class EmailAnalysisBot implements BotProcessor {
             if (extension.equalsIgnoreCase(token)) return true;
         }
         return false;
-    }
-
-    private static boolean isIpv4(String value) {
-        if (isBlank(value)) return false;
-        try {
-            return InetAddress.getByName(value) instanceof Inet4Address;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     private static String blocklistEvidence(boolean listed, boolean failed, List<String> answers) {
