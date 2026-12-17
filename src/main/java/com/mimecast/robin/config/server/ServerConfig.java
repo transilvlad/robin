@@ -786,5 +786,6 @@ public class ServerConfig extends ConfigFoundation {
     public void validate() {
         getScanners();
         getDovecot().validate();
+        getRspamd().getDkimSigning().validate();
     }
 }

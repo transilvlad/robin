@@ -83,6 +83,16 @@ class ConfigReloadTest {
     }
 
     @Test
+    void aSigningPoolSettingOutOfBoundsRefusesTheReload() throws Exception {
+        var originalServer = Config.getServer();
+        Files.writeString(directory.resolve("rspamd.json5"), "{dkimSigning:{enabled:true,maxPoolSize:0}}");
+
+        assertThrows(IllegalStateException.class, Config::triggerReload);
+
+        assertSame(originalServer, Config.getServer());
+    }
+
+    @Test
     void aLookupPoolSettingOutOfBoundsRefusesStartup() throws Exception {
         Files.writeString(directory.resolve("dovecot.json5"), "{authSql:{socketTimeoutSeconds:-1}}");
 

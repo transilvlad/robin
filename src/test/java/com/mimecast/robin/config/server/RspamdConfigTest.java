@@ -180,6 +180,20 @@ class RspamdConfigTest {
     }
 
     @Test
+    void dkimSigningPoolSizeFollowsTheConfigurationWithinItsBounds() {
+        assertEquals(4, new RspamdConfig(new HashMap<>()).getDkimSigning().getMaxPoolSize());
+        assertEquals(2, new RspamdConfig(Map.of("dkimSigning", Map.of("maxPoolSize", 2)))
+                .getDkimSigning().getMaxPoolSize());
+        assertThrows(IllegalArgumentException.class, () -> new RspamdConfig(Map.of("dkimSigning",
+                Map.of("maxPoolSize", 0))).getDkimSigning().getMaxPoolSize());
+        assertThrows(IllegalArgumentException.class, () -> new RspamdConfig(Map.of("dkimSigning",
+                Map.of("maxPoolSize", 17))).getDkimSigning().getMaxPoolSize());
+        new RspamdConfig(Map.of("dkimSigning", Map.of("maxPoolSize", 0))).getDkimSigning().validate();
+        assertThrows(IllegalArgumentException.class, () -> new RspamdConfig(Map.of("dkimSigning",
+                Map.of("enabled", true, "maxPoolSize", 0))).getDkimSigning().validate());
+    }
+
+    @Test
     void testGetDkimSigningBackendDefaultIsRspamd() {
         RspamdConfig config = new RspamdConfig(new HashMap<>());
         assertEquals("rspamd", config.getDkimSigning().getBackend(), "Default backend should be rspamd");

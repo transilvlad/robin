@@ -60,6 +60,10 @@
     user: "robin",
     password: "robin",
 
+    // Most connections signing lookups hold to the database at once (Default: 4, 1 to 16).
+    // A value out of bounds stops startup, and a reload, with an error.
+    // maxPoolSize: 4,
+
     // Filesystem path template for DKIM private key files (PKCS8 PEM, produced by rspamd dkim_keygen).
     // $domain and $selector are replaced at runtime. Must be readable by the Robin process.
     keyPath: "/var/lib/rspamd/dkim/$domain.$selector.key",

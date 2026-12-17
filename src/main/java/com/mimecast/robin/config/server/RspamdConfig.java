@@ -198,6 +198,16 @@ public class RspamdConfig extends ConfigFoundation {
         }
 
         /**
+         * Validates the settings the signing lookup pool reads only when first used.
+         *
+         * @throws IllegalArgumentException If DKIM signing is enabled and a setting is out of bounds.
+         */
+        public void validate() {
+            if (!isEnabled()) return;
+            getMaxPoolSize();
+        }
+
+        /**
          * Gets the JDBC URL for the DKIM signing database.
          *
          * @return JDBC URL string.
@@ -222,6 +232,19 @@ public class RspamdConfig extends ConfigFoundation {
          */
         public String getPassword() {
             return getStringProperty("password", "");
+        }
+
+        /**
+         * Gets the most connections signing lookups hold to the database at once.
+         *
+         * @return Pool size between 1 and 16 (default: 4).
+         */
+        public int getMaxPoolSize() {
+            int size = Math.toIntExact(getLongProperty("maxPoolSize", 4L));
+            if (size < 1 || size > 16) {
+                throw new IllegalArgumentException("dkimSigning maxPoolSize must be between 1 and 16");
+            }
+            return size;
         }
 
         /**
