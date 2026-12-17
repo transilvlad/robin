@@ -1,9 +1,13 @@
 package com.mimecast.robin.http;
 
+import okhttp3.ConnectionPool;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
 import okio.BufferedSink;
 import org.junit.jupiter.api.Test;
 
@@ -19,12 +23,14 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 class SpreadDnsTest {
 
@@ -82,7 +88,7 @@ class SpreadDnsTest {
         InetAddress b = InetAddress.getByName("192.0.2.2");
         SpreadDns dns = new SpreadDns(host -> List.of(a, b), () -> 1_000);
         var call = new OkHttpClient().newCall(new Request.Builder().url("http://pool.example/").build());
-        var listener = dns.timeouts().create(call);
+        var listener = dns.listeners(new ConnectionPool()).create(call);
 
         listener.connectFailed(call, new InetSocketAddress(a, 80), Proxy.NO_PROXY, null,
                 new SocketException("Connection refused"));
@@ -106,7 +112,7 @@ class SpreadDnsTest {
             silent.start();
             InetAddress other = InetAddress.getByName("192.0.2.1");
             SpreadDns dns = new SpreadDns(host -> List.of(InetAddress.getLoopbackAddress(), other));
-            OkHttpClient client = client(dns);
+            OkHttpClient client = client(dns, new ConnectionPool());
 
             var call = client.newCall(new Request.Builder().url("http://scanner.test:" + server.getLocalPort() + "/")
                     .post(RequestBody.create("message", MediaType.get("text/plain"))).build());
@@ -130,7 +136,7 @@ class SpreadDnsTest {
             reading.start();
             InetAddress other = InetAddress.getByName("192.0.2.1");
             SpreadDns dns = new SpreadDns(host -> List.of(InetAddress.getLoopbackAddress(), other));
-            OkHttpClient client = client(dns);
+            OkHttpClient client = client(dns, new ConnectionPool());
 
             // The server takes every byte; sending the message takes longer than the call may.
             RequestBody large = new RequestBody() {
@@ -139,7 +145,7 @@ class SpreadDnsTest {
                 }
 
                 @Override public void writeTo(BufferedSink sink) throws IOException {
-                    for (int i = 0; i < 100; i++) {
+                    for (int i = 0; i < 500; i++) {
                         sink.write(new byte[1024]).flush();
                         try {
                             Thread.sleep(20);
@@ -159,6 +165,107 @@ class SpreadDnsTest {
         }
     }
 
+    @Test
+    void aTimeoutClosesTheIdleConnectionsOnlyWhenItFindsAServerNotAnswering() throws Exception {
+        InetAddress loopback = InetAddress.getLoopbackAddress();
+        try (MockWebServer answering = new MockWebServer();
+             ServerSocket silent = new ServerSocket(0, 2, loopback)) {
+            answering.start(loopback, 0);
+            Thread taking = new Thread(() -> {
+                while (!silent.isClosed()) {
+                    try (Socket accepted = silent.accept()) {
+                        accepted.getInputStream().transferTo(OutputStream.nullOutputStream());
+                    } catch (IOException ignored) {
+                        // The client gave up, or the test is over.
+                    }
+                }
+            });
+            taking.start();
+            // Both servers are at one address, so a timeout of the silent one finds that address not answering.
+            SpreadDns dns = new SpreadDns(host -> List.of(loopback));
+            ConnectionPool pool = new ConnectionPool();
+            OkHttpClient client = client(dns, pool);
+
+            for (int i = 0; i < 2; i++) {
+                answering.enqueue(new MockResponse().setBody("answered"));
+                try (Response response = client.newCall(new Request.Builder()
+                        .url("http://scanner.test:" + answering.getPort() + "/").build()).execute()) {
+                    assertEquals("answered", response.body().string());
+                }
+                assertEquals(1, pool.idleConnectionCount());
+
+                var call = client.newCall(new Request.Builder().url("http://scanner.test:" + silent.getLocalPort() + "/")
+                        .post(RequestBody.create("message", MediaType.get("text/plain"))).build());
+                assertThrows(InterruptedIOException.class, () -> call.execute().close());
+                assertEquals(i == 0 ? 0 : 1, pool.idleConnectionCount(), i == 0
+                        ? "Finding the server not answering closes the idle connections"
+                        : "Another timeout while it is tried last leaves the idle connections to the others");
+            }
+        }
+    }
+
+    @Test
+    void anAddressThatDoesNotAcceptConnectionsLeavesTheNextOneTheRestOfTheConnectTimeout() throws Exception {
+        // A documentation address: connections to it are dropped on the way.
+        InetAddress silent = InetAddress.getByName("192.0.2.1");
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        try (MockWebServer answering = new MockWebServer()) {
+            answering.start(loopback, 0);
+            assumeDropped(silent, answering.getPort());
+            answering.enqueue(new MockResponse().setBody("answered"));
+            SpreadDns dns = new SpreadDns(host -> List.of(silent, loopback));
+            OkHttpClient client = dns.clientBuilder(new ConnectionPool()).connectTimeout(4, TimeUnit.SECONDS).build();
+
+            long start = System.nanoTime();
+            try (Response response = client.newCall(new Request.Builder()
+                    .url("http://scanner.test:" + answering.getPort() + "/").build()).execute()) {
+                assertEquals("answered", response.body().string());
+            }
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertTrue(elapsed < 3500, "The first address had half the 4 second connect timeout, took " + elapsed + " ms");
+            assertTrue(triedLast(dns, silent), "Then it is tried last");
+        }
+    }
+
+    @Test
+    void aCallOnAKeptConnectionDoesNotResolveTheNameAgain() throws Exception {
+        try (MockWebServer answering = new MockWebServer()) {
+            answering.start(InetAddress.getLoopbackAddress(), 0);
+            AtomicInteger lookups = new AtomicInteger();
+            SpreadDns dns = new SpreadDns(host -> {
+                lookups.incrementAndGet();
+                return List.of(InetAddress.getLoopbackAddress());
+            });
+            OkHttpClient client = client(dns, new ConnectionPool());
+            Request request = new Request.Builder().url("http://scanner.test:" + answering.getPort() + "/").build();
+
+            answering.enqueue(new MockResponse().setBody("answered"));
+            client.newCall(request).execute().close();
+            int resolved = lookups.get();
+            answering.enqueue(new MockResponse().setBody("answered"));
+            client.newCall(request).execute().close();
+
+            assertEquals(1, answering.takeRequest().getSequenceNumber() + answering.takeRequest().getSequenceNumber(),
+                    "The second call used the kept connection");
+            assertEquals(resolved, lookups.get(), "So a resolver that stopped answering does not hold it up");
+        }
+    }
+
+    /**
+     * Skips the test where connecting to an address fails at once, as without a route to it, rather than
+     * waiting.
+     */
+    private static void assumeDropped(InetAddress address, int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(address, port), 200);
+        } catch (SocketTimeoutException e) {
+            return;
+        } catch (IOException e) {
+            // Refused or unreachable.
+        }
+        abort("Needs an address whose connections are dropped");
+    }
+
     /**
      * Checks whether an address of two comes last from either start.
      */
@@ -166,14 +273,13 @@ class SpreadDnsTest {
         return dns.lookup("scanner.test").getLast().equals(address) && dns.lookup("scanner.test").getLast().equals(address);
     }
 
-    private static OkHttpClient client(SpreadDns dns) {
-        return new OkHttpClient.Builder()
-                .dns(dns)
-                .eventListenerFactory(dns.timeouts())
+    private static OkHttpClient client(SpreadDns dns, ConnectionPool pool) {
+        return dns.clientBuilder(pool)
                 .connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .writeTimeout(10, TimeUnit.SECONDS)
-                .callTimeout(500, TimeUnit.MILLISECONDS)
+                // Long enough for a call in a JVM busy with other tests to connect and send its request.
+                .callTimeout(5, TimeUnit.SECONDS)
                 .build();
     }
 }

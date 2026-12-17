@@ -2,6 +2,7 @@
   enabled: false,
   inline: true,
 
+  // A host name with several addresses spreads deliveries across them and skips those that are down.
   baseUrl: "http://127.0.0.1:8080",
   managementBaseUrl: "",
 

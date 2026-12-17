@@ -1,17 +1,28 @@
 package com.mimecast.robin.storage.stalwart;
 
 import com.mimecast.robin.config.StalwartConfig;
+import com.mimecast.robin.http.SpreadDns;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
 import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -21,6 +32,65 @@ class StalwartApiClientTest {
     @AfterEach
     void tearDown() {
         StalwartApiClient.resetSharedForTest();
+    }
+
+    @Test
+    void connectionsSpreadAcrossTheAddressesOfTheHost() {
+        for (boolean allowSelfSigned : new boolean[]{false, true}) {
+            var http = new StalwartApiClient(new StalwartConfig(Map.of("baseUrl", "https://stalwart")), allowSelfSigned)
+                    .httpClientForTest();
+            assertInstanceOf(SpreadDns.class, http.dns());
+            assertNotSame(okhttp3.EventListener.NONE, http.eventListenerFactory().create(http.newCall(
+                    new okhttp3.Request.Builder().url("https://stalwart/").build())), "Timeouts reach the resolver");
+        }
+    }
+
+    @Test
+    void aRequestThatTimesOutClosesTheIdleConnectionsKeptToTheServers() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            // Two requests answered only once both arrived leave two kept connections to the server,
+            // which then stops answering.
+            CountDownLatch bothArrived = new CountDownLatch(2);
+            AtomicInteger received = new AtomicInteger();
+            server.setDispatcher(new Dispatcher() {
+                @Override
+                public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                    if (received.incrementAndGet() > 2) {
+                        return new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE);
+                    }
+                    bothArrived.countDown();
+                    bothArrived.await(5, TimeUnit.SECONDS);
+                    return new MockResponse().setBody("{}");
+                }
+            });
+            server.start();
+            OkHttpClient http = new StalwartApiClient(new StalwartConfig(Map.of(
+                    "baseUrl", server.url("/").toString(), "readTimeoutSeconds", 1)), false).httpClientForTest();
+
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            try {
+                List<Future<Object>> requests = new ArrayList<>();
+                for (int i = 0; i < 2; i++) {
+                    requests.add(executor.submit(() -> {
+                        try (var response = http.newCall(new Request.Builder().url(server.url("/jmap/session")).build())
+                                .execute()) {
+                            return response.body().string();
+                        }
+                    }));
+                }
+                for (Future<Object> request : requests) {
+                    request.get();
+                }
+            } finally {
+                executor.shutdownNow();
+            }
+            assertEquals(2, http.connectionPool().idleConnectionCount());
+
+            assertThrows(IOException.class, () ->
+                    http.newCall(new Request.Builder().url(server.url("/jmap/session")).build()).execute().close(),
+                    "A request on a kept connection times out");
+            assertEquals(0, http.connectionPool().idleConnectionCount(), "The other kept connection is not reused");
+        }
     }
 
     @Test

@@ -7,14 +7,12 @@ import com.google.gson.reflect.TypeToken;
 import com.mimecast.robin.http.SpreadDns;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import okhttp3.*;
-import okhttp3.EventListener;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.util.*;
@@ -40,8 +38,9 @@ public class RspamdClient {
     /**
      * Resolves the Rspamd host for new connections.
      * <p>New connections go to each address of the host name in turn, and move on to the next
-     * address within a quarter second when one does not connect, so one name can front several
-     * Rspamd daemons. An address whose scan timed out is tried last for a minute.
+     * address when one does not connect within its equal share of the connect timeout, at least a
+     * second, so one name can front several Rspamd daemons. An address that did not connect or whose
+     * scan timed out is tried last for a minute.
      */
     private static final SpreadDns SHARED_DNS = new SpreadDns();
 
@@ -49,20 +48,6 @@ public class RspamdClient {
      * Keep-alive connections to the Rspamd daemons, shared by all scans that use the shared resolver.
      */
     private static final ConnectionPool SHARED_POOL = new ConnectionPool();
-
-    /**
-     * Shared HTTP client.
-     * <p>OkHttpClient instances own their dispatcher and connection pool; sharing one
-     * across scans preserves keep-alive connections to the Rspamd daemon.
-     */
-    private static final OkHttpClient SHARED_HTTP_CLIENT = new OkHttpClient.Builder()
-            .connectionPool(SHARED_POOL)
-            .dns(SHARED_DNS)
-            .eventListenerFactory(listeners(SHARED_DNS, SHARED_POOL))
-            .connectTimeout(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .readTimeout(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .writeTimeout(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .build();
 
     private static final Gson SHARED_GSON = new Gson();
 
@@ -132,11 +117,11 @@ public class RspamdClient {
         this.baseUrl = String.format("%s://%s:%d", SCHEME, host, port);
         // Connections are reused only by calls with the resolver that opened them, so another resolver
         // gets a pool of its own, which a timeout of the other's calls leaves alone.
-        ConnectionPool pool = dns == SHARED_DNS ? SHARED_POOL : new ConnectionPool();
-        this.httpClient = SHARED_HTTP_CLIENT.newBuilder()
-                .connectionPool(pool)
-                .dns(dns)
-                .eventListenerFactory(listeners(dns, pool))
+        // Each client is built anew, not from a shared one, which would keep a daemon that did not
+        // answer once behind the others after its minute, for as long as they answer.
+        this.httpClient = dns.clientBuilder(dns == SHARED_DNS ? SHARED_POOL : new ConnectionPool())
+                // Rspamd is reached without TLS, which a client would otherwise prepare for when built.
+                .connectionSpecs(List.of(ConnectionSpec.CLEARTEXT))
                 .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
                 .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
@@ -149,31 +134,6 @@ public class RspamdClient {
         this.dkimScanEnabled = true;
         this.dmarcScanEnabled = true;
         log.debug("Rspamd client initialized with {}:{}", host, port);
-    }
-
-    /**
-     * Gets the listeners of each call: one tells the resolver which addresses did not answer in time,
-     * and one closes the idle keep-alive connections when a call times out.
-     * <p>The pool reuses an idle connection without resolving the name again, so without this each idle
-     * connection to a daemon that stopped answering would hold up a scan for the whole timeout. Idle
-     * connections to the daemons that answer are closed too, which costs them a new connection only.
-     * Connections in use are left to finish.
-     *
-     * @param dns  Resolver of the client.
-     * @param pool Connections of the client.
-     * @return Listener factory.
-     */
-    private static EventListener.Factory listeners(SpreadDns dns, ConnectionPool pool) {
-        EventListener.Factory timeouts = dns.timeouts();
-        EventListener evictOnTimeout = new EventListener() {
-            @Override
-            public void callFailed(Call call, IOException ioe) {
-                if (ioe instanceof InterruptedIOException) {
-                    pool.evictAll();
-                }
-            }
-        };
-        return call -> timeouts.create(call).plus(evictOnTimeout);
     }
 
     /**

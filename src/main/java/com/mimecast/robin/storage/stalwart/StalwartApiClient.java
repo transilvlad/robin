@@ -6,8 +6,10 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mimecast.robin.config.StalwartConfig;
+import com.mimecast.robin.http.SpreadDns;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
+import okhttp3.ConnectionPool;
 import okhttp3.Credentials;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -94,6 +96,10 @@ public class StalwartApiClient {
     static synchronized void resetSharedForTest() {
         shared = null;
         sharedKey = null;
+    }
+
+    OkHttpClient httpClientForTest() {
+        return httpClient;
     }
 
     public Map<String, String> deliverToRecipients(byte[] rawMessage, Collection<String> recipients) throws IOException {
@@ -415,7 +421,11 @@ public class StalwartApiClient {
     }
 
     private static OkHttpClient buildClient(StalwartConfig config, boolean allowSelfSigned) {
-        OkHttpClient.Builder builder = new OkHttpClient.Builder()
+        // New connections go to each address of the host name in turn, each with an equal share of the
+        // connect timeout, so one name can front several servers; an address that did not connect or whose
+        // request timed out is tried last for a minute, and a request that
+        // times out closes the idle connections, so none kept to a server that stopped answering is reused.
+        OkHttpClient.Builder builder = new SpreadDns().clientBuilder(new ConnectionPool())
                 .connectTimeout(config.getConnectTimeoutSeconds(), TimeUnit.SECONDS)
                 .readTimeout(config.getReadTimeoutSeconds(), TimeUnit.SECONDS)
                 .writeTimeout(config.getWriteTimeoutSeconds(), TimeUnit.SECONDS)

@@ -14,12 +14,15 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 /**
  * Unit tests for RspamdClient.
@@ -492,15 +495,17 @@ class RspamdClientTest {
     @Test
     void scansSpreadAcrossTheAddressesOfTheHostAndSkipOneThatIsDown() throws Exception {
         try (MockWebServer first = new MockWebServer(); MockWebServer second = new MockWebServer()) {
-            first.start(java.net.InetAddress.getByName("127.0.0.1"), 0);
-            second.start(java.net.InetAddress.getByName("127.0.0.2"), first.getPort());
+            InetAddress v4 = InetAddress.getByName("127.0.0.1");
+            InetAddress v6 = InetAddress.getByName("::1");
+            start(first, v4, 0);
+            start(second, v6, first.getPort());
             for (int i = 0; i < 6; i++) {
                 // Each scan opens a new connection, so each resolves the name again.
                 first.enqueue(new MockResponse().setBody("{\"score\": 1.0}").setHeader("Connection", "close"));
                 second.enqueue(new MockResponse().setBody("{\"score\": 1.0}").setHeader("Connection", "close"));
             }
-            RspamdClient pool = new RspamdClient("rspamd-pool", first.getPort(), 5, new SpreadDns(host -> java.util.List.of(
-                    java.net.InetAddress.getByName("127.0.0.1"), java.net.InetAddress.getByName("127.0.0.2"))));
+            RspamdClient pool = new RspamdClient("rspamd-pool", first.getPort(), 5,
+                    new SpreadDns(host -> List.of(v4, v6)));
 
             for (int i = 0; i < 4; i++) {
                 pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8));
@@ -521,8 +526,10 @@ class RspamdClientTest {
     @Test
     void aDaemonThatStopsAnsweringIsTriedLastWhileTheOtherAnswers() throws Exception {
         try (MockWebServer answering = new MockWebServer(); MockWebServer hung = new MockWebServer()) {
-            answering.start(java.net.InetAddress.getByName("127.0.0.1"), 0);
-            hung.start(java.net.InetAddress.getByName("127.0.0.2"), answering.getPort());
+            InetAddress v4 = InetAddress.getByName("127.0.0.1");
+            InetAddress v6 = InetAddress.getByName("::1");
+            start(answering, v4, 0);
+            start(hung, v6, answering.getPort());
             for (int i = 0; i < 6; i++) {
                 answering.enqueue(new MockResponse().setBody("{\"score\": 1.0}").setHeader("Connection", "close"));
             }
@@ -531,8 +538,8 @@ class RspamdClientTest {
             for (int i = 0; i < 5; i++) {
                 hung.enqueue(new MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE));
             }
-            RspamdClient pool = new RspamdClient("rspamd-pool", answering.getPort(), 1, new SpreadDns(host -> java.util.List.of(
-                    java.net.InetAddress.getByName("127.0.0.1"), java.net.InetAddress.getByName("127.0.0.2"))));
+            RspamdClient pool = new RspamdClient("rspamd-pool", answering.getPort(), 1,
+                    new SpreadDns(host -> List.of(v4, v6)));
 
             pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8));
             pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8));
@@ -552,12 +559,12 @@ class RspamdClientTest {
     @Test
     void idleConnectionsToADaemonThatStopsAnsweringAreNotReusedAfterAScanTimesOut() throws Exception {
         try (MockWebServer answering = new MockWebServer(); MockWebServer hung = new MockWebServer()) {
-            java.net.InetAddress first = java.net.InetAddress.getByName("127.0.0.1");
-            java.net.InetAddress second = java.net.InetAddress.getByName("127.0.0.2");
-            answering.start(first, 0);
-            hung.start(second, answering.getPort());
-            java.util.concurrent.atomic.AtomicReference<java.util.List<java.net.InetAddress>> addresses =
-                    new java.util.concurrent.atomic.AtomicReference<>(java.util.List.of(second));
+            InetAddress first = InetAddress.getByName("127.0.0.1");
+            InetAddress second = InetAddress.getByName("::1");
+            start(answering, first, 0);
+            start(hung, second, answering.getPort());
+            java.util.concurrent.atomic.AtomicReference<List<InetAddress>> addresses =
+                    new java.util.concurrent.atomic.AtomicReference<>(List.of(second));
             RspamdClient pool = new RspamdClient("rspamd-pool", answering.getPort(), 1,
                     new SpreadDns(host -> addresses.get()));
 
@@ -568,7 +575,7 @@ class RspamdClientTest {
             }
             var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
             try {
-                var scans = java.util.List.of(
+                var scans = List.of(
                         executor.submit(() -> pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8))),
                         executor.submit(() -> pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8))));
                 for (var scan : scans) {
@@ -584,7 +591,7 @@ class RspamdClientTest {
                 hung.enqueue(new MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE));
             }
             answering.enqueue(new MockResponse().setBody("{\"score\": 1.0}"));
-            addresses.set(java.util.List.of(first, second));
+            addresses.set(List.of(first, second));
 
             assertThrows(UncheckedIOException.class, () -> pool.scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8)),
                     "The next scan on a kept connection times out");
@@ -592,6 +599,22 @@ class RspamdClientTest {
                     "The scan after it does not wait on the other kept connection");
             assertEquals(3, hung.getRequestCount());
             assertEquals(1, answering.getRequestCount());
+        }
+    }
+
+    /**
+     * Starts a daemon at an address, as one host name fronts several, or skips the test where the address is
+     * not there.
+     *
+     * @param server  Daemon.
+     * @param address Address to listen at.
+     * @param port    Port, or 0 for a free one.
+     */
+    private static void start(MockWebServer server, InetAddress address, int port) {
+        try {
+            server.start(address, port);
+        } catch (IOException e) {
+            abort("Needs the IPv4 and IPv6 loopback addresses");
         }
     }
 }
