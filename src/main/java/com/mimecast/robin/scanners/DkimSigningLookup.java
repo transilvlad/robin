@@ -1,7 +1,7 @@
 package com.mimecast.robin.scanners;
 
 import com.mimecast.robin.config.server.RspamdConfig.DkimSigningConfig;
-import com.zaxxer.hikari.HikariConfig;
+import com.mimecast.robin.db.SharedDataSource;
 import com.zaxxer.hikari.HikariDataSource;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -61,14 +61,12 @@ public class DkimSigningLookup {
      * @param config DKIM signing configuration.
      */
     private DkimSigningLookup(DkimSigningConfig config) {
-        HikariConfig hc = new HikariConfig();
-        hc.setJdbcUrl(config.getJdbcUrl());
-        hc.setUsername(config.getUser());
-        hc.setPassword(config.getPassword());
-        hc.setMaximumPoolSize(config.getMaxPoolSize());
-        hc.setMinimumIdle(1);
-        hc.setPoolName("DkimSigningPool");
-        this.ds = new HikariDataSource(hc);
+        // Lookups run while the sender waits for its DATA reply, so a database that does not
+        // answer fails them within the timeouts. The pool starts without connecting, so one that
+        // is down at the first lookup fails that lookup, not the pool.
+        this.ds = new HikariDataSource(SharedDataSource.poolConfig("DkimSigningPool", config.getJdbcUrl(),
+                config.getUser(), config.getPassword(), config.getMaxPoolSize(), config.getConnectionTimeoutMillis(),
+                -1, config.getSocketTimeoutSeconds()));
         this.signingQuery = config.getSigningQuery();
         log.info("Initialized DkimSigningLookup pool: {}", config.getJdbcUrl());
     }
@@ -105,9 +103,10 @@ public class DkimSigningLookup {
      * Looks up all DKIM signing domain and selector pairs for the given sender domain.
      *
      * @param domain Sender domain to look up (e.g., "example.com").
-     * @return List of {@code [domain, selector]} pairs; empty list if none found or on error.
+     * @return List of {@code [domain, selector]} pairs; empty list if none found.
+     * @throws SQLException When the database cannot answer, so the domain's signatures are unknown.
      */
-    public List<String[]> lookup(String domain) {
+    public List<String[]> lookup(String domain) throws SQLException {
         if (ds == null) {
             return Collections.emptyList();
         }
@@ -124,9 +123,6 @@ public class DkimSigningLookup {
                     }
                 }
             }
-        } catch (SQLException e) {
-            log.error("DKIM signing lookup failed for domain {}: {}", domain, e.getMessage());
-            return Collections.emptyList();
         }
         return results;
     }

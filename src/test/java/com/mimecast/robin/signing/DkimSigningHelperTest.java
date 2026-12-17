@@ -1,18 +1,27 @@
 package com.mimecast.robin.signing;
 
+import com.mimecast.robin.main.Config;
+import com.mimecast.robin.queue.RelaySession;
+import com.mimecast.robin.scanners.DkimSigningLookup;
+import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DkimSigningHelperTest {
     private static final String MESSAGE = "From: author@example.com\r\nSubject: test\r\n\r\nbody\r\n";
@@ -47,6 +56,39 @@ class DkimSigningHelperTest {
         if (posix) {
             assertEquals(PosixFilePermissions.fromString("rw-r-----"), Files.getPosixFilePermissions(first),
                     "The signed file keeps the permissions it had");
+        }
+    }
+
+    @Test
+    void aMessageIsNotSignedOrQueuedWhileItsSigningLookupFails() throws Exception {
+        int closedPort;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            closedPort = socket.getLocalPort();
+        }
+        Path message = Files.writeString(directory.resolve("qeml-unsigned-0.eml"), MESSAGE);
+        RelaySession relaySession = new RelaySession(new Session().addEnvelope(
+                new MessageEnvelope().setMail("author@example.com").setFile(message.toString())));
+
+        Map<String, Object> server = Config.getServer().getMap();
+        Object rspamd = server.get("rspamd");
+        server.put("rspamd", Map.of("dkimSigning", Map.of("enabled", true, "backend", "native",
+                "jdbcUrl", "jdbc:postgresql://127.0.0.1:" + closedPort + "/robin", "connectionTimeoutMillis", 500L,
+                "keyPath", directory + "/$domain.$selector.key", "signingQuery", "SELECT 1 WHERE ? IS NOT NULL")));
+        DkimSigningLookup.close();
+        try {
+            long started = System.nanoTime();
+            IOException failure = assertThrows(IOException.class,
+                    () -> DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession));
+            assertTrue(failure.getMessage().contains("example.com"), failure.getMessage());
+            assertTrue(System.nanoTime() - started < 5_000_000_000L, "Bounded by the connection timeout");
+            assertEquals(MESSAGE, read(message), "Left unsigned, for its sender to retry");
+        } finally {
+            DkimSigningLookup.close();
+            if (rspamd == null) {
+                server.remove("rspamd");
+            } else {
+                server.put("rspamd", rspamd);
+            }
         }
     }
 

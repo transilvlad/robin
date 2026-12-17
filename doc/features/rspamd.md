@@ -114,6 +114,28 @@ unsupported envelope rerouting, or headers exceeding the one-MiB rewrite budget
 defer explicitly. The scanner endpoint is a trusted internal service and must
 not be exposed to untrusted callers that could supply their own `User` context.
 
+### Robin's own DKIM signing
+
+With `dkimSigning.enabled`, Robin signs outbound mail itself before queueing it.
+It looks up each sender domain's signing domains and selectors with
+`signingQuery` in the database at `jdbcUrl`, and reads each private key from
+`keyPath`, with `$domain` and `$selector` replaced. A key is read for every
+message, so a rotated key file is used at once, without a restart.
+
+Every node that signs needs every key file. With several nodes, mount them from
+one source: a Kubernetes or Docker secret, Vault Agent or OpenBao Agent
+templates, or a read-only network share. Rspamd as the only signer keeps the keys
+off the Robin nodes altogether.
+
+The lookup runs while the sender waits for the reply to its message. It waits up
+to `connectionTimeoutMillis` (default 5000, 250 to 60000) for a database
+connection and `socketTimeoutSeconds` (default 10, 0 to 600) for the answer; a
+value out of bounds stops startup, and a reload, with an error. A lookup that fails refuses
+the message with a temporary failure, so its sender retries it later: sent
+unsigned, it could fail its domain's DMARC policy. A bot response has no sender
+to retry it, so Robin keeps it in the store folder and tries again on the relay
+queue's retry schedule; it is held in memory, so a restart drops it.
+
 ### Authentication-Results and spam headers
 
 Robin prepends its own trace headers to inbound messages, in the same rewrite as Rspamd's

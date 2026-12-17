@@ -205,6 +205,8 @@ public class RspamdConfig extends ConfigFoundation {
         public void validate() {
             if (!isEnabled()) return;
             getMaxPoolSize();
+            getConnectionTimeoutMillis();
+            getSocketTimeoutSeconds();
         }
 
         /**
@@ -245,6 +247,32 @@ public class RspamdConfig extends ConfigFoundation {
                 throw new IllegalArgumentException("dkimSigning maxPoolSize must be between 1 and 16");
             }
             return size;
+        }
+
+        /**
+         * Gets how long a signing lookup waits for a database connection before it fails.
+         *
+         * @return Timeout in milliseconds between 250 and 60000 (default: 5000).
+         */
+        public long getConnectionTimeoutMillis() {
+            long timeout = getLongProperty("connectionTimeoutMillis", 5000L);
+            if (timeout < 250 || timeout > 60000) {
+                throw new IllegalArgumentException("dkimSigning connectionTimeoutMillis must be between 250 and 60000");
+            }
+            return timeout;
+        }
+
+        /**
+         * Gets how long a signing lookup waits for the database to answer before it fails.
+         *
+         * @return Timeout in seconds between 0 and 600, 0 leaving the driver's default (default: 10).
+         */
+        public int getSocketTimeoutSeconds() {
+            long timeout = getLongProperty("socketTimeoutSeconds", 10L);
+            if (timeout < 0 || timeout > 600) {
+                throw new IllegalArgumentException("dkimSigning socketTimeoutSeconds must be between 0 and 600");
+            }
+            return (int) timeout;
         }
 
         /**

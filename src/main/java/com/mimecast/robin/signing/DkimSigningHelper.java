@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFileAttributeView;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -55,8 +56,9 @@ public final class DkimSigningHelper {
      * the envelope has no file.
      *
      * @param relaySession Session whose envelope files should be signed prior to enqueue.
+     * @throws IOException When the signing lookup fails, so the message is not queued unsigned.
      */
-    public static void applyDkimSignaturesIfEnabled(RelaySession relaySession) {
+    public static void applyDkimSignaturesIfEnabled(RelaySession relaySession) throws IOException {
         RspamdConfig rspamdConfig = Config.getServer().getRspamd();
         RspamdConfig.DkimSigningConfig signingConfig = rspamdConfig.getDkimSigning();
         if (!signingConfig.isEnabled()) return;
@@ -85,7 +87,13 @@ public final class DkimSigningHelper {
             String senderDomain = extractSenderDomain(envelope.getMail());
             if (senderDomain == null) continue;
 
-            List<String[]> signingOptions = DkimSigningLookup.getInstance(signingConfig).lookup(senderDomain);
+            List<String[]> signingOptions;
+            try {
+                signingOptions = DkimSigningLookup.getInstance(signingConfig).lookup(senderDomain);
+            } catch (SQLException e) {
+                // Sent unsigned, it could fail the domain's DMARC policy; refused, its sender retries it.
+                throw new IOException("DKIM signing lookup failed for " + senderDomain + ": " + e.getMessage(), e);
+            }
             log.debug("DKIM signing: {} option(s) for domain {}", signingOptions.size(), senderDomain);
 
             if (signingOptions.isEmpty()) continue;

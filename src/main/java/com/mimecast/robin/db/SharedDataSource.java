@@ -92,9 +92,11 @@ public final class SharedDataSource {
     }
 
     /**
-     * Builds a shared pool's configuration.
+     * Builds a pool's configuration, for the shared pools and the pools of other lookups alike.
+     *
+     * @param socketTimeoutSeconds Socket timeout in seconds, or 0 to leave the driver's default.
      */
-    static HikariConfig poolConfig(String name, String jdbcUrl, String user, String password, int maxPoolSize,
+    public static HikariConfig poolConfig(String name, String jdbcUrl, String user, String password, int maxPoolSize,
                                    long connectionTimeoutMillis, long initializationFailTimeoutMillis,
                                    int socketTimeoutSeconds) {
         HikariConfig cfg = new HikariConfig();

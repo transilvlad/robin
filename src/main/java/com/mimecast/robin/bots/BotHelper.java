@@ -4,9 +4,9 @@ import com.mimecast.robin.main.Config;
 import com.mimecast.robin.mime.EmailBuilder;
 import com.mimecast.robin.mime.parts.MimePart;
 import com.mimecast.robin.mx.SessionRouting;
-import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueFiles;
 import com.mimecast.robin.queue.RelaySession;
+import com.mimecast.robin.queue.RetryScheduler;
 import com.mimecast.robin.signing.DkimSigningHelper;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.EmailDirection;
@@ -24,6 +24,9 @@ import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Utility class for common bot operations.
@@ -96,7 +99,7 @@ public class BotHelper {
      *   <li>Resolves MX records via SessionRouting</li>
      *   <li>Builds MIME email with provided parts</li>
      *   <li>Writes email to store</li>
-     *   <li>Queues for delivery</li>
+     *   <li>Signs and queues it for delivery, see {@link #signAndQueue(RelaySession, int)}</li>
      * </ul>
      *
      * @param originalSession Original SMTP session.
@@ -163,22 +166,98 @@ public class BotHelper {
         RelaySession relaySession = new RelaySession(routedSession);
         relaySession.setProtocol("ESMTP");
 
-        // Persist envelope files to queue folder and delete original.
-        var originalFile = Path.of(envelope.getFile());
-        if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
-            throw new IOException("Failed to persist bot response envelope files before enqueue");
-        }
-        Files.deleteIfExists(originalFile);
-
-        // Apply DKIM signatures for outbound emails before enqueueing. Bot responses
-        // are built in-process rather than accepted over SMTP, so they never hit the
-        // signing hook in RelayMessage.deliver(); do it here to keep the two outbound
-        // code paths symmetric.
-        DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
-
-        // Queue for delivery.
-        PersistentQueue.getInstance().enqueue(relaySession);
-
-        log.info("Queued bot response for delivery to: {}", replyTo);
+        signAndQueue(relaySession, 1);
     }
+
+    /**
+     * Signs a bot response and queues it for delivery.
+     * <p>Bot responses are built in-process rather than accepted over SMTP, so they never hit the
+     * signing hook in {@code RelayMessage.deliver()}, and have no sender to retry them when signing
+     * fails. A response is therefore signed in the store folder, before it enters the queue folder.
+     * While it cannot be signed it stays in the store folder and is tried again on the relay queue's retry
+     * schedule, as undeliverable outbound mail is, rather than sent unsigned. It is deleted once
+     * that schedule runs out. A response waiting to be signed is held in memory, so a restart drops it.
+     *
+     * @param relaySession Relay session of the response, its envelope file in the store folder.
+     * @param attempt      Signing attempt, from 1.
+     * @return True if queued, false if deferred or dropped.
+     * @throws IOException If the signed response cannot be queued.
+     */
+    static boolean signAndQueue(RelaySession relaySession, int attempt) throws IOException {
+        try {
+            DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
+        } catch (IOException e) {
+            deferSigning(relaySession, attempt, e.getMessage());
+            return false;
+        }
+
+        // Persist envelope files to queue folder and enqueue, then delete original.
+        Path originalFile = Path.of(relaySession.getSession().getEnvelopes().getFirst().getFile());
+        try {
+            QueueFiles.enqueue(relaySession);
+        } finally {
+            Files.deleteIfExists(originalFile);
+        }
+
+        log.info("Queued bot response for delivery to: {}", recipient(relaySession));
+        return true;
+    }
+
+    /**
+     * Schedules the next signing attempt of a bot response, or deletes it once the retry schedule runs out.
+     *
+     * @param relaySession Relay session of the response.
+     * @param attempt      Signing attempt that failed.
+     * @param error        Signing failure.
+     */
+    private static void deferSigning(RelaySession relaySession, int attempt, String error) {
+        int delay = RetryScheduler.getNextRetry(attempt);
+        if (delay < 0) {
+            log.error("Dropping bot response to {}, unable to sign it after {} attempts: {}",
+                    recipient(relaySession), attempt, error);
+            try {
+                Files.deleteIfExists(Path.of(relaySession.getSession().getEnvelopes().getFirst().getFile()));
+            } catch (IOException e) {
+                log.error("Unable to delete dropped bot response: {}", e.getMessage());
+            }
+            return;
+        }
+
+        log.warn("Deferring bot response to {} for {}s, unable to sign it: {}", recipient(relaySession), delay, error);
+        signingRetry.schedule(() -> {
+            try {
+                signAndQueue(relaySession, attempt + 1);
+            } catch (IOException | RuntimeException e) {
+                log.error("Failed to queue bot response to {}: {}", recipient(relaySession), e.getMessage(), e);
+            }
+        }, delay);
+    }
+
+    private static String recipient(RelaySession relaySession) {
+        return String.join(", ", relaySession.getSession().getEnvelopes().getFirst().getRcpts());
+    }
+
+    /**
+     * Schedules a task after a delay in seconds.
+     */
+    @FunctionalInterface
+    interface Scheduler {
+        void schedule(Runnable task, long delaySeconds);
+    }
+
+    /**
+     * Runs the signing retries of bot responses. Replaced in tests.
+     */
+    static volatile Scheduler signingRetry = new Scheduler() {
+        private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "bot-response-signing");
+            thread.setDaemon(true);
+            return thread;
+        });
+
+        @Override
+        public void schedule(Runnable task, long delaySeconds) {
+            executor.schedule(task, delaySeconds, TimeUnit.SECONDS);
+        }
+    };
 }

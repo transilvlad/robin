@@ -64,6 +64,12 @@
     // A value out of bounds stops startup, and a reload, with an error.
     // maxPoolSize: 4,
 
+    // How long a lookup waits for a connection (Default: 5000, 250 to 60000), and for the database
+    // to answer (Default: 10, 0 to 600, 0 leaves the driver's default). A lookup that fails
+    // refuses the message with a temporary failure rather than send it unsigned.
+    // connectionTimeoutMillis: 5000,
+    // socketTimeoutSeconds: 10,
+
     // Filesystem path template for DKIM private key files (PKCS8 PEM, produced by rspamd dkim_keygen).
     // $domain and $selector are replaced at runtime. Must be readable by the Robin process.
     keyPath: "/var/lib/rspamd/dkim/$domain.$selector.key",

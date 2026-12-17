@@ -7,6 +7,8 @@ import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 
 import java.lang.reflect.Field;
+import java.net.ServerSocket;
+import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -104,6 +106,31 @@ class DkimSigningLookupTest {
         DkimSigningLookup.close();
 
         assertNull(field.get(null), "Singleton should be null after close");
+    }
+
+    @Test
+    void aDatabaseThatDoesNotAnswerFailsTheLookupWithinItsTimeouts() throws Exception {
+        try (ServerSocket silent = new ServerSocket(0)) {
+            Map<String, Object> map = new HashMap<>(Map.of("enabled", true,
+                    "jdbcUrl", "jdbc:postgresql://127.0.0.1:" + silent.getLocalPort() + "/robin",
+                    "user", "robin", "password", "robin", "connectionTimeoutMillis", 500L, "socketTimeoutSeconds", 1L,
+                    "signingQuery", "SELECT domain, selector FROM dkim_signing WHERE sender_domain = ?"));
+            DkimSigningLookup lookup = DkimSigningLookup.getInstance(new RspamdConfig.DkimSigningConfig(map));
+            try {
+                long started = System.nanoTime();
+                assertThrows(SQLException.class, () -> lookup.lookup("example.com"));
+                assertTrue(System.nanoTime() - started < 5_000_000_000L, "Bounded by the timeouts");
+            } finally {
+                DkimSigningLookup.close();
+            }
+        }
+    }
+
+    @Test
+    void lookupTimeoutsDefaultToFiveSecondsToConnectAndTenToAnswer() {
+        RspamdConfig.DkimSigningConfig config = buildConfig(true);
+        assertEquals(5000L, config.getConnectionTimeoutMillis());
+        assertEquals(10, config.getSocketTimeoutSeconds());
     }
 
     @Test

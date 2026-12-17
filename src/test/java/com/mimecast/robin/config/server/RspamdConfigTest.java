@@ -3,6 +3,7 @@ package com.mimecast.robin.config.server;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -191,6 +192,20 @@ class RspamdConfigTest {
         new RspamdConfig(Map.of("dkimSigning", Map.of("maxPoolSize", 0))).getDkimSigning().validate();
         assertThrows(IllegalArgumentException.class, () -> new RspamdConfig(Map.of("dkimSigning",
                 Map.of("enabled", true, "maxPoolSize", 0))).getDkimSigning().validate());
+    }
+
+    @Test
+    void dkimSigningTimeoutsOutOfBoundsFailValidation() {
+        new RspamdConfig(Map.of("dkimSigning", Map.of("enabled", true))).getDkimSigning().validate();
+        for (Map<String, Object> timeouts : List.<Map<String, Object>>of(Map.of("connectionTimeoutMillis", 0),
+                Map.of("connectionTimeoutMillis", 60001), Map.of("socketTimeoutSeconds", -1),
+                Map.of("socketTimeoutSeconds", 601))) {
+            Map<String, Object> signing = new HashMap<>(timeouts);
+            signing.put("enabled", true);
+            assertThrows(IllegalArgumentException.class,
+                    () -> new RspamdConfig(Map.of("dkimSigning", signing)).getDkimSigning().validate(),
+                    timeouts.toString());
+        }
     }
 
     @Test
