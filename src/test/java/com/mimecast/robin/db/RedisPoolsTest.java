@@ -41,6 +41,7 @@ class RedisPoolsTest {
         assertEquals("HTTPS", client.getSslParameters().getEndpointIdentificationAlgorithm());
         assertEquals(300, client.getSocketTimeoutMillis());
         assertEquals(300, client.getConnectionTimeoutMillis());
+        assertFalse(client.isAutoNegotiateProtocol(), "Speaks RESP2 without negotiating, and warning, on each connection");
 
         var plain = RedisPools.clientConfig(300, "", "", false);
         assertNull(plain.getUser());

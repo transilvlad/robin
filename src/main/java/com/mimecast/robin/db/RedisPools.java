@@ -93,7 +93,9 @@ public final class RedisPools {
     public static JedisClientConfig clientConfig(int timeoutMillis, String user, String password, boolean tls) {
         DefaultJedisClientConfig.Builder client = DefaultJedisClientConfig.builder()
                 .connectionTimeoutMillis(timeoutMillis)
-                .socketTimeoutMillis(timeoutMillis);
+                .socketTimeoutMillis(timeoutMillis)
+                // RESP2, which Jedis falls back to anyway, warning on every connection when left to negotiate.
+                .autoNegotiateProtocol(false);
         if (user != null && !user.isEmpty()) {
             client.user(user);
         }
