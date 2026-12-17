@@ -2,12 +2,8 @@ package com.mimecast.robin.scanners.rbl;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.xbill.DNS.Lookup;
-import org.xbill.DNS.Record;
 import org.xbill.DNS.TextParseException;
-import org.xbill.DNS.Type;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -56,7 +52,7 @@ public class RblChecker {
 
     /**
      * LRU cache of RBL results keyed by IP and provider list.
-     * <p>Both listed and clean results are cached; failed lookups are not.
+     * <p>Both listed and clean results are cached; failed lookups, and RBLs refusing them, are not.
      */
     @SuppressWarnings("serial")
     private static final Map<String, CachedResult> CACHE = Collections.synchronizedMap(
@@ -131,7 +127,9 @@ public class RblChecker {
             List<RblResult> results = allFutures.get(timeoutSeconds, TimeUnit.SECONDS);
 
             // Cache completed lookups only; timeouts and failures are retried on next connection.
-            CACHE.put(cacheKey, new CachedResult(results, System.currentTimeMillis() + CACHE_TTL_MILLIS));
+            if (results.stream().noneMatch(RblResult::isFailed)) {
+                CACHE.put(cacheKey, new CachedResult(results, System.currentTimeMillis() + CACHE_TTL_MILLIS));
+            }
 
             return results;
         } catch (Exception e) {
@@ -154,26 +152,19 @@ public class RblChecker {
 
             log.debug("Checking {} against RBL {}", ip, rblProvider);
 
-            Record[] records = new Lookup(lookupDomain, Type.A).run();
-
-            boolean isListed = (records != null && records.length > 0);
-            List<String> aRecords = new ArrayList<>();
-
-            if (isListed) {
-                for (Record record : records) {
-                    aRecords.add(record.rdataToString());
-                }
-                log.debug("{} is listed in {} with responses: {}", ip, rblProvider, aRecords);
+            BlocklistAnswer answer = BlocklistAnswer.query(lookupDomain, rblProvider);
+            if (answer.listed()) {
+                log.debug("{} is listed in {} with responses: {}", ip, rblProvider, answer.addresses());
             }
 
-            return new RblResult(ip, rblProvider, isListed, aRecords);
+            return new RblResult(ip, rblProvider, answer.listed(), answer.addresses(), answer.failed());
 
         } catch (TextParseException e) {
             log.warn("Invalid lookup format for IP {} against {}: {}", ip, rblProvider, e.getMessage());
-            return new RblResult(ip, rblProvider, false, Collections.emptyList());
+            return new RblResult(ip, rblProvider, false, Collections.emptyList(), true);
         } catch (Exception e) {
             log.error("Error checking {} against {}: {}", ip, rblProvider, e.getMessage());
-            return new RblResult(ip, rblProvider, false, Collections.emptyList());
+            return new RblResult(ip, rblProvider, false, Collections.emptyList(), true);
         }
     }
 

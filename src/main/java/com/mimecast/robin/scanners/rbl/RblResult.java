@@ -15,6 +15,7 @@ public class RblResult {
     private final String rblProvider;
     private final boolean listed;
     private final List<String> responseRecords;
+    private final boolean failed;
 
     /**
      * Constructor.
@@ -25,6 +26,20 @@ public class RblResult {
      * @param responseRecords The A records returned by the RBL provider (if any)
      */
     public RblResult(String ip, String rblProvider, boolean listed, List<String> responseRecords) {
+        this(ip, rblProvider, listed, responseRecords, false);
+    }
+
+    /**
+     * Constructor.
+     *
+     * @param ip              The IP address that was checked
+     * @param rblProvider     The RBL provider that was queried
+     * @param listed          Whether the IP is listed in this RBL
+     * @param responseRecords The A records returned by the RBL provider (if any)
+     * @param failed          Whether the lookup failed or the RBL refused it
+     */
+    public RblResult(String ip, String rblProvider, boolean listed, List<String> responseRecords, boolean failed) {
+        this.failed = failed;
         this.ip = ip;
         this.rblProvider = rblProvider;
         this.listed = listed;
@@ -58,6 +73,16 @@ public class RblResult {
      */
     public boolean isListed() {
         return listed;
+    }
+
+    /**
+     * Check if the lookup failed, such as on a DNS timeout or an RBL refusing the query.
+     * <p>A failed lookup is not listed, and says nothing about the IP.
+     *
+     * @return true if the lookup failed, false otherwise
+     */
+    public boolean isFailed() {
+        return failed;
     }
 
     /**

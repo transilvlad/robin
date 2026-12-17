@@ -5,7 +5,11 @@ import com.mimecast.robin.scanners.rbl.RblChecker;
 import com.mimecast.robin.scanners.rbl.RblResult;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
+import org.xbill.DNS.DClass;
 import org.xbill.DNS.Lookup;
+import org.xbill.DNS.Message;
+import org.xbill.DNS.Rcode;
 import org.xbill.DNS.Type;
 
 import java.util.ArrayList;
@@ -18,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * RBL Checker Test.
  * <p>Tests for the RBL Checker utility.
  */
+@Isolated // Replaces the default DNS resolver.
 class RblCheckerTest {
 
     private static final String CLEAN_IP = "192.168.1.1";
@@ -191,6 +196,56 @@ class RblCheckerTest {
 
         assertNotNull(results);
         assertEquals(2, results.size());
+    }
+
+    @Test
+    void errorCodesAndAnswersOutsideTheLoopbackRangeAreNoListing() {
+        LocalDnsResolver.put("5.0.0.10.refusing.example.com", Type.A, List.of("127.255.255.254"));
+        LocalDnsResolver.put("5.0.0.10.uribl.example.com", Type.A, List.of("127.0.0.1"));
+        LocalDnsResolver.put("5.0.0.10.hijacked.example.com", Type.A, List.of("198.51.100.1"));
+        LocalDnsResolver.put("5.0.0.10.mixed.example.com", Type.A, List.of("127.255.255.254", "127.0.0.2"));
+
+        for (String provider : List.of("refusing.example.com", "uribl.example.com", "hijacked.example.com")) {
+            RblResult result = RblChecker.checkIpAgainstRbl("10.0.0.5", provider);
+            assertFalse(result.isListed(), provider);
+            assertTrue(result.isFailed(), provider);
+        }
+        RblResult mixed = RblChecker.checkIpAgainstRbl("10.0.0.5", "mixed.example.com");
+        assertTrue(mixed.isListed());
+        assertFalse(mixed.isFailed());
+        assertFalse(RblChecker.checkIpAgainstRbl(CLEAN_IP, "test-rbl-1.example.com").isFailed(), "Not listed is no failure");
+    }
+
+    @Test
+    void aRefusedLookupIsNotRememberedAsClean() {
+        LocalDnsResolver.put("9.0.0.10.later.example.com", Type.A, List.of("127.255.255.254"));
+        List<RblResult> refused = RblChecker.checkIpAgainstRbls("10.0.0.9", List.of("later.example.com"));
+        assertTrue(refused.get(0).isFailed());
+
+        LocalDnsResolver.put("9.0.0.10.later.example.com", Type.A, List.of("127.0.0.2"));
+        Lookup.getDefaultCache(DClass.IN).clearCache();
+        assertTrue(RblChecker.checkIpAgainstRbls("10.0.0.9", List.of("later.example.com")).get(0).isListed(),
+                "Asked again on the next connection");
+    }
+
+    @Test
+    void aLookupTheResolverCannotAnswerFails() {
+        Lookup.setDefaultResolver(new LocalDnsResolver() {
+            @Override
+            public Message send(Message question) {
+                Message answer = super.send(question);
+                answer.getHeader().setRcode(Rcode.SERVFAIL);
+                return answer;
+            }
+        });
+        try {
+            Lookup.getDefaultCache(DClass.IN).clearCache();
+            RblResult result = RblChecker.checkIpAgainstRbl("10.0.0.11", "test-rbl-1.example.com");
+            assertFalse(result.isListed());
+            assertTrue(result.isFailed(), "A SERVFAIL says nothing about the IP");
+        } finally {
+            Lookup.setDefaultResolver(new LocalDnsResolver());
+        }
     }
 
     /**

@@ -2,12 +2,8 @@ package com.mimecast.robin.scanners.rbl;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.xbill.DNS.Lookup;
-import org.xbill.DNS.Record;
 import org.xbill.DNS.TextParseException;
-import org.xbill.DNS.Type;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -26,13 +22,11 @@ import java.util.stream.Collectors;
  * lookups there is no octet reversal. Checks are run in parallel with a configurable
  * timeout.
  *
- * <p>Note: 127.255.255.254 in a response indicates the query was made from a public
- * resolver that Spamhaus rate-limits. Use a local recursive resolver to avoid this.
+ * <p>Answers that are errors rather than listings, such as Spamhaus's 127.255.255.254 for a query
+ * through a public resolver, are read as a failed lookup; see {@link BlocklistAnswer}.
  */
 public class DblChecker {
     private static final Logger log = LogManager.getLogger(DblChecker.class);
-
-    private static final String RATE_LIMIT_RESPONSE = "127.255.255.254";
 
     private DblChecker() {}
 
@@ -78,29 +72,18 @@ public class DblChecker {
             String lookupName = domain + "." + dblProvider;
             log.debug("DBL lookup: {}", lookupName);
 
-            Record[] records = new Lookup(lookupName, Type.A).run();
-            boolean isListed = records != null && records.length > 0;
-            List<String> aRecords = new ArrayList<>();
-
-            if (isListed) {
-                for (Record record : records) {
-                    String addr = record.rdataToString();
-                    aRecords.add(addr);
-                    if (RATE_LIMIT_RESPONSE.equals(addr)) {
-                        log.warn("DBL rate-limit response ({}) for {} — use a local resolver", addr, lookupName);
-                    }
-                }
-                log.debug("{} listed in {} with responses: {}", domain, dblProvider, aRecords);
+            BlocklistAnswer answer = BlocklistAnswer.query(lookupName, dblProvider);
+            if (answer.listed()) {
+                log.debug("{} listed in {} with responses: {}", domain, dblProvider, answer.addresses());
             }
-
-            return new DblResult(domain, dblProvider, isListed, aRecords);
+            return new DblResult(domain, dblProvider, answer.listed(), answer.addresses(), answer.failed());
 
         } catch (TextParseException e) {
             log.warn("Invalid DBL lookup for domain {} against {}: {}", domain, dblProvider, e.getMessage());
-            return new DblResult(domain, dblProvider, false, Collections.emptyList());
+            return new DblResult(domain, dblProvider, false, Collections.emptyList(), true);
         } catch (Exception e) {
             log.error("Error checking {} against {}: {}", domain, dblProvider, e.getMessage());
-            return new DblResult(domain, dblProvider, false, Collections.emptyList());
+            return new DblResult(domain, dblProvider, false, Collections.emptyList(), true);
         }
     }
 }

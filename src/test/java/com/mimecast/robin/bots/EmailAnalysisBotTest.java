@@ -12,6 +12,7 @@ import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.xbill.DNS.Lookup;
+import org.xbill.DNS.Type;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -240,6 +241,34 @@ class EmailAnalysisBotTest {
                 .toList();
 
         assertEquals(List.of("PTR reputation: ptr-sender.com"), names);
+    }
+
+    @Test
+    void aBlocklistThatRefusesTheQueryIsAWarningNotAPass() {
+        LocalDnsResolver.put("70.113.0.203.test-rbl.robin-email-analysis.example", Type.A, List.of("127.255.255.254"));
+        LocalDnsResolver.put("71.113.0.203.test-rbl.robin-email-analysis.example", Type.A, List.of("127.0.0.2"));
+
+        EmailAnalysisBot.CheckResult refused = senderIpDnsbl("203.0.113.70");
+        assertEquals("WARN", String.valueOf(refused.status()));
+        assertEquals("refused [127.255.255.254]", refused.evidence().get("test-rbl.robin-email-analysis.example"));
+
+        EmailAnalysisBot.CheckResult listed = senderIpDnsbl("203.0.113.71");
+        assertEquals("FAIL", String.valueOf(listed.status()));
+
+        EmailAnalysisBot.CheckResult clear = senderIpDnsbl("203.0.113.72");
+        assertEquals("PASS", String.valueOf(clear.status()));
+        assertEquals("clear", clear.evidence().get("test-rbl.robin-email-analysis.example"));
+    }
+
+    private static EmailAnalysisBot.CheckResult senderIpDnsbl(String ip) {
+        Session session = new Session();
+        session.setFriendAddr(ip);
+        session.addEnvelope(new MessageEnvelope());
+        EmailAnalysisBot.AnalysisReport report = new EmailAnalysisBot().analyze(
+                new Connection(session), null, reputationOnlyConfig(true));
+        return report.byCategory(EmailAnalysisBot.Category.REPUTATION).stream()
+                .filter(check -> check.name().equals("Sender IP DNSBL"))
+                .findFirst().orElseThrow();
     }
 
     @Test

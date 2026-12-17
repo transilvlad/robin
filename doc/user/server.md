@@ -364,6 +364,8 @@ Example `server.json5` (core listeners & feature flags):
         rejectEnabled: true,
 
         // List of RBL providers to check against.
+        // An answer that is an error code, such as Spamhaus's 127.255.255.254 for a query through
+        // a public DNS resolver, lists nothing: query through a local recursive resolver.
         providers: [
           "zen.spamhaus.org",
           "bl.spamcop.net",

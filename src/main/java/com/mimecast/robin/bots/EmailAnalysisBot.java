@@ -289,7 +289,10 @@ public class EmailAnalysisBot implements BotProcessor {
         boolean listed = results.stream().anyMatch(RblResult::isListed);
         for (RblResult result : results) {
             b.evidence(result.getRblProvider(),
-                    result.isListed() ? "LISTED " + result.getResponseRecords() : "clear");
+                    blocklistEvidence(result.isListed(), result.isFailed(), result.getResponseRecords()));
+        }
+        if (!listed && unanswered(results.size(), cfg.getRblProviders(), results.stream().anyMatch(RblResult::isFailed))) {
+            return unansweredBlocklist(b, "The connecting IP");
         }
         return b.status(listed ? Status.FAIL : Status.PASS)
                 .summary(listed ? "The connecting IP is listed by at least one DNSBL." :
@@ -329,7 +332,10 @@ public class EmailAnalysisBot implements BotProcessor {
         boolean listed = results.stream().anyMatch(DblResult::isListed);
         for (DblResult result : results) {
             b.evidence(result.getDblProvider(),
-                    result.isListed() ? "LISTED " + result.getResponseRecords() : "clear");
+                    blocklistEvidence(result.isListed(), result.isFailed(), result.getResponseRecords()));
+        }
+        if (!listed && unanswered(results.size(), cfg.getDblProviders(), results.stream().anyMatch(DblResult::isFailed))) {
+            return unansweredBlocklist(b, "The domain");
         }
         return b.status(listed ? Status.FAIL : Status.PASS)
                 .summary(listed ? "Domain is listed by at least one configured DBL." :
@@ -1054,7 +1060,10 @@ public class EmailAnalysisBot implements BotProcessor {
         boolean listed = results.stream().anyMatch(RblResult::isListed);
         for (RblResult result : results) {
             b.evidence(result.getRblProvider(),
-                    result.isListed() ? "LISTED " + result.getResponseRecords() : "clear");
+                    blocklistEvidence(result.isListed(), result.isFailed(), result.getResponseRecords()));
+        }
+        if (!listed && unanswered(results.size(), cfg.getRblProviders(), results.stream().anyMatch(RblResult::isFailed))) {
+            return unansweredBlocklist(b, "The MX IP");
         }
         return b.status(listed ? Status.FAIL : Status.PASS)
                 .summary(listed ? "The MX IP is listed by at least one DNSBL." :
@@ -1950,6 +1959,25 @@ public class EmailAnalysisBot implements BotProcessor {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private static String blocklistEvidence(boolean listed, boolean failed, List<String> answers) {
+        if (listed) return "LISTED " + answers;
+        if (failed) return answers.isEmpty() ? "no answer" : "refused " + answers;
+        return "clear";
+    }
+
+    // A blocklist that failed, refused or timed out says nothing about the name it was asked about.
+    private static boolean unanswered(int results, List<String> providers, boolean anyFailed) {
+        return anyFailed || results < providers.size();
+    }
+
+    private static CheckResult unansweredBlocklist(CheckResult.Builder b, String subject) {
+        return b.status(Status.WARN)
+                .summary(subject + " was not listed, but not every configured blocklist answered.")
+                .remediation("Check the DNS resolver Robin uses: blocklists such as Spamhaus refuse queries "
+                        + "through public resolvers.")
+                .build();
     }
 
     private static boolean isHttpsUri(String value) {
