@@ -36,9 +36,21 @@ public class DefaultTLSSocket implements TLSSocket {
     private static volatile SSLContext clientContext;
 
     /**
-     * Server context cache entry with the keystore configuration it was built from.
+     * Server keystore set by {@link #setServerKeyStore}, or null to read the {@code javax.net.ssl} properties.
      */
-    private record CachedContext(SSLContext context, KeyManager[] keyManagers, String keyStorePath, String keyStoreType) {
+    private static volatile ServerKeyStore serverKeyStore;
+
+    /**
+     * Server keystore file with its password and type, published together so a handshake never reads the file
+     * of one keystore with the password of another.
+     */
+    private record ServerKeyStore(String path, String password, String type) {
+    }
+
+    /**
+     * Server context cache entry with the keystore it was built from.
+     */
+    private record CachedContext(SSLContext context, KeyManager[] keyManagers, ServerKeyStore keyStore) {
     }
 
     /**
@@ -245,8 +257,8 @@ public class DefaultTLSSocket implements TLSSocket {
 
     /**
      * Resets the cached SSL contexts.
-     * <p>Must be called when the trust manager factory changes so new connections
-     * pick up the new trust material.
+     * <p>Must be called when the trust manager factory or the server certificate changes so new
+     * connections pick up the new trust or key material.
      */
     public static void resetContextCache() {
         synchronized (CONTEXT_LOCK) {
@@ -262,34 +274,75 @@ public class DefaultTLSSocket implements TLSSocket {
      * @throws Exception Problems with TrustManager, KeyManager or keystore.
      */
     private CachedContext getServerContext() throws Exception {
-        String path = Config.getProperties().getStringProperty("javax.net.ssl.keyStore");
-        String storeType = Config.getProperties().getStringProperty("javax.net.ssl.keyStoreType", "JKS");
+        ServerKeyStore keyStore = getServerKeyStore();
 
         CachedContext cached = serverContext;
-        if (cached != null && StringUtils.equals(cached.keyStorePath(), path) && StringUtils.equals(cached.keyStoreType(), storeType)) {
+        if (cached != null && cached.keyStore().equals(keyStore)) {
             return cached;
         }
 
         synchronized (CONTEXT_LOCK) {
             cached = serverContext;
-            if (cached != null && StringUtils.equals(cached.keyStorePath(), path) && StringUtils.equals(cached.keyStoreType(), storeType)) {
+            if (cached != null && cached.keyStore().equals(keyStore)) {
                 return cached;
             }
 
+            char[] password = keyStore.password().toCharArray();
             KeyManagerFactory kmf = KeyManagerFactory.getInstance("SunX509");
-            KeyStore ks = KeyStore.getInstance(storeType);
-            ks.load(getKeyStore(), getKeyStorePassword());
-            kmf.init(ks, getKeyStorePassword());
+            KeyStore ks = KeyStore.getInstance(keyStore.type());
+            try (InputStream input = getKeyStore(keyStore.path())) {
+                ks.load(input, password);
+            }
+            kmf.init(ks, password);
             KeyManager[] km = kmf.getKeyManagers();
 
             @SuppressWarnings("squid:S4423")
             SSLContext sc = SSLContext.getInstance("TLS");
             sc.init(km, new TrustManager[]{Factories.getTrustManager()}, null);
 
-            cached = new CachedContext(sc, km, path, storeType);
+            cached = new CachedContext(sc, km, keyStore);
             serverContext = cached;
             return cached;
         }
+    }
+
+    /**
+     * Sets the server keystore new connections use, in place of the {@code javax.net.ssl} properties.
+     * <p>Also sets those properties, for code that reads them. A null path clears it.
+     *
+     * @param path     Keystore file.
+     * @param password Keystore password.
+     * @param type     Keystore type, or null for JKS.
+     */
+    public static void setServerKeyStore(String path, String password, String type) {
+        serverKeyStore = path == null ? null
+                : new ServerKeyStore(path, password != null ? password : "", type != null ? type : "JKS");
+        if (path == null) {
+            return;
+        }
+        System.setProperty("javax.net.ssl.keyStore", path);
+        System.setProperty("javax.net.ssl.keyStorePassword", password != null ? password : "");
+        if (type != null) {
+            System.setProperty("javax.net.ssl.keyStoreType", type);
+        } else {
+            System.clearProperty("javax.net.ssl.keyStoreType");
+        }
+    }
+
+    /**
+     * Gets the server keystore: the one set, or else the one the {@code javax.net.ssl} properties name.
+     *
+     * @return Keystore path, password and type.
+     */
+    private static ServerKeyStore getServerKeyStore() {
+        ServerKeyStore keyStore = serverKeyStore;
+        if (keyStore != null) {
+            return keyStore;
+        }
+        String password = Config.getProperties().getStringProperty("javax.net.ssl.keyStorePassword");
+        return new ServerKeyStore(Config.getProperties().getStringProperty("javax.net.ssl.keyStore"),
+                StringUtils.isNotBlank(password) ? password : "",
+                Config.getProperties().getStringProperty("javax.net.ssl.keyStoreType", "JKS"));
     }
 
     /**
@@ -318,11 +371,11 @@ public class DefaultTLSSocket implements TLSSocket {
     /**
      * Gets keystore.
      *
+     * @param path Keystore file.
      * @return Keystore.
      */
-    private InputStream getKeyStore() {
+    private InputStream getKeyStore(String path) {
         try {
-            String path = Config.getProperties().getStringProperty("javax.net.ssl.keyStore");
             if (StringUtils.isNotBlank(path)) {
                 return new BufferedInputStream(new java.io.FileInputStream(path), 8192);
             }
@@ -330,15 +383,5 @@ public class DefaultTLSSocket implements TLSSocket {
             log.error("Error getting keystore.");
         }
         return null;
-    }
-
-    /**
-     * Gets keystore password
-     *
-     * @return Password.
-     */
-    private char[] getKeyStorePassword() {
-        String password = Config.getProperties().getStringProperty("javax.net.ssl.keyStorePassword");
-        return StringUtils.isNotBlank(password) ? password.toCharArray() : "".toCharArray();
     }
 }

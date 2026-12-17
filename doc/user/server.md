@@ -18,7 +18,17 @@ than continuing without working TLS. To use PEM, configure both `pemCert` (a cha
 with the leaf first) and `pemKey` (the matching, unencrypted PKCS8 RSA or EC key).
 PEM takes precedence over `keystore`; invalid PEM does not fall back to a keystore.
 Expired or not-yet-valid PEM certificates and mismatched keys are rejected.
-Restart the server after replacing TLS files.
+
+A renewed certificate needs no restart. Every minute, Robin checks whether the
+`pemCert` and `pemKey` files, or the `keystore`, changed. When they did, it loads
+them with the same checks, and new connections use them; connections already
+encrypted keep the certificate they started with. A change that fails the checks,
+such as a certificate written before its key, is logged and the current
+certificate kept; the changed files are tried again every minute, so that a key
+made readable or a certificate that becomes valid later is loaded without the
+files changing again. This suits certbot, acme.sh,
+cert-manager, Caddy or any other ACME client that replaces the files in place,
+symbolic links included.
 
 For outbound certificate validation, `truststore: ""` uses the JVM's configured
 or default CA roots. A nonempty `truststore` selects that file and must be readable

@@ -18,6 +18,7 @@ import com.mimecast.robin.smtp.audit.SecurityRecordWriter;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 import com.mimecast.robin.smtp.security.ConnectionStoreFactory;
 import com.mimecast.robin.smtp.security.ConnectionTracker;
+import com.mimecast.robin.smtp.security.DefaultTLSSocket;
 import com.mimecast.robin.smtp.security.SharedLimitStore;
 import com.mimecast.robin.storage.LmtpConnectionPool;
 import com.mimecast.robin.storage.StorageCleaner;
@@ -110,6 +111,7 @@ public class Server extends Foundation {
         init(path); // Initialize foundation configuration.
         registerShutdownHook(); // Register shutdown hook for graceful termination.
         loadKeystore(); // Load SSL keystore.
+        TlsCertificateWatcher.start(); // Load renewed certificates without a restart.
         startup(); // Start prerequisite services.
 
         // Create SMTP listeners based on configuration.
@@ -526,9 +528,7 @@ public class Server extends Foundation {
         } catch (Exception e) {
             throw new IllegalStateException("Cannot initialize configured TLS keystore", e);
         }
-        System.setProperty("javax.net.ssl.keyStore", keyStorePath);
-        System.setProperty("javax.net.ssl.keyStorePassword", password);
-        System.clearProperty("javax.net.ssl.keyStoreType");
+        DefaultTLSSocket.setServerKeyStore(keyStorePath, password, null);
     }
 
     /**
@@ -546,7 +546,7 @@ public class Server extends Foundation {
 
     /**
      * Loads PEM certificate and private key, converts to PKCS12 keystore,
-     * and sets system properties for TLS.
+     * and sets it as the server keystore for TLS.
      *
      * @param certPath Path to PEM certificate file (may contain chain).
      * @param keyPath  Path to PEM private key file (PKCS8 format).
@@ -609,9 +609,7 @@ public class Server extends Foundation {
             ks.store(os, pw);
         }
 
-        System.setProperty("javax.net.ssl.keyStore", tempKs.toString());
-        System.setProperty("javax.net.ssl.keyStorePassword", password);
-        System.setProperty("javax.net.ssl.keyStoreType", "PKCS12");
+        DefaultTLSSocket.setServerKeyStore(tempKs.toString(), password, "PKCS12");
     }
 
     /**
