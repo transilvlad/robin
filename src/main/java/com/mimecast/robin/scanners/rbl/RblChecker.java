@@ -15,6 +15,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 /**
@@ -108,15 +109,14 @@ public class RblChecker {
             return cached.results();
         }
 
+        // Create a future for each RBL check
+        List<CompletableFuture<RblResult>> futures = rblProviders.stream()
+                .map(rbl -> CompletableFuture.supplyAsync(
+                        () -> checkIpAgainstRbl(ip, rbl),
+                        RBL_EXECUTOR
+                ))
+                .collect(Collectors.toList());
         try {
-            // Create a future for each RBL check
-            List<CompletableFuture<RblResult>> futures = rblProviders.stream()
-                    .map(rbl -> CompletableFuture.supplyAsync(
-                            () -> checkIpAgainstRbl(ip, rbl),
-                            RBL_EXECUTOR
-                    ))
-                    .collect(Collectors.toList());
-
             // Combine all futures into a single future that completes when all checks complete
             CompletableFuture<List<RblResult>> allFutures = CompletableFuture.allOf(
                     futures.toArray(new CompletableFuture[0])
@@ -135,7 +135,14 @@ public class RblChecker {
             }
 
             return results;
+        } catch (TimeoutException e) {
+            // Checks still waiting for a thread are dropped, so a slow DNS does not leave a backlog
+            // that makes later connections' checks time out too.
+            futures.forEach(future -> future.cancel(false));
+            log.warn("RBL checks of {} timed out after {} seconds", ip, timeoutSeconds);
+            return Collections.emptyList();
         } catch (Exception e) {
+            futures.forEach(future -> future.cancel(false));
             log.error("Error checking IP against RBLs: {}", e.getMessage());
             return Collections.emptyList();
         }

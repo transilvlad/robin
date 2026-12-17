@@ -15,6 +15,7 @@ import org.xbill.DNS.Type;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -243,6 +244,34 @@ class RblCheckerTest {
             RblResult result = RblChecker.checkIpAgainstRbl("10.0.0.11", "test-rbl-1.example.com");
             assertFalse(result.isListed());
             assertTrue(result.isFailed(), "A SERVFAIL says nothing about the IP");
+        } finally {
+            Lookup.setDefaultResolver(new LocalDnsResolver());
+        }
+    }
+
+    @Test
+    void checksStillQueuedWhenTheirConnectionGivesUpAreNotRun() throws Exception {
+        AtomicInteger asked = new AtomicInteger();
+        Lookup.setDefaultResolver(new LocalDnsResolver() {
+            @Override
+            public Message send(Message question) {
+                asked.incrementAndGet();
+                try {
+                    Thread.sleep(1500);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.send(question);
+            }
+        });
+        try {
+            List<String> providers = new ArrayList<>();
+            for (int i = 0; i < 30; i++) {
+                providers.add("slow-" + i + ".example.com");
+            }
+            assertTrue(RblChecker.checkIpAgainstRbls("10.0.0.12", providers, 1).isEmpty(), "Timed out");
+            Thread.sleep(2500);
+            assertTrue(asked.get() <= 10, "Only the checks that had a thread ran: " + asked.get());
         } finally {
             Lookup.setDefaultResolver(new LocalDnsResolver());
         }
