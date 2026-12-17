@@ -1,16 +1,18 @@
 package com.mimecast.robin.queue;
 
 import com.mimecast.robin.config.BasicConfig;
+import com.mimecast.robin.config.server.RedisConfig;
+import com.mimecast.robin.db.RedisPools;
 import com.mimecast.robin.main.Config;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import redis.clients.jedis.Jedis;
-import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPoolConfig;
 import redis.clients.jedis.Pipeline;
 import redis.clients.jedis.PipeliningBase;
 import redis.clients.jedis.Response;
 import redis.clients.jedis.Transaction;
+import redis.clients.jedis.util.Pool;
 
 import java.io.Serializable;
 import java.util.ArrayList;
@@ -31,33 +33,38 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     private static final Logger log = LogManager.getLogger(RedisQueueDatabase.class);
     private static final int MAX_MUTATION_ATTEMPTS = 5;
 
-    private JedisPool jedisPool;
-    private final String host;
-    private final int port;
+    private Pool<Jedis> jedisPool;
+    private final RedisConfig redisConfig;
     private final String queueKey;
     // Set while reading the queue ID fails, so the failure is logged once.
     private final AtomicBoolean queueIdFailing = new AtomicBoolean();
 
     public RedisQueueDatabase() {
-        BasicConfig queueConfig = Config.getServer().getQueue();
-        BasicConfig redisConfig = new BasicConfig(queueConfig.getMapProperty("queueRedis"));
-        this.host = redisConfig.getStringProperty("host", "localhost");
-        this.port = Math.toIntExact(redisConfig.getLongProperty("port", 6379L));
-        this.queueKey = redisConfig.getStringProperty("queueKey", "robin:queue");
+        this(Config.getServer().getQueue().getMapProperty("queueRedis"));
+    }
+
+    /**
+     * Constructs a Redis queue database from its {@code queueRedis} settings.
+     *
+     * @param settings Settings: where Redis is, how to connect, and the queue's key.
+     */
+    RedisQueueDatabase(Map<String, Object> settings) {
+        this.redisConfig = new RedisConfig(settings);
+        this.queueKey = new BasicConfig(settings).getStringProperty("queueKey", "robin:queue");
     }
 
     @Override
     public void initialize() {
         try {
-            JedisPoolConfig poolConfig = new JedisPoolConfig();
-            poolConfig.setMaxTotal(10);
-            poolConfig.setMaxIdle(5);
+            JedisPoolConfig poolConfig = RedisPools.poolConfig(redisConfig);
             poolConfig.setMinIdle(1);
             poolConfig.setTestOnBorrow(true);
-            this.jedisPool = new JedisPool(poolConfig, host, port);
+            RedisPools.Target target = RedisPools.target("queueRedis", redisConfig, poolConfig);
+            this.jedisPool = target.pool().get();
             try (Jedis jedis = jedisPool.getResource()) {
                 jedis.ping();
             }
+            log.info("Redis queue database {} at {}", queueKey, target.address());
         } catch (Exception e) {
             throw new RuntimeException("Failed to initialize Redis queue database", e);
         }

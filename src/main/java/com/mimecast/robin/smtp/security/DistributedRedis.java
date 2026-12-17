@@ -1,25 +1,17 @@
 package com.mimecast.robin.smtp.security;
 
 import com.mimecast.robin.config.server.DistributedRateConfig;
+import com.mimecast.robin.db.RedisPools;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import redis.clients.jedis.DefaultJedisClientConfig;
-import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.Jedis;
-import redis.clients.jedis.JedisClientConfig;
-import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPoolConfig;
-import redis.clients.jedis.JedisSentinelPool;
 import redis.clients.jedis.exceptions.JedisDataException;
 import redis.clients.jedis.exceptions.JedisException;
 import redis.clients.jedis.util.Pool;
 
-import javax.net.ssl.SSLParameters;
-import java.time.Duration;
-import java.util.LinkedHashSet;
 import java.util.NoSuchElementException;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -31,7 +23,8 @@ import java.util.function.Supplier;
  * connecting, and each reply, so a slow Redis cannot hold SMTP threads for long. After a call
  * fails, calls fail at once for {@code retrySeconds} without touching Redis, so a Redis that is
  * down or hung costs callers nothing while they use process-local limits; then a single call
- * tries Redis again, and the others keep failing at once until it succeeds.
+ * tries Redis again, and the others keep failing at once until it succeeds. Only that call ends
+ * the outage: calls that were already running when it started do not.
  *
  * <p>A call Redis answers with an error, such as {@code WRONGTYPE}, a script error or {@code OOM},
  * fails alone too: Redis is reachable, so other calls go on using it. That is logged at most once a
@@ -39,7 +32,10 @@ import java.util.function.Supplier;
  *
  * <p>A call that finds every pooled connection in use for {@code timeoutMillis} fails alone: Redis
  * answers, too slowly for the load, and the calls holding the connections find out if it does
- * not. That is logged at most once a minute, suggesting a larger {@code poolMaxTotal}.
+ * not. That is logged at most once a minute, suggesting a larger {@code poolMaxTotal}. When more
+ * calls than the pool has connections find none free within one {@code timeoutMillis}, Redis is
+ * too slow for the load, and it is treated as unavailable, as when a call fails, so callers stop
+ * waiting on it.
  *
  * <p>An outage is logged when it starts and when it ends, not on every call, and each failed call
  * is counted in {@code robin_distributed_store_error_total}.
@@ -82,6 +78,7 @@ public class DistributedRedis implements AutoCloseable {
     private final String address;
     private final int poolMaxTotal;
     private final int timeoutMillis;
+    private final long timeoutNanos;
     private final long retryNanos;
     private final LongSupplier clock;
 
@@ -89,6 +86,9 @@ public class DistributedRedis implements AutoCloseable {
     private boolean unavailable;
     private long retryAt;
     private boolean probing;
+    // Calls that found no free pooled connection within a timeout of the first of them, since when.
+    private int exhaustedCalls;
+    private long exhaustedSince;
     // When a pool with no free connection may be logged again.
     private Long exhaustedLogAt;
     // When a call Redis refused may be logged again.
@@ -104,64 +104,18 @@ public class DistributedRedis implements AutoCloseable {
     }
 
     DistributedRedis(DistributedRateConfig config, LongSupplier clock) {
-        int timeout = config.getTimeoutMillis();
-        JedisPoolConfig poolConfig = new JedisPoolConfig();
-        poolConfig.setMaxTotal(config.getPoolMaxTotal());
+        JedisPoolConfig poolConfig = RedisPools.poolConfig(config);
         // Not checked on borrow: against a hung Redis each idle connection's check would wait out
         // the timeout in turn. A connection that fails a call is discarded instead.
         poolConfig.setTestOnBorrow(false);
-        poolConfig.setBlockWhenExhausted(true);
-        poolConfig.setMaxWait(Duration.ofMillis(timeout));
-        JedisClientConfig client = clientConfig(timeout, config.getUser(), config.getPassword(), config.isTls());
-        String master = config.getSentinelMaster();
-        if (master.isEmpty()) {
-            HostAndPort server = new HostAndPort(config.getHost(), config.getPort());
-            this.poolFactory = () -> new JedisPool(poolConfig, server, client);
-            this.address = server.toString();
-        } else {
-            Set<HostAndPort> sentinels = new LinkedHashSet<>();
-            for (String node : config.getSentinelNodes()) {
-                sentinels.add(HostAndPort.from(node));
-            }
-            if (sentinels.isEmpty()) {
-                throw new IllegalArgumentException("distributed-rate sentinel.master needs sentinel.nodes");
-            }
-            JedisClientConfig sentinel = clientConfig(timeout, config.getSentinelUser(), config.getSentinelPassword(),
-                    config.isTls());
-            this.poolFactory = () -> new JedisSentinelPool(master, sentinels, poolConfig, client, sentinel);
-            this.address = master + " through Sentinel " + sentinels;
-        }
+        RedisPools.Target target = RedisPools.target("distributed-rate", config, poolConfig);
+        this.poolFactory = target.pool();
+        this.address = target.address();
         this.poolMaxTotal = config.getPoolMaxTotal();
-        this.timeoutMillis = timeout;
+        this.timeoutMillis = config.getTimeoutMillis();
+        this.timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         this.retryNanos = TimeUnit.SECONDS.toNanos(config.getRetrySeconds());
         this.clock = clock;
-    }
-
-    /**
-     * Builds the settings of connections to Redis or its sentinels.
-     *
-     * @param timeoutMillis Connect and reply timeout.
-     * @param user          ACL user, or empty for the default user.
-     * @param password      Password, or empty for none.
-     * @param tls           True to connect with TLS, checking the certificate names the host.
-     * @return Client settings.
-     */
-    static JedisClientConfig clientConfig(int timeoutMillis, String user, String password, boolean tls) {
-        DefaultJedisClientConfig.Builder client = DefaultJedisClientConfig.builder()
-                .connectionTimeoutMillis(timeoutMillis)
-                .socketTimeoutMillis(timeoutMillis);
-        if (user != null && !user.isEmpty()) {
-            client.user(user);
-        }
-        if (password != null && !password.isEmpty()) {
-            client.password(password);
-        }
-        if (tls) {
-            SSLParameters parameters = new SSLParameters();
-            parameters.setEndpointIdentificationAlgorithm("HTTPS");
-            client.ssl(true).sslParameters(parameters);
-        }
-        return client.build();
     }
 
     /**
@@ -181,12 +135,12 @@ public class DistributedRedis implements AutoCloseable {
             } catch (JedisDataException e) {
                 // Redis answered, refusing this call, such as on a wrong key type, a script error or
                 // out of memory: only this call falls back, and calls go on using Redis.
-                succeeded();
+                succeeded(probe);
                 SmtpMetrics.incrementDistributedStoreError();
                 refused(operation, e);
                 throw new Unavailable(operation, String.valueOf(e.getMessage()), e);
             }
-            succeeded();
+            succeeded(probe);
             return result;
         } catch (Unavailable e) {
             throw e;
@@ -283,8 +237,11 @@ public class DistributedRedis implements AutoCloseable {
         probing = false;
     }
 
-    private synchronized void succeeded() {
-        if (unavailable) {
+    /**
+     * @param probe True when the call is the one probe, which alone ends an outage.
+     */
+    private synchronized void succeeded(boolean probe) {
+        if (unavailable && probe) {
             unavailable = false;
             log.info("Distributed rate limiting Redis {} is available again; limits are shared", address);
         }
@@ -292,6 +249,16 @@ public class DistributedRedis implements AutoCloseable {
 
     private synchronized void exhausted() {
         long now = clock.getAsLong();
+        if (exhaustedCalls == 0 || now - exhaustedSince > timeoutNanos) {
+            exhaustedCalls = 0;
+            exhaustedSince = now;
+        }
+        if (++exhaustedCalls > poolMaxTotal) {
+            exhaustedCalls = 0;
+            unavailable("more calls than its " + poolMaxTotal + " pooled connections found none free within "
+                    + timeoutMillis + " ms");
+            return;
+        }
         if (exhaustedLogAt == null || now - exhaustedLogAt >= 0) {
             exhaustedLogAt = now + EXHAUSTED_LOG_NANOS;
             log.warn("Distributed rate limiting Redis {} had no free pooled connection within {} ms; calls that find "
@@ -310,11 +277,15 @@ public class DistributedRedis implements AutoCloseable {
     }
 
     private synchronized void failed(Exception e) {
+        unavailable(e.getMessage());
+    }
+
+    private synchronized void unavailable(String reason) {
         retryAt = clock.getAsLong() + retryNanos;
         if (!unavailable) {
             unavailable = true;
             log.warn("Distributed rate limiting Redis {} is unavailable; limits are process-local, retrying every {} seconds: {}",
-                    address, TimeUnit.NANOSECONDS.toSeconds(retryNanos), e.getMessage());
+                    address, TimeUnit.NANOSECONDS.toSeconds(retryNanos), reason);
         }
     }
 

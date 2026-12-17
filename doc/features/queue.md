@@ -218,10 +218,15 @@ Redis provides high-performance in-memory queue persistence with optional disk p
 ```
 
 **Compatibility:**
-- Works with standard Redis (version 5.0+)
+- Works with standard Redis (version 5.0+), directly or through Redis Sentinel
+- Connects with a password or an ACL user, and over TLS (see [Redis Options](#redis-options))
 - Compatible with AWS Elasticache for Redis
 - Compatible with Azure Cache for Redis
-- No Redis password authentication required (configure via connection string if needed)
+
+Redis replicates to its replicas asynchronously, so when Sentinel fails over, the queue changes the old
+master had not yet passed on are lost: a message accepted just before is not delivered, and one delivered
+just before may be delivered again. Redis's `min-replicas-to-write` and `min-replicas-max-lag` narrow that
+window; a SQL queue on a synchronously replicated database closes it.
 
 ### MariaDB
 MariaDB provides a robust SQL-based queue with transaction support and LONGBLOB storage for serialized objects.
@@ -586,6 +591,14 @@ reset its original age.
 | `queueRedis.enabled` | Boolean | `false` | Enable Redis backend |
 | `queueRedis.host` | String | `localhost` | Redis server hostname |
 | `queueRedis.port` | Integer | `6379` | Redis server port |
+| `queueRedis.user` | String | (none) | Redis ACL user |
+| `queueRedis.password` | String | (none) | Redis password; use a `{$secret:...}` reference |
+| `queueRedis.tls` | Boolean | `false` | Connect over TLS, to Redis and to its sentinels. The JVM must trust the server's certificate, which must name the host connected to |
+| `queueRedis.timeoutMillis` | Integer | `2000` | Longest wait for a pooled connection, to connect, and for each reply, 50 to 30000; a call that waits longer fails, and mail being received gets a temporary failure |
+| `queueRedis.poolMaxTotal` | Integer | `10` | Connections in the pool, 1 to 1000 |
+| `queueRedis.sentinel.master` | String | (none) | Name of the master Redis Sentinel monitors; reaches Redis through Sentinel instead of `host` and `port`, and follows the master when it fails over |
+| `queueRedis.sentinel.nodes` | List | (none) | Sentinels as `host:port`; required with `sentinel.master` |
+| `queueRedis.sentinel.user`, `queueRedis.sentinel.password` | String | (none) | ACL user and password of the sentinels |
 | `queueRedis.queueKey` | String | `robin:queue` | Redis key name for the queue LIST |
 
 ### MariaDB Options

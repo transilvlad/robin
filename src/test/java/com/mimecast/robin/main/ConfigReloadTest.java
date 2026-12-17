@@ -99,4 +99,27 @@ class ConfigReloadTest {
         assertThrows(IllegalArgumentException.class,
                 () -> Config.initServer(directory.resolve("server.json5").toString()));
     }
+
+    @Test
+    void aSharedLimitsRedisSettingOutOfBoundsRefusesStartupAndTheReload() throws Exception {
+        var originalServer = Config.getServer();
+        Files.writeString(directory.resolve("distributed-rate.json5"), "{enabled:true,poolMaxTotal:0}");
+
+        assertThrows(IllegalStateException.class, Config::triggerReload);
+        assertSame(originalServer, Config.getServer());
+        assertThrows(IllegalArgumentException.class,
+                () -> Config.initServer(directory.resolve("server.json5").toString()));
+
+        Files.writeString(directory.resolve("distributed-rate.json5"), "{enabled:false,poolMaxTotal:0}");
+        assertDoesNotThrow(() -> Config.initServer(directory.resolve("server.json5").toString()),
+                "Settings of a Redis not used are not checked");
+    }
+
+    @Test
+    void aQueueRedisSettingOutOfBoundsRefusesStartup() throws Exception {
+        Files.writeString(directory.resolve("queue.json5"), "{queueRedis:{enabled:true,timeoutMillis:10}}");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> Config.initServer(directory.resolve("server.json5").toString()));
+    }
 }

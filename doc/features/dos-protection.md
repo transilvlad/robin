@@ -217,11 +217,14 @@ own capacity stay per node, so adding a node adds capacity:
 | `tls` | `false` | Connect to Redis and its sentinels with TLS |
 | `sentinel` | none | Find the Redis through Redis Sentinel |
 | `keyPrefix` | `robin:conn:` | Prefix of every key written |
-| `poolMaxTotal` | `10` | Pooled Redis connections, per store |
-| `keyTtlSeconds` | `600` | Expiry of connection counts and windows |
-| `leaseSeconds` | `60` | How long a stopped node's counts and slots still count |
-| `timeoutMillis` | `500` | Longest wait for a pooled connection, to connect, and for each reply |
-| `retrySeconds` | `5` | How long Redis is left alone after a call failed |
+| `poolMaxTotal` | `10` | Pooled Redis connections, per store, 1 to 1000 |
+| `keyTtlSeconds` | `600` | Expiry of connection counts and windows, 1 to 86400 |
+| `leaseSeconds` | `60` | How long a stopped node's counts and slots still count, 3 to 3600 |
+| `timeoutMillis` | `500` | Longest wait for a pooled connection, to connect, and for each reply, 50 to 30000 |
+| `retrySeconds` | `5` | How long Redis is left alone after a call failed, 1 to 300 |
+
+A value out of these bounds stops the node from starting, and a reload that
+sets one keeps the configuration it replaces.
 
 With TLS, the Redis certificate must be trusted by the JVM, through
 `javax.net.ssl.trustStore` for a private certificate authority, and must name
@@ -275,7 +278,12 @@ meanwhile on nodes that could still reach Redis.
 A call that finds every pooled connection in use for `timeoutMillis` uses the
 node's own limits for that call alone, since Redis is answering, just not fast
 enough for the load. It is counted as a failed call and logged at most once a
-minute; raise `poolMaxTotal` if it recurs.
+minute; raise `poolMaxTotal` if it recurs. When more calls than `poolMaxTotal`
+find no free connection within one `timeoutMillis`, Redis is too slow for the
+load, and it is treated as unavailable, as when a call fails, so connections
+stop waiting on it until a single call tries it again after `retrySeconds`.
+Calls that were already running when an outage started do not end it; only
+that call does.
 
 A call Redis answers with an error, such as `WRONGTYPE` for a key of another
 type, a script error or `OOM` when Redis is out of memory, also uses the node's

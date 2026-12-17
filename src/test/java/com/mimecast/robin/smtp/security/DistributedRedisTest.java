@@ -32,12 +32,15 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @Isolated
 class DistributedRedisTest {
+    // The answer Redis gives a command against a key of another type.
+    private static final String WRONGTYPE = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+
     private final AtomicLong clock = new AtomicLong();
-    private HungServer hung;
+    private FakeRedis hung;
 
     @BeforeEach
     void start() throws IOException {
-        hung = new HungServer();
+        hung = FakeRedis.hung();
     }
 
     @AfterEach
@@ -159,18 +162,30 @@ class DistributedRedisTest {
 
     @Test
     void closingWhileTheSentinelsAreAskedClosesThePoolTheyAnswerFor() throws Exception {
-        try (SlowSentinel sentinel = new SlowSentinel(); var executor = Executors.newFixedThreadPool(2)) {
+        var asked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        // Names the master once released, and confirms subscriptions to its fail-overs.
+        try (FakeRedis sentinel = new FakeRedis(command -> {
+            if (command.getFirst().equalsIgnoreCase("SENTINEL")) {
+                asked.countDown();
+                return !release.await(10, TimeUnit.SECONDS) ? null : "*2\r\n$9\r\n127.0.0.1\r\n$1\r\n1\r\n";
+            }
+            if (command.getFirst().equalsIgnoreCase("SUBSCRIBE")) {
+                return "*3\r\n$9\r\nsubscribe\r\n$" + command.get(1).length() + "\r\n" + command.get(1) + "\r\n:1\r\n";
+            }
+            return "+OK\r\n";
+        }); var executor = Executors.newFixedThreadPool(2)) {
             DistributedRedis redis = slowSentinelRedis(sentinel.port());
             var call = executor.submit(() -> redis.call("get", jedis -> jedis.get("key")));
-            assertTrue(sentinel.asked.await(5, TimeUnit.SECONDS));
+            assertTrue(asked.await(5, TimeUnit.SECONDS));
             executor.submit(redis::close).get(1, TimeUnit.SECONDS);
 
-            sentinel.release.countDown();
+            release.countDown();
             var error = assertThrows(ExecutionException.class, () -> call.get(5, TimeUnit.SECONDS));
             assertInstanceOf(DistributedRedis.Unavailable.class, error.getCause());
             // A pool left open would keep listening to the sentinel for fail-overs.
             Thread.sleep(500);
-            assertEquals(sentinel.subscribed.get(), sentinel.unsubscribed.get(), "The pool made is closed");
+            assertEquals(0, sentinel.open.get(), "The pool made is closed");
         }
     }
 
@@ -200,21 +215,6 @@ class DistributedRedisTest {
                 "enabled", true, "sentinel", Map.of("master", "robin-limits")))));
     }
 
-    @Test
-    void connectionsCarryTheAclUserAndCheckTheServerNameOverTls() {
-        var client = DistributedRedis.clientConfig(300, "robin", "secret", true);
-        assertEquals("robin", client.getUser());
-        assertEquals("secret", client.getPassword());
-        assertTrue(client.isSsl());
-        assertEquals("HTTPS", client.getSslParameters().getEndpointIdentificationAlgorithm());
-        assertEquals(300, client.getSocketTimeoutMillis());
-
-        var plain = DistributedRedis.clientConfig(300, "", "", false);
-        assertNull(plain.getUser());
-        assertNull(plain.getPassword());
-        assertFalse(plain.isSsl());
-    }
-
     private DistributedRedis sentinelRedis(int sentinelPort) {
         return new DistributedRedis(new DistributedRateConfig(Map.of("enabled", true, "timeoutMillis", 200,
                 "retrySeconds", 5, "poolMaxTotal", 2,
@@ -241,8 +241,50 @@ class DistributedRedisTest {
     }
 
     @Test
+    void moreCallsThanPooledConnectionsFindingNoneFreeAreAnOutage() throws Exception {
+        var held = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        try (FakeRedis answering = new FakeRedis(command -> "+PONG\r\n");
+             DistributedRedis redis = redis(answering.port());
+             var executor = Executors.newFixedThreadPool(5)) {
+            assertEquals("PONG", redis.call("ping", jedis -> jedis.ping()));
+            // Two slow calls hold both pooled connections.
+            var holders = new java.util.ArrayList<java.util.concurrent.Future<String>>();
+            for (int i = 0; i < 2; i++) {
+                holders.add(executor.submit(() -> redis.call("hold", jedis -> {
+                    held.countDown();
+                    assertTrue(release.await(10, TimeUnit.SECONDS));
+                    return jedis.ping();
+                })));
+            }
+            assertTrue(held.await(5, TimeUnit.SECONDS));
+            var waiting = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (int i = 0; i < 3; i++) {
+                waiting.add(executor.submit(() ->
+                        assertThrows(DistributedRedis.Unavailable.class, () -> redis.call("ping", jedis -> jedis.ping()))));
+            }
+            for (var call : waiting) {
+                call.get(5, TimeUnit.SECONDS);
+            }
+            assertTrue(redis.isUnavailable(), "Three calls found none of two connections free: Redis is too slow");
+
+            release.countDown();
+            for (var holder : holders) {
+                assertEquals("PONG", holder.get(5, TimeUnit.SECONDS));
+            }
+            assertTrue(redis.isUnavailable(), "Calls already running do not end the outage");
+            assertFailsAtOnce(redis);
+
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(5));
+            assertEquals("PONG", redis.call("probe", jedis -> jedis.ping()));
+            assertFalse(redis.isUnavailable(), "The probe ends it");
+        }
+    }
+
+    @Test
     void aCallRedisRefusesFailsAloneWithoutAnOutage() throws IOException {
-        try (RefusingServer refusing = new RefusingServer(); DistributedRedis redis = redis(refusing.port())) {
+        // A long timeout: only Redis's answer may fail the call.
+        try (FakeRedis refusing = new FakeRedis(command -> WRONGTYPE); DistributedRedis redis = redis(refusing.port(), 2000)) {
             var error = assertThrows(DistributedRedis.Unavailable.class,
                     () -> redis.call("eval", jedis -> jedis.get("key")));
             assertTrue(error.getMessage().contains("WRONGTYPE"), error.getMessage());
@@ -256,12 +298,18 @@ class DistributedRedisTest {
 
     @Test
     void aRefusedProbeEndsTheOutage() throws IOException {
-        try (RefusingServer refusing = new RefusingServer(); DistributedRedis redis = redis(refusing.port())) {
-            refusing.hang.set(true);
+        var drop = new AtomicBoolean(true);
+        // Dropping the connection starts the outage at once, so the timeout, long enough for a loaded
+        // machine, only bounds the probe, which only Redis's answer may fail.
+        try (FakeRedis refusing = new FakeRedis(command -> {
+                if (drop.get()) throw new IOException("dropped");
+                return WRONGTYPE;
+            });
+             DistributedRedis redis = redis(refusing.port(), 2000)) {
             assertThrows(DistributedRedis.Unavailable.class, () -> redis.call("get", jedis -> jedis.get("key")));
             assertTrue(redis.isUnavailable());
 
-            refusing.hang.set(false);
+            drop.set(false);
             clock.addAndGet(TimeUnit.SECONDS.toNanos(5));
             assertThrows(DistributedRedis.Unavailable.class, () -> redis.call("get", jedis -> jedis.get("key")));
             assertFalse(redis.isUnavailable(), "Redis answered the probe");
@@ -341,6 +389,8 @@ class DistributedRedisTest {
              DistributedRedis redis = new DistributedRedis(new DistributedRateConfig(Map.of("enabled", true,
                      "host", "127.0.0.1", "port", proxy.port(), "timeoutMillis", 200, "poolMaxTotal", 4)), clock::get);
              var executor = Executors.newFixedThreadPool(4)) {
+            // The first call makes the pool, and calls meanwhile fail at once rather than wait for it.
+            assertEquals("PONG", redis.call("ping", jedis -> jedis.ping()));
             // Four calls at once leave four idle pooled connections.
             var calls = new java.util.ArrayList<java.util.concurrent.Future<String>>();
             for (int i = 0; i < 4; i++) {
@@ -358,201 +408,6 @@ class DistributedRedisTest {
             long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
             assertTrue(elapsed < 650, "A few timeouts of 200 ms at most, not some per idle connection: " + elapsed);
             proxy.hang.set(false);
-        }
-    }
-
-    /**
-     * Accepts connections and never answers, as a hung Redis does.
-     */
-    private static final class HungServer implements AutoCloseable {
-        private final ServerSocket server = new ServerSocket(0);
-        private final List<Socket> sockets = new CopyOnWriteArrayList<>();
-        final AtomicInteger accepted = new AtomicInteger();
-
-        HungServer() throws IOException {
-            Thread thread = new Thread(() -> {
-                while (!server.isClosed()) {
-                    try {
-                        sockets.add(server.accept());
-                        accepted.incrementAndGet();
-                    } catch (IOException e) {
-                        return;
-                    }
-                }
-            });
-            thread.setDaemon(true);
-            thread.start();
-        }
-
-        int port() {
-            return server.getLocalPort();
-        }
-
-        @Override
-        public void close() throws IOException {
-            server.close();
-            for (Socket socket : sockets) {
-                socket.close();
-            }
-        }
-    }
-
-    /**
-     * Answers every command with a WRONGTYPE error, as Redis does for a key of another type, and
-     * while hanging, answers nothing.
-     */
-    private static final class RefusingServer implements AutoCloseable {
-        private final ServerSocket server = new ServerSocket(0);
-        private final List<Socket> sockets = new CopyOnWriteArrayList<>();
-        final AtomicInteger commands = new AtomicInteger();
-        final AtomicBoolean hang = new AtomicBoolean();
-
-        RefusingServer() throws IOException {
-            Thread thread = new Thread(() -> {
-                while (!server.isClosed()) {
-                    try {
-                        Socket socket = server.accept();
-                        sockets.add(socket);
-                        Thread connection = new Thread(() -> answer(socket));
-                        connection.setDaemon(true);
-                        connection.start();
-                    } catch (IOException e) {
-                        return;
-                    }
-                }
-            });
-            thread.setDaemon(true);
-            thread.start();
-        }
-
-        private void answer(Socket socket) {
-            try (socket) {
-                InputStream in = socket.getInputStream();
-                OutputStream out = socket.getOutputStream();
-                String line;
-                while ((line = readLine(in)) != null) {
-                    // A command is an array of bulk strings: *<count>, then $<length> and the bytes of each.
-                    int count = Integer.parseInt(line.substring(1));
-                    for (int i = 0; i < count; i++) {
-                        int length = Integer.parseInt(readLine(in).substring(1));
-                        in.readNBytes(length + 2);
-                    }
-                    commands.incrementAndGet();
-                    if (!hang.get()) {
-                        out.write("-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
-                                .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-                        out.flush();
-                    }
-                }
-            } catch (IOException | RuntimeException ignored) {
-                // The connection closed.
-            }
-        }
-
-        private static String readLine(InputStream in) throws IOException {
-            StringBuilder line = new StringBuilder();
-            int read;
-            while ((read = in.read()) != -1) {
-                if (read == '\n') {
-                    return line.toString().strip();
-                }
-                line.append((char) read);
-            }
-            return null;
-        }
-
-        int port() {
-            return server.getLocalPort();
-        }
-
-        @Override
-        public void close() throws IOException {
-            server.close();
-            for (Socket socket : sockets) {
-                socket.close();
-            }
-        }
-    }
-
-    /**
-     * A sentinel that names the master once released, and counts the connections that subscribe
-     * to its fail-overs and those that end.
-     */
-    private static final class SlowSentinel implements AutoCloseable {
-        private final ServerSocket server = new ServerSocket(0);
-        private final List<Socket> sockets = new CopyOnWriteArrayList<>();
-        final CountDownLatch asked = new CountDownLatch(1);
-        final CountDownLatch release = new CountDownLatch(1);
-        final AtomicInteger subscribed = new AtomicInteger();
-        final AtomicInteger unsubscribed = new AtomicInteger();
-
-        SlowSentinel() throws IOException {
-            Thread thread = new Thread(() -> {
-                while (!server.isClosed()) {
-                    try {
-                        Socket socket = server.accept();
-                        sockets.add(socket);
-                        Thread connection = new Thread(() -> answer(socket));
-                        connection.setDaemon(true);
-                        connection.start();
-                    } catch (IOException e) {
-                        return;
-                    }
-                }
-            });
-            thread.setDaemon(true);
-            thread.start();
-        }
-
-        private void answer(Socket socket) {
-            boolean subscriber = false;
-            try (socket) {
-                InputStream in = socket.getInputStream();
-                OutputStream out = socket.getOutputStream();
-                String line;
-                while ((line = RefusingServer.readLine(in)) != null) {
-                    List<String> command = new java.util.ArrayList<>();
-                    int count = Integer.parseInt(line.substring(1));
-                    for (int i = 0; i < count; i++) {
-                        int length = Integer.parseInt(RefusingServer.readLine(in).substring(1));
-                        command.add(new String(in.readNBytes(length + 2), 0, length,
-                                java.nio.charset.StandardCharsets.US_ASCII));
-                    }
-                    String reply = "+OK\r\n";
-                    if (command.get(0).equalsIgnoreCase("SENTINEL")) {
-                        asked.countDown();
-                        if (!release.await(10, TimeUnit.SECONDS)) {
-                            return;
-                        }
-                        reply = "*2\r\n$9\r\n127.0.0.1\r\n$1\r\n1\r\n";
-                    } else if (command.get(0).equalsIgnoreCase("SUBSCRIBE")) {
-                        subscriber = true;
-                        subscribed.incrementAndGet();
-                        reply = "*3\r\n$9\r\nsubscribe\r\n$" + command.get(1).length() + "\r\n" + command.get(1)
-                                + "\r\n:1\r\n";
-                    }
-                    out.write(reply.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-                    out.flush();
-                }
-            } catch (IOException | InterruptedException | RuntimeException ignored) {
-                // The connection closed.
-            } finally {
-                if (subscriber) {
-                    unsubscribed.incrementAndGet();
-                }
-            }
-        }
-
-        int port() {
-            return server.getLocalPort();
-        }
-
-        @Override
-        public void close() throws IOException {
-            server.close();
-            for (Socket socket : sockets) {
-                socket.close();
-            }
         }
     }
 

@@ -65,6 +65,38 @@ class RedisQueueDatabaseTest {
     }
 
     @Test
+    void connectsAsAnAclUserAndRefusesAWrongPassword() {
+        String user = "robin-queue-test";
+        try (Jedis admin = new Jedis("localhost", 6379)) {
+            admin.aclSetUser(user, "reset", "on", ">queue-secret", "~*", "+@all");
+            try {
+                RedisQueueDatabase<RelaySession> asUser = new RedisQueueDatabase<>(Map.of(
+                        "user", user, "password", "queue-secret", "queueKey", "robin:queue:acl-test"));
+                asUser.initialize();
+                try {
+                    asUser.enqueue(QueueItem.ready(relaySession("session-acl")));
+                    assertEquals(1, asUser.size());
+                    asUser.clear();
+                } finally {
+                    asUser.close();
+                }
+
+                RedisQueueDatabase<RelaySession> wrong = new RedisQueueDatabase<>(Map.of(
+                        "user", user, "password", "wrong", "queueKey", "robin:queue:acl-test"));
+                RuntimeException e = assertThrows(RuntimeException.class, wrong::initialize);
+                Throwable cause = e;
+                while (cause.getCause() != null) {
+                    cause = cause.getCause();
+                }
+                assertTrue(cause.getMessage().contains("WRONGPASS"), cause.getMessage());
+                wrong.close();
+            } finally {
+                admin.aclDelUser(user);
+            }
+        }
+    }
+
+    @Test
     void testEnqueueClaimAndAcknowledge() {
         RelaySession session1 = relaySession("session-1");
         RelaySession session2 = relaySession("session-2");

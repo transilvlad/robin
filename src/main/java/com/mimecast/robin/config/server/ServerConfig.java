@@ -796,5 +796,13 @@ public class ServerConfig extends ConfigFoundation {
         getScanners();
         getDovecot().validate();
         getRspamd().getDkimSigning().validate();
+        DistributedRateConfig distributedRate = getDistributedRateConfig();
+        if (distributedRate.isEnabled()) {
+            distributedRate.validate();
+        }
+        RedisConfig queueRedis = new RedisConfig(getQueue().getMapProperty("queueRedis"));
+        if (queueRedis.getBooleanProperty("enabled", false)) {
+            queueRedis.validate();
+        }
     }
 }

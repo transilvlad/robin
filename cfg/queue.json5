@@ -83,6 +83,17 @@
     host: "localhost",
     // Redis server port (default: 6379).
     port: 6379,
+    // ACL user and password, if Redis requires them.
+    // user: "robin",
+    // password: "{$secret:ROBIN_QUEUE_REDIS_PASSWORD}",
+    // Connect over TLS; the server's certificate must be trusted by the JVM and name the host (default: false).
+    // tls: false,
+    // Longest wait (milliseconds) for a pooled connection, to connect, and for each reply (default: 2000).
+    // timeoutMillis: 2000,
+    // Connections in the pool (default: 10).
+    // poolMaxTotal: 10,
+    // Reach Redis through Sentinel instead of host and port, following the master when it fails over.
+    // sentinel: { master: "robin-queue", nodes: ["sentinel-1:26379", "sentinel-2:26379", "sentinel-3:26379"] },
     // Redis key name for the queue LIST.
     queueKey: "robin:robin_queue"
   },

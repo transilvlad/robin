@@ -78,6 +78,9 @@ class SharedLimitStoreTest {
 
     @Test
     void concurrentChargesCannotPassTheMaximum() throws Exception {
+        // Each store connects on its first call, which other calls do not wait for.
+        assertEquals(0, nodeA.count("account:race"));
+        assertEquals(0, nodeB.count("account:race"));
         try (var executor = Executors.newFixedThreadPool(8)) {
             List<Callable<Boolean>> charges = new java.util.ArrayList<>();
             for (int i = 0; i < 40; i++) {

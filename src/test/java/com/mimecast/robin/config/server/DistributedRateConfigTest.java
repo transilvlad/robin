@@ -80,4 +80,13 @@ class DistributedRateConfigTest {
         assertEquals("", config.getPassword(), "Password should default to empty");
         assertEquals("robin:conn:", config.getKeyPrefix(), "Prefix should default");
     }
+
+    @Test
+    void leaseRetryAndKeySettingsOutOfBoundsAreRefused() {
+        for (Map<String, Object> map : List.<Map<String, Object>>of(Map.of("leaseSeconds", 2), Map.of("retrySeconds", 0),
+                Map.of("keyTtlSeconds", 0), Map.of("poolMaxTotal", 0))) {
+            assertThrows(IllegalArgumentException.class, () -> new DistributedRateConfig(map).validate(), map.toString());
+        }
+        assertDoesNotThrow(() -> new DistributedRateConfig(null).validate());
+    }
 }
