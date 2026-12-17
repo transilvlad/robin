@@ -7,15 +7,22 @@ import org.apache.logging.log4j.Logger;
 import redis.clients.jedis.DefaultJedisClientConfig;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.Jedis;
+import redis.clients.jedis.JedisClientConfig;
 import redis.clients.jedis.JedisPool;
 import redis.clients.jedis.JedisPoolConfig;
+import redis.clients.jedis.JedisSentinelPool;
 import redis.clients.jedis.exceptions.JedisDataException;
 import redis.clients.jedis.exceptions.JedisException;
+import redis.clients.jedis.util.Pool;
 
+import javax.net.ssl.SSLParameters;
 import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.NoSuchElementException;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * The distributed rate limiting Redis, as used by the stores that share limits between nodes.
@@ -36,6 +43,12 @@ import java.util.function.LongSupplier;
  *
  * <p>An outage is logged when it starts and when it ends, not on every call, and each failed call
  * is counted in {@code robin_distributed_store_error_total}.
+ *
+ * <p>With Redis Sentinel, the pool asks the sentinels for the master and follows it when they fail
+ * over. The pool is made by the first call, so sentinels that are all down are an outage like any
+ * other, retried after {@code retrySeconds}, rather than stopping the node from starting. That call
+ * makes it alone, as the probe, without holding the lock other calls take: they fail at once while
+ * it waits on the sentinels, rather than queueing behind it.
  */
 public class DistributedRedis implements AutoCloseable {
     private static final Logger log = LogManager.getLogger(DistributedRedis.class);
@@ -62,7 +75,10 @@ public class DistributedRedis implements AutoCloseable {
     // How often a pool with no free connection, or a call Redis refused, is logged.
     private static final long EXHAUSTED_LOG_NANOS = TimeUnit.MINUTES.toNanos(1);
 
-    private final JedisPool pool;
+    private final Supplier<Pool<Jedis>> poolFactory;
+    // Made by the probe, outside this lock; set under it.
+    private Pool<Jedis> pool;
+    private boolean closed;
     private final String address;
     private final int poolMaxTotal;
     private final int timeoutMillis;
@@ -96,19 +112,56 @@ public class DistributedRedis implements AutoCloseable {
         poolConfig.setTestOnBorrow(false);
         poolConfig.setBlockWhenExhausted(true);
         poolConfig.setMaxWait(Duration.ofMillis(timeout));
-        String password = config.getPassword();
-        DefaultJedisClientConfig.Builder client = DefaultJedisClientConfig.builder()
-                .connectionTimeoutMillis(timeout)
-                .socketTimeoutMillis(timeout);
-        if (password != null && !password.isEmpty()) {
-            client.password(password);
+        JedisClientConfig client = clientConfig(timeout, config.getUser(), config.getPassword(), config.isTls());
+        String master = config.getSentinelMaster();
+        if (master.isEmpty()) {
+            HostAndPort server = new HostAndPort(config.getHost(), config.getPort());
+            this.poolFactory = () -> new JedisPool(poolConfig, server, client);
+            this.address = server.toString();
+        } else {
+            Set<HostAndPort> sentinels = new LinkedHashSet<>();
+            for (String node : config.getSentinelNodes()) {
+                sentinels.add(HostAndPort.from(node));
+            }
+            if (sentinels.isEmpty()) {
+                throw new IllegalArgumentException("distributed-rate sentinel.master needs sentinel.nodes");
+            }
+            JedisClientConfig sentinel = clientConfig(timeout, config.getSentinelUser(), config.getSentinelPassword(),
+                    config.isTls());
+            this.poolFactory = () -> new JedisSentinelPool(master, sentinels, poolConfig, client, sentinel);
+            this.address = master + " through Sentinel " + sentinels;
         }
-        this.pool = new JedisPool(poolConfig, new HostAndPort(config.getHost(), config.getPort()), client.build());
-        this.address = config.getHost() + ":" + config.getPort();
         this.poolMaxTotal = config.getPoolMaxTotal();
         this.timeoutMillis = timeout;
         this.retryNanos = TimeUnit.SECONDS.toNanos(config.getRetrySeconds());
         this.clock = clock;
+    }
+
+    /**
+     * Builds the settings of connections to Redis or its sentinels.
+     *
+     * @param timeoutMillis Connect and reply timeout.
+     * @param user          ACL user, or empty for the default user.
+     * @param password      Password, or empty for none.
+     * @param tls           True to connect with TLS, checking the certificate names the host.
+     * @return Client settings.
+     */
+    static JedisClientConfig clientConfig(int timeoutMillis, String user, String password, boolean tls) {
+        DefaultJedisClientConfig.Builder client = DefaultJedisClientConfig.builder()
+                .connectionTimeoutMillis(timeoutMillis)
+                .socketTimeoutMillis(timeoutMillis);
+        if (user != null && !user.isEmpty()) {
+            client.user(user);
+        }
+        if (password != null && !password.isEmpty()) {
+            client.password(password);
+        }
+        if (tls) {
+            SSLParameters parameters = new SSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            client.ssl(true).sslParameters(parameters);
+        }
+        return client.build();
     }
 
     /**
@@ -155,7 +208,7 @@ public class DistributedRedis implements AutoCloseable {
      */
     private Jedis borrow(String operation) {
         try {
-            return pool.getResource();
+            return pool(operation).getResource();
         } catch (JedisException e) {
             if (!(e.getCause() instanceof NoSuchElementException)) {
                 throw e;
@@ -167,6 +220,38 @@ public class DistributedRedis implements AutoCloseable {
     }
 
     /**
+     * Gets the pool, making it if there is none yet.
+     * <p>Only the probe gets here without a pool, so one pool is made at a time. It is made outside
+     * the lock, since with Sentinel that waits on each sentinel that does not answer.
+     *
+     * @throws JedisException When the sentinels cannot name a reachable master.
+     * @throws Unavailable    When this was closed while making it.
+     */
+    private Pool<Jedis> pool(String operation) {
+        synchronized (this) {
+            if (pool != null) {
+                return pool;
+            }
+        }
+        Pool<Jedis> made = poolFactory.get();
+        synchronized (this) {
+            if (!closed) {
+                pool = made;
+                return made;
+            }
+        }
+        made.close();
+        throw new Unavailable(operation, "closed", null);
+    }
+
+    /**
+     * @return The Redis used: its host and port, or its master's name and sentinels.
+     */
+    public String getAddress() {
+        return address;
+    }
+
+    /**
      * @return True while calls fail at once because Redis was found unavailable.
      */
     public synchronized boolean isUnavailable() {
@@ -175,15 +260,20 @@ public class DistributedRedis implements AutoCloseable {
 
     /**
      * Decides whether a call may try Redis.
+     * <p>Until there is a pool, the call that makes it is the probe, and other calls fail at once
+     * rather than wait for the sentinels.
      *
-     * @return True when the call is the one probe of an unavailable Redis.
+     * @return True when the call is the one probe: of an unavailable Redis, or making the pool.
      */
     private synchronized boolean startCall(String operation) {
-        if (!unavailable) {
+        if (unavailable) {
+            if (probing || clock.getAsLong() - retryAt < 0) {
+                throw new Unavailable(operation, "Redis " + address + " is unavailable", null);
+            }
+        } else if (pool != null) {
             return false;
-        }
-        if (probing || clock.getAsLong() - retryAt < 0) {
-            throw new Unavailable(operation, "Redis " + address + " is unavailable", null);
+        } else if (probing) {
+            throw new Unavailable(operation, "Redis " + address + " is being connected to", null);
         }
         probing = true;
         return true;
@@ -229,7 +319,10 @@ public class DistributedRedis implements AutoCloseable {
     }
 
     @Override
-    public void close() {
-        pool.close();
+    public synchronized void close() {
+        closed = true;
+        if (pool != null) {
+            pool.close();
+        }
     }
 }

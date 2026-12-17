@@ -8,8 +8,24 @@
   host: "localhost",
   port: 6379,
 
+  // Redis ACL user — leave empty for the default user.
+  user: "",
+
   // Redis password — leave empty if authentication is not required.
   password: "",
+
+  // Connect to Redis, and to its sentinels, with TLS. The server certificate must be trusted
+  // by the JVM (javax.net.ssl.trustStore) and name the host connected to.
+  tls: false,
+
+  // Redis Sentinel: with a master name, host and port are not used; the sentinels name the
+  // master, and Robin follows it when they fail over.
+  // sentinel: {
+  //   master: "robin-limits",
+  //   nodes: ["sentinel-1:26379", "sentinel-2:26379", "sentinel-3:26379"],
+  //   user: "",
+  //   password: ""
+  // },
 
   // Prefix applied to all Redis keys written by this store.
   keyPrefix: "robin:conn:",

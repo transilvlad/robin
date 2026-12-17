@@ -114,7 +114,7 @@ public class SharedLimitStore implements AutoCloseable {
         });
         long period = Math.max(1, leaseSeconds / 3);
         renewer.scheduleAtFixedRate(this::renewLeases, period, period, TimeUnit.SECONDS);
-        log.info("Shared limits use Redis {}:{}", config.getHost(), config.getPort());
+        log.info("Shared limits use Redis {}", redis.getAddress());
     }
 
     /**

@@ -198,13 +198,46 @@ queue destination concurrency. Without it, each node limits on its own.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `host`, `port`, `password` | `localhost`, `6379`, empty | The Redis to share |
+| `host`, `port` | `localhost`, `6379` | The Redis to share |
+| `user`, `password` | empty | Its ACL user, or the default user, and password |
+| `tls` | `false` | Connect to Redis and its sentinels with TLS |
+| `sentinel` | none | Find the Redis through Redis Sentinel |
 | `keyPrefix` | `robin:conn:` | Prefix of every key written |
 | `poolMaxTotal` | `10` | Pooled Redis connections, per store |
 | `keyTtlSeconds` | `600` | Expiry of connection counts and windows |
 | `leaseSeconds` | `60` | How long a stopped node's counts and slots still count |
 | `timeoutMillis` | `500` | Longest wait for a pooled connection, to connect, and for each reply |
 | `retrySeconds` | `5` | How long Redis is left alone after a call failed |
+
+With TLS, the Redis certificate must be trusted by the JVM, through
+`javax.net.ssl.trustStore` for a private certificate authority, and must name
+the host Robin connects to, or the address Sentinel gives for the master.
+
+To keep sharing limits through the loss of a Redis server, run Redis with
+replicas under Redis Sentinel, or Valkey Sentinel, and name the master and the
+sentinels instead of `host` and `port`:
+
+```json5
+{
+  enabled: true,
+  user: "robin",
+  password: "{$secret:REDIS_PASSWORD}",
+  tls: true,
+  sentinel: {
+    master: "robin-limits",
+    nodes: ["sentinel-1:26379", "sentinel-2:26379", "sentinel-3:26379"],
+    user: "robin-sentinel",
+    password: "{$secret:REDIS_SENTINEL_PASSWORD}"
+  }
+}
+```
+
+The sentinels are asked for the master on the first call, not at startup, so a
+node starts while they are unreachable and uses its own limits until they
+answer. One call at a time asks them, and other calls meanwhile use the node's
+own limits at once rather than wait for it. When they fail over, calls to the old master fail and use each node's
+own limits for `retrySeconds`, then go to the new master. The ACL user given to
+the sentinels needs to subscribe to their channels.
 
 Each node counts its own active connections, per IP and in total, and Redis
 holds those counts per node: a node that crashes stops counting once its

@@ -3,6 +3,7 @@ package com.mimecast.robin.config.server;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -22,6 +23,27 @@ class DistributedRateConfigTest {
         assertEquals("robin:conn:", config.getKeyPrefix());
         assertEquals(10, config.getPoolMaxTotal());
         assertEquals(600, config.getKeyTtlSeconds());
+        assertEquals("", config.getUser());
+        assertFalse(config.isTls());
+        assertEquals("", config.getSentinelMaster(), "Redis is reached directly by default");
+        assertEquals(List.of(), config.getSentinelNodes());
+    }
+
+    @Test
+    void sentinelTlsAndAclUserAreRead() {
+        Map<String, Object> map = new HashMap<>();
+        map.put("user", "robin");
+        map.put("tls", true);
+        map.put("sentinel", Map.of("master", " robin-limits ", "nodes", List.of("s1:26379", " ", "s2:26379 "),
+                "user", "sentinel-robin", "password", "sentinel-secret"));
+
+        DistributedRateConfig config = new DistributedRateConfig(map);
+        assertEquals("robin", config.getUser());
+        assertTrue(config.isTls());
+        assertEquals("robin-limits", config.getSentinelMaster());
+        assertEquals(List.of("s1:26379", "s2:26379"), config.getSentinelNodes());
+        assertEquals("sentinel-robin", config.getSentinelUser());
+        assertEquals("sentinel-secret", config.getSentinelPassword());
     }
 
     @Test

@@ -15,6 +15,8 @@ import java.net.Socket;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -96,6 +98,127 @@ class DistributedRedisTest {
                 assertThrows(Exception.class, probe::get);
             }
         }
+    }
+
+    @Test
+    void sentinelsThatDoNotAnswerAreAnOutageNotAStartupFailure() {
+        try (DistributedRedis redis = sentinelRedis(hung.port())) {
+            assertEquals(0, hung.accepted.get(), "Sentinels are asked on the first call, not at startup");
+
+            long started = System.nanoTime();
+            assertThrows(DistributedRedis.Unavailable.class, () -> redis.call("get", jedis -> jedis.get("key")));
+            assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 2000, "Bounded by the timeout");
+            assertTrue(redis.isUnavailable());
+            int connections = hung.accepted.get();
+
+            assertThrows(DistributedRedis.Unavailable.class, () -> redis.call("get", jedis -> jedis.get("key")));
+            assertEquals(connections, hung.accepted.get(), "Sentinels are not asked again before the retry");
+
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(5));
+            assertThrows(DistributedRedis.Unavailable.class, () -> redis.call("get", jedis -> jedis.get("key")));
+            assertTrue(hung.accepted.get() > connections, "Sentinels are asked again after the retry");
+        }
+    }
+
+    @Test
+    void callsWaitingOnAFailedSentinelLookupDoNotEachRepeatIt() throws Exception {
+        try (DistributedRedis redis = sentinelRedis(hung.port()); var executor = Executors.newFixedThreadPool(10)) {
+            var calls = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (int i = 0; i < 10; i++) {
+                calls.add(executor.submit(() ->
+                        assertThrows(DistributedRedis.Unavailable.class, () -> redis.call("get", jedis -> jedis.get("key")))));
+            }
+            for (var call : calls) {
+                call.get(10, TimeUnit.SECONDS);
+            }
+            assertEquals(1, hung.accepted.get(), "One lookup, failed once for every waiting call");
+        }
+    }
+
+    @Test
+    void callsFailAtOnceWhileTheSentinelsAreAskedForTheMaster() throws Exception {
+        // A long timeout, so the call asking the sentinels is surely still waiting on them.
+        try (DistributedRedis redis = slowSentinelRedis(hung.port()); var executor = Executors.newSingleThreadExecutor()) {
+            var first = executor.submit(() -> redis.call("first", jedis -> jedis.get("key")));
+            awaitConnections(1);
+            assertFailsAtOnce(redis);
+            assertFalse(first.isDone(), "Other calls fail at once while one asks the sentinels");
+            assertThrows(Exception.class, first::get);
+            assertTrue(redis.isUnavailable());
+
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(5));
+            var probe = executor.submit(() -> redis.call("probe", jedis -> jedis.get("key")));
+            awaitConnections(2);
+            assertFailsAtOnce(redis);
+            assertTrue(redis.isUnavailable());
+            assertFalse(probe.isDone(), "Other calls fail at once while the probe asks the sentinels");
+            assertEquals(2, hung.accepted.get(), "Only the probe asks the sentinels");
+            assertThrows(Exception.class, probe::get);
+        }
+    }
+
+    @Test
+    void closingWhileTheSentinelsAreAskedClosesThePoolTheyAnswerFor() throws Exception {
+        try (SlowSentinel sentinel = new SlowSentinel(); var executor = Executors.newFixedThreadPool(2)) {
+            DistributedRedis redis = slowSentinelRedis(sentinel.port());
+            var call = executor.submit(() -> redis.call("get", jedis -> jedis.get("key")));
+            assertTrue(sentinel.asked.await(5, TimeUnit.SECONDS));
+            executor.submit(redis::close).get(1, TimeUnit.SECONDS);
+
+            sentinel.release.countDown();
+            var error = assertThrows(ExecutionException.class, () -> call.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(DistributedRedis.Unavailable.class, error.getCause());
+            // A pool left open would keep listening to the sentinel for fail-overs.
+            Thread.sleep(500);
+            assertEquals(sentinel.subscribed.get(), sentinel.unsubscribed.get(), "The pool made is closed");
+        }
+    }
+
+    private DistributedRedis slowSentinelRedis(int sentinelPort) {
+        return new DistributedRedis(new DistributedRateConfig(Map.of("enabled", true, "timeoutMillis", 2000,
+                "retrySeconds", 5, "poolMaxTotal", 2,
+                "sentinel", Map.of("master", "robin-limits", "nodes", List.of("127.0.0.1:" + sentinelPort)))), clock::get);
+    }
+
+    private void awaitConnections(int connections) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (hung.accepted.get() < connections && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertEquals(connections, hung.accepted.get());
+    }
+
+    private static void assertFailsAtOnce(DistributedRedis redis) {
+        long started = System.nanoTime();
+        assertThrows(DistributedRedis.Unavailable.class, () -> redis.call("get", jedis -> jedis.get("key")));
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 500, "Fails at once");
+    }
+
+    @Test
+    void aSentinelMasterNeedsSentinels() {
+        assertThrows(IllegalArgumentException.class, () -> new DistributedRedis(new DistributedRateConfig(Map.of(
+                "enabled", true, "sentinel", Map.of("master", "robin-limits")))));
+    }
+
+    @Test
+    void connectionsCarryTheAclUserAndCheckTheServerNameOverTls() {
+        var client = DistributedRedis.clientConfig(300, "robin", "secret", true);
+        assertEquals("robin", client.getUser());
+        assertEquals("secret", client.getPassword());
+        assertTrue(client.isSsl());
+        assertEquals("HTTPS", client.getSslParameters().getEndpointIdentificationAlgorithm());
+        assertEquals(300, client.getSocketTimeoutMillis());
+
+        var plain = DistributedRedis.clientConfig(300, "", "", false);
+        assertNull(plain.getUser());
+        assertNull(plain.getPassword());
+        assertFalse(plain.isSsl());
+    }
+
+    private DistributedRedis sentinelRedis(int sentinelPort) {
+        return new DistributedRedis(new DistributedRateConfig(Map.of("enabled", true, "timeoutMillis", 200,
+                "retrySeconds", 5, "poolMaxTotal", 2,
+                "sentinel", Map.of("master", "robin-limits", "nodes", List.of("127.0.0.1:" + sentinelPort)))), clock::get);
     }
 
     @Test
@@ -336,6 +459,88 @@ class DistributedRedisTest {
                 line.append((char) read);
             }
             return null;
+        }
+
+        int port() {
+            return server.getLocalPort();
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+            for (Socket socket : sockets) {
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * A sentinel that names the master once released, and counts the connections that subscribe
+     * to its fail-overs and those that end.
+     */
+    private static final class SlowSentinel implements AutoCloseable {
+        private final ServerSocket server = new ServerSocket(0);
+        private final List<Socket> sockets = new CopyOnWriteArrayList<>();
+        final CountDownLatch asked = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        final AtomicInteger subscribed = new AtomicInteger();
+        final AtomicInteger unsubscribed = new AtomicInteger();
+
+        SlowSentinel() throws IOException {
+            Thread thread = new Thread(() -> {
+                while (!server.isClosed()) {
+                    try {
+                        Socket socket = server.accept();
+                        sockets.add(socket);
+                        Thread connection = new Thread(() -> answer(socket));
+                        connection.setDaemon(true);
+                        connection.start();
+                    } catch (IOException e) {
+                        return;
+                    }
+                }
+            });
+            thread.setDaemon(true);
+            thread.start();
+        }
+
+        private void answer(Socket socket) {
+            boolean subscriber = false;
+            try (socket) {
+                InputStream in = socket.getInputStream();
+                OutputStream out = socket.getOutputStream();
+                String line;
+                while ((line = RefusingServer.readLine(in)) != null) {
+                    List<String> command = new java.util.ArrayList<>();
+                    int count = Integer.parseInt(line.substring(1));
+                    for (int i = 0; i < count; i++) {
+                        int length = Integer.parseInt(RefusingServer.readLine(in).substring(1));
+                        command.add(new String(in.readNBytes(length + 2), 0, length,
+                                java.nio.charset.StandardCharsets.US_ASCII));
+                    }
+                    String reply = "+OK\r\n";
+                    if (command.get(0).equalsIgnoreCase("SENTINEL")) {
+                        asked.countDown();
+                        if (!release.await(10, TimeUnit.SECONDS)) {
+                            return;
+                        }
+                        reply = "*2\r\n$9\r\n127.0.0.1\r\n$1\r\n1\r\n";
+                    } else if (command.get(0).equalsIgnoreCase("SUBSCRIBE")) {
+                        subscriber = true;
+                        subscribed.incrementAndGet();
+                        reply = "*3\r\n$9\r\nsubscribe\r\n$" + command.get(1).length() + "\r\n" + command.get(1)
+                                + "\r\n:1\r\n";
+                    }
+                    out.write(reply.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    out.flush();
+                }
+            } catch (IOException | InterruptedException | RuntimeException ignored) {
+                // The connection closed.
+            } finally {
+                if (subscriber) {
+                    unsubscribed.incrementAndGet();
+                }
+            }
         }
 
         int port() {

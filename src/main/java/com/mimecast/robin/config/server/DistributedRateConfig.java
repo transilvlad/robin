@@ -1,6 +1,7 @@
 package com.mimecast.robin.config.server;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -60,6 +61,76 @@ public class DistributedRateConfig {
     public String getPassword() {
         Object value = map.get("password");
         return value instanceof String ? (String) value : "";
+    }
+
+    /**
+     * Redis ACL user.
+     *
+     * @return User name, empty for the default user.
+     */
+    public String getUser() {
+        Object value = map.get("user");
+        return value instanceof String ? (String) value : "";
+    }
+
+    /**
+     * Whether connections to Redis, and to its sentinels, use TLS.
+     * <p>The server's certificate must be trusted by the JVM and name the host connected to.
+     *
+     * @return True for TLS (default: {@code false}).
+     */
+    public boolean isTls() {
+        return Boolean.TRUE.equals(map.get("tls"));
+    }
+
+    /**
+     * Name of the master Redis Sentinel monitors, which turns Sentinel on.
+     * <p>With Sentinel, {@code host} and {@code port} are not used: the sentinels give the
+     * current master, and Robin follows it when they fail over.
+     *
+     * @return Master name, empty when Redis is reached directly (default).
+     */
+    public String getSentinelMaster() {
+        Object value = sentinel().get("master");
+        return value instanceof String ? ((String) value).trim() : "";
+    }
+
+    /**
+     * Sentinels to ask for the master.
+     *
+     * @return {@code host:port} entries.
+     */
+    public List<String> getSentinelNodes() {
+        Object value = sentinel().get("nodes");
+        if (!(value instanceof List<?> nodes)) {
+            return List.of();
+        }
+        return nodes.stream().map(String::valueOf).map(String::trim).filter(node -> !node.isEmpty()).toList();
+    }
+
+    /**
+     * ACL user for the sentinels.
+     *
+     * @return User name, empty for the default user.
+     */
+    public String getSentinelUser() {
+        Object value = sentinel().get("user");
+        return value instanceof String ? (String) value : "";
+    }
+
+    /**
+     * Password for the sentinels.
+     *
+     * @return Password, empty if the sentinels require none.
+     */
+    public String getSentinelPassword() {
+        Object value = sentinel().get("password");
+        return value instanceof String ? (String) value : "";
+    }
+
+    private Map<?, ?> sentinel() {
+        Object value = map.get("sentinel");
+        return value instanceof Map<?, ?> sentinel ? sentinel : Map.of();
     }
 
     /**

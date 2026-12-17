@@ -96,7 +96,7 @@ public class RedisConnectionStore implements ConnectionStore {
         beat();
         long period = Math.max(1, leaseSeconds / 3);
         heartbeat.scheduleAtFixedRate(this::beat, period, period, TimeUnit.SECONDS);
-        log.info("Redis connection store initialized: {}:{}", config.getHost(), config.getPort());
+        log.info("Redis connection store initialized: {}", redis.getAddress());
     }
 
     /**
