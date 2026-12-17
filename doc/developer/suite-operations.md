@@ -786,6 +786,49 @@ Once the mail it handed over is delivered, delete its override rows and its
 `store/`. Bounce another node's mail through that node: a bounce sent to the
 wrong node lists the row under `otherNode` and bounces nothing.
 
+## Scanner replicas
+
+The `scanner-replicas` profile adds a second Rspamd and a second ClamAV,
+`suite-rspamd-2` and `suite-clamav-2`. Each answers to the same role alias as
+the first, so `spam-backend` and `antivirus-backend` resolve to both and Robin
+spreads scans across them (see the `host` setting in [Rspamd](../features/rspamd.md)
+and [ClamAV](../features/clamav.md)). While one is stopped, every scan goes to
+the other. When one stops answering, the scans already waiting on it fail at
+Robin's scan deadline and their mail is deferred; Robin then tries that one
+last for a minute.
+
+Start them with the profile, or set `COMPOSE_PROFILES=scanner-replicas` in
+`.suite/.env`:
+
+```bash
+docker compose --project-directory .suite --profile scanner-replicas up -d
+```
+
+With the production overlay, each replica takes the image, limits, settings and
+secrets of the first. Add a 4 GiB ClamAV and a 1 GiB Rspamd ceiling to the
+[resource baseline](#single-host-resource-baseline).
+
+- `suite-clamav-2` shares the `suite-clamav-data` volume and runs clamd alone,
+  so the suite still downloads signatures once. Only `suite-clamav` runs
+  FreshClam, and the replica starts once `suite-clamav` is healthy. FreshClam
+  tells `suite-clamav` to reload at once; the replica finds the new signatures
+  at its next self-check, within 10 minutes.
+- `suite-rspamd-2` reads the same `local.d` and Redis, so it scans with the same
+  settings, statistics and history. Its `suite-rspamd-2-data` volume holds only
+  its own caches. Robin Admin releases after 1.7.1 reload both containers after
+  a settings change. With an older `ROBIN_ADMIN_VERSION`, such as the default
+  1.5.1, Admin reloads only `suite-rspamd`; reload the replica too:
+
+  ```bash
+  docker exec suite-rspamd-2 rspamadm control reload
+  ```
+
+- Both replicas run on the suite's host: they keep mail scanned while a daemon
+  crashes, hangs or restarts for an update, not while the host is down. After
+  an image update, recreate one container at a time, for example
+  `docker compose up -d suite-clamav`, then `suite-clamav-2` once
+  `suite-clamav` is healthy again.
+
 ## Moving PostgreSQL, ClamAV and Admin's Rspamd store to named volumes
 
 Installations created before these services used named volumes keep their data

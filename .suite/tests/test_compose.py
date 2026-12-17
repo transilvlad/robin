@@ -399,6 +399,43 @@ class ComposeModelTest(unittest.TestCase):
                                  {secret["source"] for secret in services["suite-rspamd"]["secrets"]})
                 self.assertFalse(services["suite-redis"].get("ports"))
 
+    def test_scanner_replicas_run_like_their_first_scanner_with_their_own_state(self):
+        for production in (False, True):
+            with self.subTest(production=production), DockerFixture() as fixture:
+                services = production_model(fixture, production=production,
+                                            profiles=("scanner-replicas",))["services"]
+                for first, replica, alias, own in (
+                        ("suite-rspamd", "suite-rspamd-2", "spam-backend", {"/var/lib/rspamd", "/var/log"}),
+                        ("suite-clamav", "suite-clamav-2", "antivirus-backend", {"/var/log/clamav"})):
+                    source, copy_ = services[first], services[replica]
+                    for key in ("image", "platform", "mem_limit", "memswap_limit", "cpus", "pids_limit",
+                                "healthcheck", "secrets", "restart", "security_opt", "stop_grace_period",
+                                "logging"):
+                        self.assertEqual(source.get(key), copy_.get(key), f"{replica} {key}")
+                    self.assertEqual(replica, copy_["container_name"])
+                    self.assertIn(alias, copy_["networks"]["suite"]["aliases"])
+                    mounts = {mount["target"]: mount for mount in source["volumes"]}
+                    copies = {mount["target"]: mount for mount in copy_["volumes"]}
+                    self.assertEqual(set(mounts), set(copies))
+                    for target in mounts:
+                        same = mounts[target]["source"] == copies[target]["source"]
+                        self.assertEqual(target not in own, same, f"{replica} {target}")
+                # The replica shares the signatures and runs clamd alone, never downloading them.
+                self.assertEqual(services["suite-clamav"].get("environment"),
+                                 services["suite-clamav-2"].get("environment"))
+                self.assertIsNone(services["suite-clamav"].get("command"))
+                self.assertEqual(["--foreground"], services["suite-clamav-2"]["command"])
+                self.assertEqual({"suite-clamav": "service_healthy"},
+                                 {name: value["condition"]
+                                  for name, value in services["suite-clamav-2"]["depends_on"].items()})
+
+    def test_scanner_replicas_start_only_with_their_profile(self):
+        for production in (False, True):
+            with self.subTest(production=production), DockerFixture() as fixture:
+                services = production_model(fixture, production=production)["services"]
+                self.assertTrue({"suite-rspamd", "suite-clamav"} <= set(services))
+                self.assertFalse({"suite-rspamd-2", "suite-clamav-2"} & set(services))
+
     def test_demo_defaults_to_loopback_without_production_secret_mounts(self):
         with DockerFixture() as fixture:
             services = production_model(fixture, production=False)["services"]

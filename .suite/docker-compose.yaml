@@ -95,7 +95,7 @@ services:
       retries: 5
 
   # ClamAV virus scanner.
-  suite-clamav:
+  suite-clamav: &clamav
     restart: unless-stopped
     image: clamav/clamav:latest
     platform: linux/amd64
@@ -116,7 +116,7 @@ services:
       start_period: 180s  # ClamAV needs time to download virus definitions.
 
   # Rspamd spam/phishing detection.
-  suite-rspamd:
+  suite-rspamd: &rspamd
     restart: unless-stopped
     image: rspamd/rspamd:latest
     container_name: suite-rspamd
@@ -138,6 +138,33 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+
+  # Scanner replicas, started with the scanner-replicas profile (suite-operations.md,
+  # "Scanner replicas"). Each answers to the same name as the first, and Robin
+  # spreads scans across both and tries one that stops answering last.
+  suite-rspamd-2:
+    <<: *rspamd
+    profiles: [scanner-replicas]
+    container_name: suite-rspamd-2
+    volumes:
+      - ../log/rspamd-2:/var/log
+      - rspamd-2-data:/var/lib/rspamd
+      - ./etc/rspamd/local.d:/etc/rspamd/local.d
+
+  # Shares suite-clamav's signatures, which only suite-clamav updates, so the
+  # suite downloads them from ClamAV once. A clamd option runs clamd alone,
+  # without the image's first download, and clamd reloads signatures that change.
+  suite-clamav-2:
+    <<: *clamav
+    profiles: [scanner-replicas]
+    container_name: suite-clamav-2
+    command: ["--foreground"]
+    depends_on:
+      suite-clamav:
+        condition: service_healthy
+    volumes:
+      - ../log/clamav-2:/var/log/clamav
+      - clamav-data:/var/lib/clamav
 
   # Seed the writable configuration cache once; PostgreSQL owns subsequent updates.
   suite-config-init:
@@ -245,6 +272,8 @@ volumes:
     name: suite-clamav-data
   rspamd-data:
     name: suite-rspamd-data
+  rspamd-2-data:
+    name: suite-rspamd-2-data
   redis-data:
     name: suite-redis-data
   robin-config: {}

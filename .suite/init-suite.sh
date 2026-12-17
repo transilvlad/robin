@@ -27,10 +27,7 @@ echo ""
 
 # Create log directories
 echo "Creating log directories..."
-mkdir -p "$SCRIPT_DIR/../log/"{postgres,clamav,rspamd,robin,dovecot,cyrus,imap-proxy,roundcube}
-
-# For the PostgreSQL standby of docker-compose.postgres-replica.yaml.
-mkdir -p "$SCRIPT_DIR/../log/postgres-standby"
+mkdir -p "$SCRIPT_DIR/../log/"{postgres,postgres-standby,clamav,clamav-2,rspamd,rspamd-2,robin,dovecot,cyrus,imap-proxy,roundcube}
 
 # Create store directories
 echo "Creating store directories..."

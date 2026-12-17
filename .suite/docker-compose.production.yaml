@@ -65,7 +65,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-  suite-clamav:
+  suite-clamav: &clamav
     <<: *runtime
     image: ${CLAMAV_IMAGE:?Set CLAMAV_IMAGE to a reviewed ClamAV image}
     mem_limit: 4g
@@ -100,7 +100,7 @@ services:
       - ./etc/clamav/healthcheck.sh:/usr/local/bin/suite-clamav-healthcheck.sh:ro
     healthcheck:
       test: ["CMD", "sh", "/usr/local/bin/suite-clamav-healthcheck.sh"]
-  suite-rspamd:
+  suite-rspamd: &rspamd
     <<: *runtime
     image: ${RSPAMD_IMAGE:?Set RSPAMD_IMAGE to a reviewed Rspamd image}
     mem_limit: 1g
@@ -115,6 +115,12 @@ services:
         target: rspamd_controller.inc
       - source: rspamd_redis
         target: rspamd_redis.inc
+  # Scanner replicas (scanner-replicas profile) run with the same image, limits
+  # and settings as the first of each.
+  suite-rspamd-2:
+    <<: *rspamd
+  suite-clamav-2:
+    <<: *clamav
   suite-roundcube:
     <<: *runtime
     image: ${ROUNDCUBE_IMAGE:?Set ROUNDCUBE_IMAGE to a reviewed Roundcube image}
