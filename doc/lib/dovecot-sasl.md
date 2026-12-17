@@ -259,6 +259,11 @@ quickly instead of holding the SMTP session:
 A value out of bounds stops startup with an error, and a reload keeps the running
 configuration, rather than failing every lookup once Robin runs.
 
+`maxPoolSize` (default 8, 1 to 64) caps the connections lookups, SMTP
+authentication, sender authorization and the users API hold to this database at
+once. Size it with the other pools of every node in mind (see the queue's
+`maxPoolSize`), since each node opens its own.
+
 ### Domain, Alias, and Mailbox Lookups
 
 The SQL backend supports three query types that replicate Postfix virtual domain behavior:

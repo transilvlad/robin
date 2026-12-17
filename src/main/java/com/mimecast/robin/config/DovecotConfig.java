@@ -111,6 +111,15 @@ public class DovecotConfig extends BasicConfig {
     }
 
     /**
+     * Gets the most connections SQL lookups hold to the database at once.
+     *
+     * @return Pool size between 1 and 64 (default: 8).
+     */
+    public int getAuthSqlMaxPoolSize() {
+        return Math.toIntExact(getLongProperty("authSql.maxPoolSize", 8, 1, 64));
+    }
+
+    /**
      * Gets SQL query to retrieve password hash for a user.
      *
      * @return SQL query string.
@@ -246,6 +255,7 @@ public class DovecotConfig extends BasicConfig {
     public void validate() {
         getAuthSqlConnectionTimeoutMillis();
         getAuthSqlSocketTimeoutSeconds();
+        getAuthSqlMaxPoolSize();
     }
 
     /**

@@ -33,7 +33,7 @@ public final class SharedDataSource {
                 dovecot.getAuthSqlJdbcUrl(),
                 dovecot.getAuthSqlUser(),
                 dovecot.getAuthSqlPassword(),
-                8,
+                dovecot.getAuthSqlMaxPoolSize(),
                 dovecot.getAuthSqlConnectionTimeoutMillis(),
                 1,
                 Math.toIntExact(dovecot.getAuthSqlSocketTimeoutSeconds())

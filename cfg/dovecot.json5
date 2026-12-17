@@ -33,6 +33,8 @@
     // connectionTimeoutMillis: 5000,
     // How long a lookup waits for the database to answer (Default: 60, 0 to 600, 0 leaves the driver's default).
     // socketTimeoutSeconds: 60,
+    // Most connections lookups hold to the database at once (Default: 8, 1 to 64).
+    // maxPoolSize: 8,
 
     // Password verification query.
     // Leave blank to use default pgcrypto-based verification (requires pgcrypto extension):
