@@ -3,6 +3,7 @@ package com.mimecast.robin.storage;
 import com.mimecast.robin.config.server.ServerConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.mime.EmailParser;
+import com.mimecast.robin.scanners.ScannerDeliveryMetadata;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.util.PathUtils;
@@ -13,7 +14,12 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 
 /**
@@ -149,7 +155,9 @@ public class LocalStorageProcessor extends AbstractStorageProcessor {
             String fileName = new File(sourceFile).getName();
             String destFile = Paths.get(destPath, fileName).toString();
 
-            saveEmail(envelope, destFile);
+            String storedSha256 = saveEmail(envelope, destFile);
+            saveScannerMetadata(envelope, Paths.get(basePath, domain, username), Paths.get(destFile), storedSha256,
+                    recipient);
 
             log.info("Saved inbound email to recipient mailbox: {} for recipient: {}", destFile, recipient);
         }
@@ -160,12 +168,34 @@ public class LocalStorageProcessor extends AbstractStorageProcessor {
      *
      * @param envelope Source message envelope.
      * @param destFile Destination email file path.
+     * @return Lowercase hexadecimal SHA-256 of the saved copy.
      * @throws IOException If an I/O error occurs.
      */
-    private void saveEmail(MessageEnvelope envelope, String destFile) throws IOException {
+    private String saveEmail(MessageEnvelope envelope, String destFile) throws IOException {
+        MessageDigest digest = ScannerDeliveryMetadata.sha256();
         try (InputStream fis = envelope.openMessageStream();
-             FileOutputStream fos = new FileOutputStream(destFile)) {
+             OutputStream fos = new DigestOutputStream(new FileOutputStream(destFile), digest)) {
             fis.transferTo(fos);
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    /**
+     * Saves which external scans checked a recipient's copy, so a scanner can reuse their results.
+     * <p>A copy is delivered without them when they cannot be saved.
+     *
+     * @param envelope     Source message envelope.
+     * @param mailbox      Recipient's mailbox folder.
+     * @param message      Saved copy.
+     * @param storedSha256 Hash of the saved copy.
+     * @param recipient    Recipient address.
+     */
+    private void saveScannerMetadata(MessageEnvelope envelope, Path mailbox, Path message, String storedSha256,
+                                     String recipient) {
+        try {
+            ScannerDeliveryMetadata.write(mailbox, message, storedSha256, recipient, envelope.getScanResults());
+        } catch (IOException e) {
+            log.warn("Could not save scanner references for {} ({})", message, e.getClass().getSimpleName());
         }
     }
 }

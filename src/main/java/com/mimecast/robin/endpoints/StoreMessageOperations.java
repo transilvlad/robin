@@ -1,5 +1,6 @@
 package com.mimecast.robin.endpoints;
 
+import com.mimecast.robin.scanners.ScannerDeliveryMetadata;
 import com.sun.net.httpserver.HttpExchange;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -261,14 +262,15 @@ class StoreMessageOperations {
     }
 
     /**
-     * Finds a message file within a folder.
+     * Finds a message file within a folder. A directory of the given name, such as a folder's
+     * {@code new} or the scanner references folder, is not a message.
      */
     private Path findMessagePath(Path folderRoot, String messageId) {
         if (messageId == null || messageId.isBlank()) {
             return null;
         }
         Path direct = folderRoot.resolve(messageId);
-        if (Files.exists(direct)) return direct;
+        if (Files.isRegularFile(direct)) return direct;
 
         if (handler.isMaildirLeaf(folderRoot)) {
             Path parent = folderRoot.getParent();
@@ -276,14 +278,14 @@ class StoreMessageOperations {
             String leaf = folderRoot.getFileName() == null ? "" : folderRoot.getFileName().toString();
             String sibling = "new".equals(leaf) ? "cur" : "new";
             Path inSibling = parent.resolve(sibling).resolve(messageId);
-            if (Files.exists(inSibling)) return inSibling;
+            if (Files.isRegularFile(inSibling)) return inSibling;
             return null;
         }
 
         Path inNew = folderRoot.resolve("new").resolve(messageId);
-        if (Files.exists(inNew)) return inNew;
+        if (Files.isRegularFile(inNew)) return inNew;
         Path inCur = folderRoot.resolve("cur").resolve(messageId);
-        if (Files.exists(inCur)) return inCur;
+        if (Files.isRegularFile(inCur)) return inCur;
         return null;
     }
 
@@ -296,9 +298,10 @@ class StoreMessageOperations {
             return quick;
         }
 
+        Path scannerMetadata = userRoot.resolve(ScannerDeliveryMetadata.DIRECTORY);
         try (Stream<Path> walk = Files.walk(userRoot)) {
             for (Path file : walk.filter(Files::isRegularFile).toList()) {
-                if (messageId.equals(file.getFileName().toString())) {
+                if (!file.startsWith(scannerMetadata) && messageId.equals(file.getFileName().toString())) {
                     return file;
                 }
             }

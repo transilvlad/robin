@@ -204,3 +204,30 @@ name that is not present changes nothing and never defers.
 
 Asynchronous submission, durable hold/quarantine, release controls and
 post-acceptance scanning are not enabled by this implementation.
+
+## Scans of stored messages
+
+When the local mailbox stores a message, each recipient's copy records the
+completed scans that covered that recipient. A scanner can then reuse its own
+result when the mailbox owner later asks about the message, for example from
+webmail, instead of scanning it again. The record is kept for a day in the
+mailbox's `.scanner-metadata` folder:
+
+```json
+{
+  "message_sha256": "<SHA-256 of the stored copy>",
+  "recorded_at": 1797465600,
+  "scans": [
+    {"scanner": "first", "request_id": "123e4567-e89b-42d3-a456-426614174000", "message_sha256": "<SHA-256 of the bytes the scanner received>"}
+  ]
+}
+```
+
+Robin vouches for the link between the two hashes: the stored copy is the
+message the scanner received with only the header changes Robin makes while
+accepting it, such as `Authentication-Results`, Rspamd's headers and subject
+rewrite, and allowed scanner tags. The body is never changed. The store API
+returns the record as `scanner_metadata` with the message, and only while the
+copy still has the stored hash, so a copy changed after delivery has none. The
+folder is never listed or served on its own, and no Maildir folder can take its
+name. Failed scans and recipients a scan did not cover are not recorded.

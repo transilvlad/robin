@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -24,9 +25,12 @@ class ScanRequestTest {
             fields.addProperty("mode", "inline");
             ScanRequest request = new ScanRequest("id-<1>", new InMemoryMessageSource(message), fields);
 
+            assertNull(request.getMessageSha256(), "Not written yet");
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             request.writeTo(body);
             assertEquals(request.getContentLength(), body.size());
+            assertEquals(HexFormat.of().formatHex(ScannerDeliveryMetadata.sha256().digest(message)),
+                    request.getMessageSha256(), "Hashed as it is written");
 
             JsonObject json = request.toJson();
             assertEquals(requestId, json.get("request_id").getAsString());

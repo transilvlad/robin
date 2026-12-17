@@ -9,12 +9,16 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.HexFormat;
 
 /**
  * Scanner protocol request whose MIME is Base64-encoded from the message source while it is written.
  *
- * <p>The message is never held in memory, so its size does not multiply across stages and recipient groups.
+ * <p>The message is never held in memory, so its size does not multiply across stages and recipient groups. It is
+ * hashed while it is written, so the scan can name the bytes its scanner received without reading them again.
  */
 public final class ScanRequest {
     private static final Gson GSON = new Gson();
@@ -24,6 +28,7 @@ public final class ScanRequest {
     private final long messageBytes;
     private final byte[] prefix;
     private final byte[] suffix;
+    private volatile String messageSha256;
 
     /**
      * Constructs a new ScanRequest instance.
@@ -62,6 +67,15 @@ public final class ScanRequest {
     }
 
     /**
+     * Gets the hash of the message as last written whole.
+     *
+     * @return Lowercase hexadecimal SHA-256, or null if the body was not written whole.
+     */
+    public String getMessageSha256() {
+        return messageSha256;
+    }
+
+    /**
      * Gets the exact size of the JSON body.
      *
      * @return Body size in bytes.
@@ -71,18 +85,20 @@ public final class ScanRequest {
     }
 
     /**
-     * Writes the JSON body, streaming the message through a Base64 encoder.
+     * Writes the JSON body, streaming the message through a Base64 encoder and hashing it.
      *
      * @param output Destination; left open.
      * @throws IOException If the message cannot be read or the destination fails.
      */
     public void writeTo(OutputStream output) throws IOException {
         output.write(prefix);
-        try (InputStream input = message.openStream();
+        MessageDigest digest = ScannerDeliveryMetadata.sha256();
+        try (InputStream input = new DigestInputStream(message.openStream(), digest);
              OutputStream encoder = Base64.getEncoder().wrap(new Unclosed(output))) {
             input.transferTo(encoder);
         }
         output.write(suffix);
+        messageSha256 = HexFormat.of().formatHex(digest.digest());
     }
 
     /**

@@ -2,6 +2,7 @@ package com.mimecast.robin.endpoints;
 
 import com.google.gson.Gson;
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.scanners.ScannerDeliveryMetadata;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import org.apache.logging.log4j.LogManager;
@@ -11,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URLDecoder;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -100,6 +102,12 @@ public class StoreHandler implements ApiHandler {
                 : new ArrayList<>(Arrays.stream(decoded.split("/"))
                 .filter(s -> s != null && !s.isBlank())
                 .toList());
+
+        // Scanner references are served only with their message, and only by Robin.
+        if (segments.stream().anyMatch(ScannerDeliveryMetadata::isReserved)) {
+            sendForbidden(exchange, jsonResponse);
+            return;
+        }
 
         // Route mutations to appropriate handlers.
         if (!"GET".equalsIgnoreCase(method)) {
@@ -254,11 +262,11 @@ public class StoreHandler implements ApiHandler {
                 normalized.add(p.toLowerCase());
                 continue;
             }
-            if (p.startsWith(".")) {
-                normalized.add(p);
-            } else {
-                normalized.add("." + p);
+            String folder = p.startsWith(".") ? p : "." + p;
+            if (ScannerDeliveryMetadata.isReserved(folder)) {
+                throw new IOException("Reserved folder name.");
             }
+            normalized.add(folder);
         }
         return String.join("/", normalized);
     }
@@ -277,10 +285,11 @@ public class StoreHandler implements ApiHandler {
         if (name.contains("..")) {
             throw new IOException("Forbidden");
         }
-        if (name.startsWith(".")) {
-            return name;
+        String folder = name.startsWith(".") ? name : "." + name;
+        if (ScannerDeliveryMetadata.isReserved(folder)) {
+            throw new IOException("Reserved folder name.");
         }
-        return "." + name;
+        return folder;
     }
 
     /**
@@ -430,6 +439,27 @@ public class StoreHandler implements ApiHandler {
     }
 
     /**
+     * Gets the external scanner references of a served message in a mailbox.
+     *
+     * @param decodedPath Store path of the message: domain, user, then its folders and name.
+     * @param target      Message file.
+     * @param content     Bytes of the message as served.
+     * @return References, or an empty map when there are none or they cannot be read.
+     */
+    private Map<String, Object> scannerMetadata(String decodedPath, Path target, byte[] content) {
+        List<String> parts = Arrays.stream(decodedPath.split("/")).filter(part -> !part.isBlank()).toList();
+        if (parts.size() < 3) {
+            return Map.of();
+        }
+        try {
+            return ScannerDeliveryMetadata.read(getBasePath().resolve(parts.get(0)).resolve(parts.get(1)), target, content);
+        } catch (IOException e) {
+            log.warn("Could not read scanner references for {} ({})", decodedPath, e.getClass().getSimpleName());
+            return Map.of();
+        }
+    }
+
+    /**
      * Serves an individual .eml file.
      */
     private void serveEmlFile(HttpExchange exchange, Path target, boolean jsonResponse, String decodedPath) throws IOException {
@@ -443,7 +473,14 @@ public class StoreHandler implements ApiHandler {
             response.put("path", "/store/" + decodedPath);
             response.put("name", target.getFileName().toString());
             response.put("size", Files.size(target));
-            response.put("content", Files.readString(target, StandardCharsets.UTF_8));
+            // Read once and refused when not UTF-8, as Files.readString does, so the references are checked
+            // against the very bytes served.
+            byte[] content = Files.readAllBytes(target);
+            response.put("content", StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString());
+            Map<String, Object> scannerMetadata = scannerMetadata(decodedPath, target, content);
+            if (!scannerMetadata.isEmpty()) {
+                response.put("scanner_metadata", scannerMetadata);
+            }
             endpoint.sendJson(exchange, 200, gson.toJson(response));
             return;
         }
@@ -482,6 +519,9 @@ public class StoreHandler implements ApiHandler {
 
         for (Path child : children) {
             String name = child.getFileName().toString();
+            if (ScannerDeliveryMetadata.isReserved(name)) {
+                continue;
+            }
             if (Files.isDirectory(child)) {
                 Map<String, Object> item = new HashMap<>();
                 item.put("type", "dir");

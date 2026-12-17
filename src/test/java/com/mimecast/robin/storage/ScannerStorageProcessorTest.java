@@ -5,6 +5,8 @@ import com.google.gson.JsonObject;
 import com.mimecast.robin.config.ConfigLoader;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.scanners.ExternalScannerClient;
+import com.mimecast.robin.scanners.ScannerDeliveryMetadata;
+import com.mimecast.robin.smtp.InMemoryMessageSource;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
 import com.mimecast.robin.smtp.session.EmailDirection;
@@ -17,13 +19,16 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -84,6 +89,73 @@ class ScannerStorageProcessorTest {
             assertEquals("inline", request.get("mode").getAsString());
         }
         assertEquals(2, envelope.getScanResults().size());
+    }
+
+    @Test
+    void eachScanRecordsTheHashOfTheBytesItsScannerReceived() throws Exception {
+        Config.getServer().getMap().put("storage", Map.of("localMailbox", true));
+        configure(List.of(policy("standard", "*", Map.of("allowedHeaders", List.of("X-Scanner-Result"),
+                "stages", List.of(Map.of("stage", "first"), Map.of("stage", "second"))))));
+        List<String> received = new ArrayList<>();
+        assertTrue(processor((stage, request) -> {
+            received.add(HexFormat.of().formatHex(ScannerDeliveryMetadata.sha256().digest(
+                    Base64.getDecoder().decode(request.getAsJsonObject("message").get("mime_base64").getAsString()))));
+            return stage.id().equals("second") ? tagged(request) : completed(request, "no_finding", "none");
+        }).process(connection, null));
+
+        assertFalse(Arrays.equals(MIME, envelope.readMessageBytes()), "Tagged after scanning");
+        assertEquals(2, received.size());
+        assertEquals(received.getFirst(), received.getLast(), "Every stage receives the message as received");
+        for (Map<String, Object> scan : envelope.getScanResults()) {
+            assertEquals(received.getFirst(), scan.get("message_sha256"));
+        }
+    }
+
+    @Test
+    void theMessageIsHashedWhileItIsSentRatherThanReadAgain() throws Exception {
+        Config.getServer().getMap().put("storage", Map.of("localMailbox", true));
+        configure(List.of(policy("standard", "*", Map.of("stages", List.of(Map.of("stage", "first"))))));
+        AtomicInteger opened = new AtomicInteger();
+        envelope.setReceivedMessageSource(new InMemoryMessageSource(MIME) {
+            @Override
+            public InputStream openStream() {
+                opened.incrementAndGet();
+                return super.openStream();
+            }
+        });
+        assertTrue(processor((stage, request) -> completed(request, "no_finding", "none")).process(connection, null));
+
+        assertEquals(1, opened.get(), "Read once, to send it to the scanner");
+        assertEquals(HexFormat.of().formatHex(ScannerDeliveryMetadata.sha256().digest(MIME)),
+                envelope.getScanResults().getFirst().get("message_sha256"));
+    }
+
+    @Test
+    void theMessageIsHashedOnlyForCopiesStoredInLocalMailboxes() throws Exception {
+        configure(List.of(policy("standard", "*", Map.of("stages", List.of(Map.of("stage", "first"))))));
+        ScannerStorageProcessor processor = processor((stage, request) -> completed(request, "no_finding", "none"));
+        assertTrue(processor.process(connection, null));
+        assertFalse(envelope.getScanResults().getLast().containsKey("message_sha256"), "No local mailbox");
+
+        Config.getServer().getMap().put("storage", Map.of("localMailbox", true));
+        connection.getSession().setDirection(EmailDirection.OUTBOUND);
+        assertTrue(processor.process(connection, null));
+        assertFalse(envelope.getScanResults().getLast().containsKey("message_sha256"), "Stored in the outbox only");
+
+        connection.getSession().setDirection(EmailDirection.INBOUND);
+        assertTrue(processor.process(connection, null));
+        assertTrue(envelope.getScanResults().getLast().containsKey("message_sha256"), "Stored in recipient mailboxes");
+    }
+
+    @Test
+    void aFailedScanRecordsNoHash() throws Exception {
+        configure(List.of(policy("standard", "*", Map.of("onFailure", "continue",
+                "stages", List.of(Map.of("stage", "first"))))));
+        assertTrue(processor((stage, request) -> {
+            throw new IOException("offline");
+        }).process(connection, null));
+
+        assertFalse(envelope.getScanResults().getFirst().containsKey("message_sha256"));
     }
 
     @Test

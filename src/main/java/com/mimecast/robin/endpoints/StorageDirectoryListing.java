@@ -1,5 +1,6 @@
 package com.mimecast.robin.endpoints;
 
+import com.mimecast.robin.scanners.ScannerDeliveryMetadata;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -53,6 +54,9 @@ public class StorageDirectoryListing {
         // Add child directories and files
         for (Path child : children) {
             String name = child.getFileName().toString();
+            if (ScannerDeliveryMetadata.isReserved(name)) {
+                continue;
+            }
             if (Files.isDirectory(child)) {
                 addDirectoryItem(items, name, relativePath);
             } else if (isEmlFile(child)) {

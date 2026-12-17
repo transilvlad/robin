@@ -97,6 +97,7 @@ public final class ScannerStorageProcessor extends AbstractStorageProcessor {
         if (groups.isEmpty()) {
             return true;
         }
+        boolean storedWithScans = storedWithScans(connection);
 
         List<Outcome> outcomes = new ArrayList<>();
         if (unscanned) {
@@ -104,7 +105,8 @@ public final class ScannerStorageProcessor extends AbstractStorageProcessor {
         }
         // No scanner-proposed headers are applied until every recipient group has a decision.
         for (var group : groups.entrySet()) {
-            outcomes.add(scan(config, group.getKey(), group.getValue(), connection, envelope, direction));
+            outcomes.add(scan(config, group.getKey(), group.getValue(), connection, envelope, direction,
+                    storedWithScans));
         }
         String action = "none";
         for (Outcome outcome : outcomes) {
@@ -134,8 +136,20 @@ public final class ScannerStorageProcessor extends AbstractStorageProcessor {
         return true;
     }
 
+    /**
+     * Tells whether the message is stored in local mailboxes with the scans that checked it, as inbound messages
+     * are when the local mailbox is enabled.
+     *
+     * @param connection Connection instance.
+     * @return True if the stored copies need the hash of the message the scanners received.
+     */
+    private static boolean storedWithScans(Connection connection) {
+        return Config.getServer().getStorage().getBooleanProperty("localMailbox")
+                && !connection.getSession().isOutbound();
+    }
+
     private Outcome scan(ScannerConfig config, Policy policy, List<String> recipients, Connection connection,
-                         MessageEnvelope envelope, String direction) throws IOException {
+                         MessageEnvelope envelope, String direction, boolean storedWithScans) throws IOException {
         JsonArray previous = new JsonArray();
         List<Header> headers = new ArrayList<>();
         String finalAction = "none";
@@ -162,6 +176,11 @@ public final class ScannerStorageProcessor extends AbstractStorageProcessor {
                         previous, stage.maxMessageBytes());
                 JsonObject response = transport.scan(stage, request);
                 ScannerProtocol.validateResponse(response, requestId);
+                // Only copies stored in local mailboxes name the scans that checked them, by the hash of the
+                // bytes each scanner received.
+                if (storedWithScans && request.getMessageSha256() != null) {
+                    record.put("message_sha256", request.getMessageSha256());
+                }
                 String state = response.get("state").getAsString();
                 record.put("state", state);
                 history.addProperty("state", state);

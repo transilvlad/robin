@@ -3,6 +3,7 @@ package com.mimecast.robin.endpoints;
 import com.google.gson.Gson;
 import com.mimecast.robin.config.server.EndpointConfig;
 import com.mimecast.robin.main.Foundation;
+import com.mimecast.robin.scanners.ScannerDeliveryMetadata;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -24,10 +25,14 @@ import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -242,6 +247,54 @@ class ApiEndpointStoreMutationsTest {
         assertTrue(deleteDraft.body().contains("\"mail successfully discarded.\""));
     }
 
+
+    @Test
+    void scannerReferencesAreServedOnlyWithTheirMessage() throws Exception {
+        // A mailbox of its own, so its unread message stays out of the other tests' counts.
+        String user = "scanned";
+        Path mailbox = domainRoot.resolve(user);
+        String raw = "Subject: scanned\r\n\r\nBody";
+        Path eml = mailbox.resolve("new").resolve("scanned.eml");
+        Files.createDirectories(eml.getParent());
+        Files.writeString(eml, raw, StandardCharsets.UTF_8);
+        String requestId = UUID.randomUUID().toString();
+        String hash = HexFormat.of().formatHex(ScannerDeliveryMetadata.sha256().digest(raw.getBytes(StandardCharsets.UTF_8)));
+        ScannerDeliveryMetadata.write(mailbox, eml, hash, user + "@" + DOMAIN, List.of(Map.of(
+                "state", "completed", "scanner", "provider-a", "request_id", requestId,
+                "message_sha256", hash, "recipients", List.of(user + "@" + DOMAIN))));
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/store/" + DOMAIN + "/" + user + "/new/scanned.eml"))
+                .header("Accept", "application/json").GET().build();
+        HttpResponse<String> message = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, message.statusCode());
+        assertTrue(message.body().contains(requestId), message.body());
+
+        HttpRequest listing = HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/store/" + DOMAIN + "/" + user))
+                .header("Accept", "application/json").GET().build();
+        assertFalse(httpClient.send(listing, HttpResponse.BodyHandlers.ofString()).body()
+                .contains("scanner-metadata"), "The references folder is not listed");
+        assertEquals(403, send("GET", "/store/" + DOMAIN + "/" + user + "/.Scanner-Metadata", null, null).statusCode());
+
+        HttpResponse<String> create = sendJson("POST", "/store/" + DOMAIN + "/" + user + "/folders",
+                "{\"parent\":\"inbox\",\"name\":\"scanner-metadata\"}");
+        assertNotEquals(200, create.statusCode(), "A folder cannot take the references folder's name");
+        assertFalse(Files.exists(mailbox.resolve(ScannerDeliveryMetadata.DIRECTORY).resolve("new")));
+
+        Files.createDirectories(mailbox.resolve(".Projects").resolve("new"));
+        HttpResponse<String> move = sendJson("POST", "/store/" + DOMAIN + "/" + user + "/folders/Projects/move",
+                "{\"destinationParent\":\"Scanner-Metadata\"}");
+        assertNotEquals(200, move.statusCode(), "Nor can a folder be moved into it");
+        assertTrue(Files.isDirectory(mailbox.resolve(".Projects")));
+
+        HttpResponse<String> asMessage = sendJson("POST", "/store/" + DOMAIN + "/" + user + "/messages/move",
+                "{\"fromFolder\":\"\",\"toFolder\":\".Projects\",\"messageIds\":[\"" + ScannerDeliveryMetadata.DIRECTORY
+                        + "\",\"new\"]}");
+        assertEquals(0.0, gson.fromJson(asMessage.body(), Map.class).get("moved"), "Only a message is moved as one");
+        assertTrue(Files.isDirectory(mailbox.resolve(ScannerDeliveryMetadata.DIRECTORY)));
+        assertTrue(Files.isDirectory(mailbox.resolve("new")));
+    }
 
     private HttpResponse<String> sendJson(String method, String path, String body) throws Exception {
         return send(method, path, body, "application/json");

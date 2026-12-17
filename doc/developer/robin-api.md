@@ -371,6 +371,7 @@ curl -s -H "Accept: application/json" \
 
 Response:
 - `200`: `{"path":"...","name":"message.eml","size":1234,"content":"..."}`
+- `scanner_metadata` is added when external scanners checked the stored copy within the last day; see [Scans of stored messages](../features/external-scanners.md#scans-of-stored-messages).
 
 ### 6.3 Read message as raw EML
 
