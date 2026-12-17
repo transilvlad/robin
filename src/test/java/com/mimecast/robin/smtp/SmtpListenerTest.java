@@ -84,6 +84,59 @@ class SmtpListenerTest {
     }
 
     @Test
+    void shutdownWaitsForOpenSessionsAndClosesThoseThatOutlastIt() throws Exception {
+        Files.writeString(directory.resolve("server.json5"),
+                "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:false}}");
+        Config.initServer(directory.resolve("server.json5").toString());
+        var config = new ListenerConfig(Map.of("minimumPoolSize", 1L, "maximumPoolSize", 4L,
+                "dosProtectionEnabled", false));
+        var listener = new SmtpListener(0, "127.0.0.1", config, false, false);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var serving = executor.submit(listener::listen);
+            try {
+                assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                    while (listener.getListener() == null) {
+                        Thread.sleep(10);
+                    }
+                });
+                int port = listener.getListener().getLocalPort();
+                try (Socket finishing = new Socket("127.0.0.1", port);
+                     Socket idle = new Socket("127.0.0.1", port)) {
+                    finishing.setSoTimeout(3000);
+                    idle.setSoTimeout(3000);
+                    var finishingReader = new BufferedReader(new InputStreamReader(finishing.getInputStream(),
+                            StandardCharsets.US_ASCII));
+                    assertTrue(finishingReader.readLine().startsWith("220"));
+                    assertTrue(new BufferedReader(new InputStreamReader(idle.getInputStream(),
+                            StandardCharsets.US_ASCII)).readLine().startsWith("220"));
+
+                    listener.serverShutdown();
+                    assertFalse(listener.awaitSessions(200), "Open sessions outlive the listener");
+
+                    finishing.getOutputStream().write("QUIT\r\n".getBytes(StandardCharsets.US_ASCII));
+                    assertTrue(finishingReader.readLine().startsWith("221"), "A session keeps working after shutdown");
+                    assertFalse(listener.awaitSessions(200), "The idle session is still open");
+
+                    assertEquals(1, listener.closeSessions());
+                    assertTrue(listener.awaitSessions(3000));
+                    assertEquals(-1, idle.getInputStream().read(), "The idle session was closed");
+                }
+            } finally {
+                listener.serverShutdown();
+                serving.get();
+            }
+        } finally {
+            ConfigLoader.load("src/test/resources/cfg/");
+        }
+    }
+
+    @Test
+    void aListenerThatNeverShutDownHasNoSessionsToWaitFor() throws Exception {
+        var listener = new SmtpListener(0, "127.0.0.1", new ListenerConfig(Map.of()), false, false);
+        assertTrue(listener.awaitSessions(5000));
+    }
+
+    @Test
     void aSlowConnectionStoreDoesNotHoldUpConnectionsFromOtherAddresses() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
              Socket probe = new Socket()) {

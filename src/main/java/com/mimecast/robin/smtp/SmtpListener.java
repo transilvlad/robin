@@ -19,6 +19,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.SynchronousQueue;
@@ -95,6 +96,10 @@ public class SmtpListener {
      * This is used to gracefully stop the connection acceptance loop.
      */
     private volatile boolean serverShutdown = false;
+
+    // Sockets of the sessions this listener is serving, closed when they outlast the shutdown grace.
+    private final Set<Socket> sessions = ConcurrentHashMap.newKeySet();
+    private volatile boolean closingSessions = false;
 
     private final int port;
     private final String bind;
@@ -299,12 +304,17 @@ public class SmtpListener {
                 return;
             }
             log.info("Accepted connection from {}:{} on port {}.", remoteIp, sock.getPort(), port);
+            sessions.add(sock);
             try {
+                if (closingSessions) {
+                    return;
+                }
                 new EmailReceipt(sock, config, secure, submission, whitelisted).run();
             } catch (Exception e) {
                 SmtpMetrics.incrementEmailReceiptException(e.getClass().getSimpleName());
                 log.error("Email receipt unexpected exception: {}", e.getMessage());
             } finally {
+                sessions.remove(sock);
                 closeSocket(sock);
                 if (tracked) {
                     ConnectionTracker.recordDisconnection(remoteIp);
@@ -454,6 +464,34 @@ public class SmtpListener {
             listener.close();
         }
         executor.shutdown();
+    }
+
+    /**
+     * Waits for the sessions open when the listener shut down to end.
+     *
+     * @param timeoutMillis Longest wait in milliseconds.
+     * @return True if no session is left, or the listener is not shut down.
+     * @throws InterruptedException If interrupted while waiting.
+     */
+    public boolean awaitSessions(long timeoutMillis) throws InterruptedException {
+        return !executor.isShutdown() || executor.awaitTermination(Math.max(0, timeoutMillis), TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Closes the sockets of the sessions still open, ending them without a reply.
+     * <p>A session closed before its client's final dot has not accepted that message,
+     * so the client sends it again later.
+     *
+     * @return Sessions closed.
+     */
+    public int closeSessions() {
+        closingSessions = true;
+        int closed = 0;
+        for (Socket sock : sessions) {
+            closeSocket(sock);
+            closed++;
+        }
+        return closed;
     }
 
     /**

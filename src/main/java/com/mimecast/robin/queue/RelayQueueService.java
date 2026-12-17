@@ -163,7 +163,9 @@ public class RelayQueueService {
         scheduler.scheduleAtFixedRate(housekeepingTask, START_DELAY_SECONDS, HOUSEKEEPING_INTERVAL_SECONDS, TimeUnit.SECONDS);
         dispatcherExecutor.submit(RelayQueueService::runDispatchLoop);
 
-        Runtime.getRuntime().addShutdownHook(new Thread(RelayQueueService::shutdown));
+        // Stops deliveries alongside the server's own shutdown, which closes the queue once open
+        // SMTP sessions, whose mail still goes into it, have ended.
+        Runtime.getRuntime().addShutdownHook(new Thread(RelayQueueService::stopDeliveries));
     }
 
     /**
@@ -1015,10 +1017,28 @@ public class RelayQueueService {
     }
 
     /**
-     * Stops claiming, waits up to {@code queue.shutdownGraceSeconds} for running deliveries and
-     * commits their outcomes, then hands back the claims of those still running.
+     * Stops deliveries, then closes the queue.
+     *
+     * @see #stopDeliveries()
      */
     public static synchronized void shutdown() {
+        stopDeliveries();
+        if (queue != null) {
+            queue.close();
+            queue = null;
+        }
+    }
+
+    /**
+     * Stops claiming and starting deliveries, handing back the claims of those not started, waits
+     * up to {@code queue.shutdownGraceSeconds} for running deliveries and commits their outcomes,
+     * then hands back the claims of those still running.
+     * <p>The queue stays open, for mail SMTP sessions still receive.
+     */
+    public static synchronized void stopDeliveries() {
+        if (!running && dispatcherExecutor == null) {
+            return;
+        }
         drainUntilMillis = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(SHUTDOWN_GRACE_SECONDS);
         running = false;
         if (scheduler != null) {
@@ -1043,10 +1063,6 @@ public class RelayQueueService {
             workerExecutor = null;
         }
         completionService = null;
-        if (queue != null) {
-            queue.close();
-            queue = null;
-        }
     }
 
     public static int getClaimTimeoutSeconds() {

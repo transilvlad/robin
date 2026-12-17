@@ -76,6 +76,11 @@ public class Server extends Foundation {
     private static final List<SmtpListener> listeners = new ArrayList<>();
 
     /**
+     * How long SMTP sessions closed at the end of the shutdown grace get to end.
+     */
+    private static final long SESSION_CLOSE_WAIT_MILLIS = 2000L;
+
+    /**
      * Executor service for running the SMTP listeners in separate threads.
      * This provides better resource management than creating individual threads.
      */
@@ -370,6 +375,9 @@ public class Server extends Foundation {
                 }
             }
 
+            // Let open SMTP sessions finish while the queue, bots and pools still take their mail.
+            awaitSmtpSessions();
+
             // Shutdown the bot executor service.
             if (botExecutor != null) {
                 botExecutor.shutdown();
@@ -434,6 +442,29 @@ public class Server extends Foundation {
 
             log.info("Shutdown complete.");
         }));
+    }
+
+    /**
+     * Waits up to {@code smtpShutdownGraceSeconds} for the SMTP sessions open at shutdown to end,
+     * then closes the rest.
+     */
+    private static void awaitSmtpSessions() {
+        long deadline = System.currentTimeMillis()
+                + TimeUnit.SECONDS.toMillis(Config.getServer().getSmtpShutdownGraceSeconds());
+        try {
+            for (SmtpListener listener : listeners) {
+                if (listener == null || listener.awaitSessions(deadline - System.currentTimeMillis())) {
+                    continue;
+                }
+                int closed = listener.closeSessions();
+                log.warn("Closed {} SMTP sessions on port {} still open after the shutdown grace", closed, listener.getPort());
+                if (!listener.awaitSessions(SESSION_CLOSE_WAIT_MILLIS)) {
+                    log.warn("SMTP sessions on port {} did not end after their sockets closed", listener.getPort());
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**

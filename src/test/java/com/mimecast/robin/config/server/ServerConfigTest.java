@@ -34,6 +34,13 @@ class ServerConfigTest {
     }
 
     @Test
+    void smtpSessionsGetTenSecondsToFinishAtShutdownByDefault() {
+        assertEquals(10, new ServerConfig(new java.util.HashMap<>()).getSmtpShutdownGraceSeconds());
+        assertEquals(0, new ServerConfig(new java.util.HashMap<>(java.util.Map.of("smtpShutdownGraceSeconds", -5L)))
+                .getSmtpShutdownGraceSeconds());
+    }
+
+    @Test
     void isAuth() {
         assertTrue(Config.getServer().isAuth());
     }

@@ -12,6 +12,8 @@ services:
       dockerfile: ./Dockerfile
       args:
         INCLUDE_CFG: "false"
+    # Above smtpShutdownGraceSeconds plus queue.shutdownGraceSeconds, so a stop lets Robin finish closing.
+    stop_grace_period: 30s
     environment:
       JAVA_TOOL_OPTIONS: "-Dnetworkaddress.cache.negative.ttl=300 -Dsun.net.inetaddr.negative.ttl=300 ${JAVA_TOOL_OPTIONS:-}"
     volumes:

@@ -180,6 +180,15 @@ public class ServerConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets how long SMTP sessions open at shutdown have to finish before they are closed.
+     *
+     * @return Seconds, at least 0 (default: 10).
+     */
+    public int getSmtpShutdownGraceSeconds() {
+        return Math.toIntExact(Math.max(0L, getLongProperty("smtpShutdownGraceSeconds", 10L)));
+    }
+
+    /**
      * Gets DNS negative TTL (seconds) for caching NXDOMAIN/NODATA responses.
      *
      * @return ttl seconds.

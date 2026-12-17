@@ -145,12 +145,18 @@ worker can deliver the item. If it was trying a destination that does not
 answer, it is treated as failed, and the next attempt to that destination tries
 it instead of being suspended.
 
-When a node stops, it claims nothing more and waits up to
+When a node stops, it first stops accepting SMTP connections and waits up to
+`smtpShutdownGraceSeconds` (default `10`, in `server.json5`) for the sessions
+already open, so mail they are sending is still queued; it then closes the
+sessions still open, whose clients send their unfinished messages again later.
+Meanwhile it claims nothing more, starts none of the deliveries still waiting
+for a free worker, whose claims it releases at once, and waits up to
 `queue.shutdownGraceSeconds` (default `5`) for running deliveries, committing
-their outcomes. It then releases the claims of deliveries still running, so
+their outcomes; it closes the queue once both waits are over. It releases the
+claims of deliveries still running, so
 those items are retried at once, by the restarted node or by another one,
 instead of after the claim timeout. Such a delivery may still have reached its
-recipient, so its item can be delivered twice. Keep the grace, plus a few
+recipient, so its item can be delivered twice. Keep both graces, plus a few
 seconds to commit outcomes, within the time the service manager allows before
 it kills the process, set for a container by `stop_grace_period`. The suite
 gives Robin 20 seconds, and 60 with a 30-second grace in production.

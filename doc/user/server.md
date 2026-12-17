@@ -223,6 +223,10 @@ Example `server.json5` (core listeners & feature flags):
       // Port for mail submission (default: 587, 0 to disable).
       submissionPort: 587,
 
+      // Seconds SMTP sessions open at shutdown have to finish before they are closed (default: 10).
+      // Keep the container's stop timeout above this plus queue.shutdownGraceSeconds.
+      smtpShutdownGraceSeconds: 10,
+
       // SMTP port configuration
       smtpConfig: {
         // Number of connections to be allowed in the backlog (default: 25).
