@@ -87,6 +87,17 @@ public class Connection extends SmtpFoundation {
      * @throws IOException Unable to communicate.
      */
     public Connection(Socket socket) throws IOException {
+        this(socket, socket.getInetAddress());
+    }
+
+    /**
+     * [Server] Constructs a new Connection instance with given Socket and client address.
+     *
+     * @param socket Socket instance.
+     * @param client Client address, which differs from the socket's peer behind a load balancer.
+     * @throws IOException Unable to communicate.
+     */
+    public Connection(Socket socket, InetAddress client) throws IOException {
         // Socket.
         this.socket = socket;
         setTimeout(DEFAULTTIMEOUT);
@@ -103,10 +114,9 @@ public class Connection extends SmtpFoundation {
         session.setAddr(localHostAddress);
         session.setRdns(localHostAddress);
 
-        InetAddress remoteAddress = socket.getInetAddress();
-        String remoteHostAddress = remoteAddress.getHostAddress();
+        String remoteHostAddress = client.getHostAddress();
         session.setFriendAddr(remoteHostAddress);
-        if (remoteAddress.isLoopbackAddress() || remoteAddress.isLinkLocalAddress() || remoteAddress.isSiteLocalAddress()) {
+        if (client.isLoopbackAddress() || client.isLinkLocalAddress() || client.isSiteLocalAddress()) {
             session.setFriendRdns(remoteHostAddress);
         } else {
             session.setFriendRdns(PTR_LOOKUP.getPtrRecord(remoteHostAddress).orElse(remoteHostAddress));

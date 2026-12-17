@@ -23,6 +23,11 @@
     // Number of connections to be allowed in the backlog (default: 25).
     backlog: 25,
 
+    // Load balancers whose PROXY protocol header (version 1 or 2) gives the client's address:
+    // addresses or CIDR blocks. Connections from them must send it; others are served as they come.
+    // Each listener has its own list (default: empty, no header read).
+    // proxyProtocolTrusted: ["10.0.0.0/24"],
+
     // Minimum number of threads in the pool.
     minimumPoolSize: 1,
 

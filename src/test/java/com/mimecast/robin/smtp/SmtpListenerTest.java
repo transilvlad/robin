@@ -137,6 +137,62 @@ class SmtpListenerTest {
     }
 
     @Test
+    void limitsApplyToTheClientATrustedBalancerNames() throws Exception {
+        withListener(new LocalConnectionStore(), Map.of("maxConnectionsPerIp", 1L,
+                "proxyProtocolTrusted", List.of("127.0.0.1")), port -> {
+            try (Socket first = proxied(port, "PROXY TCP4 203.0.113.7 127.0.0.1 51000 25")) {
+                // Served before the client's second connection arrives.
+                assertTrue(firstLine(first).startsWith("220"));
+                try (Socket sameClient = proxied(port, "PROXY TCP4 203.0.113.7 127.0.0.1 51001 25");
+                     Socket otherClient = proxied(port, "PROXY TCP4 203.0.113.8 127.0.0.1 51002 25");
+                     Socket noHeader = new Socket("127.0.0.1", port)) {
+                    assertNull(firstLine(sameClient), "The client already has its one connection");
+                    assertTrue(firstLine(otherClient).startsWith("220"), "Another client behind the same balancer");
+                    noHeader.getOutputStream().write("EHLO client\r\n".getBytes(StandardCharsets.US_ASCII));
+                    assertNull(firstLine(noHeader), "A trusted balancer must send the header");
+                }
+            }
+        });
+    }
+
+    @Test
+    void aTrustedBalancersOwnConnectionsAreNotHeldToTheLimits() throws Exception {
+        withListener(new LocalConnectionStore(), Map.of("maxConnectionsPerIp", 1L, "maxConnectionsPerWindow", 2L,
+                "proxyProtocolTrusted", List.of("127.0.0.1")), port -> {
+            // A health check names no client, and more of them arrive in a window than a client may connect.
+            for (int i = 0; i < 5; i++) {
+                try (Socket check = proxied(port, "PROXY UNKNOWN")) {
+                    assertTrue(firstLine(check).startsWith("220"), "Health check " + i);
+                }
+            }
+        });
+    }
+
+    @Test
+    void aBalancerThatIsNotTrustedIsServedAsTheClient() throws Exception {
+        withListener(new LocalConnectionStore(), Map.of("proxyProtocolTrusted", List.of("192.0.2.1")), port -> {
+            try (Socket direct = new Socket("127.0.0.1", port)) {
+                assertTrue(firstLine(direct).startsWith("220"));
+            }
+        });
+    }
+
+    private static Socket proxied(int port, String header) throws IOException {
+        Socket socket = new Socket("127.0.0.1", port);
+        socket.getOutputStream().write((header + "\r\n").getBytes(StandardCharsets.US_ASCII));
+        return socket;
+    }
+
+    private static String firstLine(Socket socket) throws IOException {
+        socket.setSoTimeout(5000);
+        try {
+            return new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII)).readLine();
+        } catch (java.net.SocketException e) {
+            return null; // Closed by the listener.
+        }
+    }
+
+    @Test
     void aSlowConnectionStoreDoesNotHoldUpConnectionsFromOtherAddresses() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
              Socket probe = new Socket()) {

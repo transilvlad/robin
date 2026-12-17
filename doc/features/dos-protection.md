@@ -241,8 +241,10 @@ holds up accepting connections from other addresses. Connections from one addres
 one at a time, so the per-IP limit holds exactly on each node, and connections
 being admitted together count against the global limit, so it holds on each
 node too. An address that already has as many connections on the node as its
-configured per-IP limit allows is rejected by the accepting thread at once, so a
-flood from one address cannot take every worker.
+configured per-IP limit allows is rejected at once, before any check that reads
+Redis: by the accepting thread, or, for a connection through a trusted load
+balancer, by the worker that reads its PROXY protocol header. So a flood from
+one address cannot hold every worker.
 
 ## Protection Mechanisms
 

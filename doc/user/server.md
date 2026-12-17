@@ -786,6 +786,36 @@ Below are concise examples for each auxiliary config file.
 
 See [Proxy Documentation](../features/proxy.md) for detailed configuration and examples.
 
+Behind a load balancer
+----------------------
+
+A TCP load balancer in front of Robin hides the client's address: every connection
+seems to come from the balancer. Robin reads the address from the PROXY protocol
+header, version 1 or 2, that HAProxy (`send-proxy` or `send-proxy-v2`), nginx
+(`proxy_protocol on`), Envoy, Traefik and cloud network load balancers can send.
+
+List the balancers in each listener's configuration (`smtpConfig`, `secureConfig`,
+`submissionConfig`):
+
+    smtpConfig: {
+      proxyProtocolTrusted: ["10.0.0.0/24", "2001:db8:10::/64"]
+    }
+
+- Connections from a listed address must start with the header within 10 seconds,
+  or are closed. On the secure port, the header comes before the TLS handshake.
+- Blocklists, the whitelist, GeoIP, connection limits, RBL checks, SPF and the
+  `Received` header all use the client's address from the header.
+- An IPv4 client that a dual-stack balancer sends as an IPv4-mapped IPv6 address,
+  such as `::ffff:203.0.113.7`, is taken as its IPv4 address, `203.0.113.7`.
+- A balancer's own connections, such as health checks, may send `PROXY UNKNOWN`
+  or a version 2 `LOCAL` header; Robin then uses the balancer's address, and does
+  not hold them to the connection limits, which frequent health checks would pass.
+- Connections from addresses that are not listed are served as direct clients,
+  so a listener can take both.
+
+List only the balancers. Anyone who can connect from a listed address can claim
+to be any client and get past every check made by address.
+
 XCLIENT Extension
 -----------------
 

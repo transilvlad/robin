@@ -3,6 +3,7 @@ package com.mimecast.robin.config.server;
 import com.mimecast.robin.config.ConfigFoundation;
 import org.apache.commons.lang3.StringUtils;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -37,6 +38,18 @@ public class ListenerConfig extends ConfigFoundation {
      */
     public int getBacklog() {
         return Math.toIntExact(getLongProperty("backlog", 25L));
+    }
+
+    /**
+     * Gets the load balancers whose PROXY protocol header gives the client's address.
+     * <p>Connections from these addresses and CIDR blocks must start with a PROXY protocol
+     * header, version 1 or 2; connections from anywhere else are served as they come.
+     *
+     * @return Trusted addresses and CIDR blocks; empty when the header is not used (default).
+     */
+    public List<String> getProxyProtocolTrusted() {
+        List<?> entries = getListProperty("proxyProtocolTrusted", List.of());
+        return entries.stream().map(String::valueOf).toList();
     }
 
     /**

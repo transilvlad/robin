@@ -66,7 +66,7 @@ public class WhitelistMatcher {
      * @param entry   The whitelist entry (can be single IP or CIDR).
      * @return true if the address matches the entry, false otherwise.
      */
-    private static boolean matches(InetAddress address, String entry) {
+    static boolean matches(InetAddress address, String entry) {
         entry = entry.trim();
 
         try {

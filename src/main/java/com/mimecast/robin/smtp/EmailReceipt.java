@@ -26,6 +26,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.Socket;
 import java.util.List;
 import java.util.Map;
@@ -92,7 +93,22 @@ public class EmailReceipt implements Runnable {
      * @param whitelisted True if the connecting IP is on the trusted whitelist.
      */
     public EmailReceipt(Socket socket, ListenerConfig config, boolean secure, boolean submission, boolean whitelisted) {
-        this(socket, config, secure, submission);
+        this(socket, socket.getInetAddress(), config, secure, submission, whitelisted);
+    }
+
+    /**
+     * Constructs a new EmailReceipt instance with given socket and client address.
+     *
+     * @param socket      Inbound socket.
+     * @param client      Client address, which differs from the socket's peer behind a load balancer.
+     * @param config      Listener configuration instance.
+     * @param secure      Secure (TLS) listener.
+     * @param submission  Submission (MSA) listener.
+     * @param whitelisted True if the connecting IP is on the trusted whitelist.
+     */
+    public EmailReceipt(Socket socket, InetAddress client, ListenerConfig config, boolean secure, boolean submission,
+                        boolean whitelisted) {
+        this(socket, client, config, secure, submission);
         this.whitelisted = whitelisted;
     }
 
@@ -105,10 +121,14 @@ public class EmailReceipt implements Runnable {
      * @param submission Submission (MSA) listener.
      */
     public EmailReceipt(Socket socket, ListenerConfig config, boolean secure, boolean submission) {
+        this(socket, socket.getInetAddress(), config, secure, submission);
+    }
+
+    private EmailReceipt(Socket socket, InetAddress client, ListenerConfig config, boolean secure, boolean submission) {
         try {
             Session.clearLogContext(); // Pooled threads may carry an earlier connection's context.
 
-            connection = new Connection(socket);
+            connection = new Connection(socket, client);
             // Keep this connection's UID on its log lines while helper sessions are created.
             Session.pinLogContext(connection.getSession());
             this.config = config;
@@ -127,7 +147,7 @@ public class EmailReceipt implements Runnable {
             }
 
             log.debug("Created EmailReceipt for {}:{} (secure={}, submission={}) {}",
-                    socket.getInetAddress().getHostAddress(),
+                    client.getHostAddress(),
                     socket.getPort(),
                     secure,
                     submission,

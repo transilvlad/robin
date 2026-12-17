@@ -9,6 +9,7 @@ import com.mimecast.robin.smtp.security.BlocklistMatcher;
 import com.mimecast.robin.smtp.security.ConnectionTracker;
 import com.mimecast.robin.smtp.security.GeoIpAction;
 import com.mimecast.robin.smtp.security.GeoIpMatcher;
+import com.mimecast.robin.smtp.security.ProxyProtocol;
 import com.mimecast.robin.smtp.security.WhitelistMatcher;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -18,6 +19,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -107,6 +109,12 @@ public class SmtpListener {
     private final boolean submission;
     private final ListenerConfig config;
 
+    // Load balancers whose PROXY protocol header gives the client's address.
+    private final List<String> proxyProtocolTrusted;
+
+    // How long a trusted load balancer has to send the PROXY protocol header.
+    private static final int PROXY_HEADER_TIMEOUT_MILLIS = 10_000;
+
     /**
      * Constructs a new SmtpListener instance with the specified configuration.
      *
@@ -122,6 +130,7 @@ public class SmtpListener {
         this.config = config;
         this.secure = secure;
         this.submission = submission;
+        this.proxyProtocolTrusted = config.getProxyProtocolTrusted();
 
         // Initialize and configure the thread pool executor.
         for (int i = 0; i < admissionLocks.length; i++) {
@@ -182,65 +191,29 @@ public class SmtpListener {
      * Accepts incoming connections in a loop until a shutdown is initiated.
      * For each connection, it submits a new {@link EmailReceipt} task to the thread pool.
      * Connections from blocked IP addresses are immediately rejected.
+     * <p>A connection from a trusted load balancer is handed to a worker at once, to read its
+     * PROXY protocol header there, and checked by the client address the header gives.
      */
     private void acceptConnection() {
         try {
             do {
                 Socket sock = listener.accept();
-                String remoteIp = sock.getInetAddress().getHostAddress();
-
-                // Check if the IP is blocked.
-                if (BlocklistMatcher.isBlocked(remoteIp, Config.getServer().getBlocklistConfig())) {
-                    log.warn("Dropping connection from blocked IP: {}", remoteIp);
+                if (!proxyProtocolTrusted.isEmpty() && ProxyProtocol.isTrusted(sock.getInetAddress(), proxyProtocolTrusted)) {
                     try {
-                        sock.close();
-                    } catch (IOException e) {
-                        log.debug("Error closing blocked socket: {}", e.getMessage());
-                    }
-                    continue;
-                }
-
-                // Check if the IP is whitelisted (bypasses DoS limits and RBL).
-                boolean whitelisted = WhitelistMatcher.isWhitelisted(remoteIp, Config.getServer().getWhitelistConfig());
-                if (whitelisted) {
-                    SmtpMetrics.incrementWhitelistBypass();
-                    log.info("Whitelisted connection from {}: bypassing DoS limits", remoteIp);
-                }
-
-                // Check GeoIP policy for non-whitelisted IPs.
-                boolean geoLimited = false;
-                if (!whitelisted) {
-                    GeoIpAction geoAction = GeoIpMatcher.check(remoteIp, Config.getServer().getGeoIpConfig());
-                    if (geoAction == GeoIpAction.BLOCK) {
-                        log.warn("Dropping connection from GeoIP-blocked country: {}", remoteIp);
-                        SmtpMetrics.incrementGeoIpBlockRejection();
+                        executor.execute(() -> {
+                            InetAddress client = readProxyHeader(sock);
+                            if (client != null) {
+                                admit(sock, client, true);
+                            }
+                        });
+                    } catch (RejectedExecutionException e) {
+                        log.warn("SMTP listener overloaded on port {}; closing unserved connection", port);
+                        SmtpMetrics.incrementDosConnectionLimitRejection();
                         closeSocket(sock);
-                        continue;
                     }
-                    geoLimited = geoAction == GeoIpAction.LIMIT;
-                    if (geoLimited) {
-                        SmtpMetrics.incrementGeoIpLimitApplied();
-                    }
-                }
-
-                // DoS protections apply unless the IP is whitelisted.
-                final boolean tracked = config.isDosProtectionEnabled() && !whitelisted;
-                // Adaptive limits read the connections of every node, so they apply on the worker.
-                if (tracked && !reserveOnNode(sock, remoteIp, maxPerIp(config, geoLimited))) {
                     continue;
                 }
-                final boolean isWhitelisted = whitelisted;
-                final boolean isGeoLimited = geoLimited;
-                try {
-                    executor.execute(() -> serve(sock, remoteIp, tracked, isGeoLimited, isWhitelisted));
-                } catch (RejectedExecutionException e) {
-                    log.warn("SMTP listener overloaded on port {}; closing unserved connection", port);
-                    SmtpMetrics.incrementDosConnectionLimitRejection();
-                    closeSocket(sock);
-                    if (tracked) {
-                        releaseOnNode(remoteIp);
-                    }
-                }
+                admit(sock, sock.getInetAddress(), false);
             } while (!serverShutdown);
 
         } catch (SocketException e) {
@@ -253,10 +226,106 @@ public class SmtpListener {
     }
 
     /**
+     * Checks a connection by its client's address and serves it, or closes it.
+     *
+     * @param sock     The accepted socket.
+     * @param client   The client's address: the peer's, or the one its PROXY protocol header gave.
+     * @param onWorker True when called on a worker, as for a connection from a trusted load balancer,
+     *                 which then serves the connection itself.
+     */
+    private void admit(Socket sock, InetAddress client, boolean onWorker) {
+        String remoteIp = client.getHostAddress();
+
+        // Check if the IP is blocked.
+        if (BlocklistMatcher.isBlocked(remoteIp, Config.getServer().getBlocklistConfig())) {
+            log.warn("Dropping connection from blocked IP: {}", remoteIp);
+            try {
+                sock.close();
+            } catch (IOException e) {
+                log.debug("Error closing blocked socket: {}", e.getMessage());
+            }
+            return;
+        }
+
+        // Check if the IP is whitelisted (bypasses DoS limits and RBL).
+        boolean whitelisted = WhitelistMatcher.isWhitelisted(remoteIp, Config.getServer().getWhitelistConfig());
+        if (whitelisted) {
+            SmtpMetrics.incrementWhitelistBypass();
+            log.info("Whitelisted connection from {}: bypassing DoS limits", remoteIp);
+        }
+
+        // Check GeoIP policy for non-whitelisted IPs.
+        boolean geoLimited = false;
+        if (!whitelisted) {
+            GeoIpAction geoAction = GeoIpMatcher.check(remoteIp, Config.getServer().getGeoIpConfig());
+            if (geoAction == GeoIpAction.BLOCK) {
+                log.warn("Dropping connection from GeoIP-blocked country: {}", remoteIp);
+                SmtpMetrics.incrementGeoIpBlockRejection();
+                closeSocket(sock);
+                return;
+            }
+            geoLimited = geoAction == GeoIpAction.LIMIT;
+            if (geoLimited) {
+                SmtpMetrics.incrementGeoIpLimitApplied();
+            }
+        }
+
+        // A trusted load balancer naming no client connects for itself, as for its health checks,
+        // which are more frequent than the limits let one client connect.
+        boolean balancer = onWorker && client.equals(sock.getInetAddress());
+        // DoS protections apply unless the IP is whitelisted.
+        final boolean tracked = config.isDosProtectionEnabled() && !whitelisted && !balancer;
+        // Adaptive limits read the connections of every node, so they apply on the worker.
+        if (tracked && !reserveOnNode(sock, remoteIp, maxPerIp(config, geoLimited))) {
+            return;
+        }
+        final boolean isWhitelisted = whitelisted;
+        final boolean isGeoLimited = geoLimited;
+        try {
+            if (onWorker) {
+                serve(sock, client, tracked, isGeoLimited, isWhitelisted);
+                return;
+            }
+            executor.execute(() -> serve(sock, client, tracked, isGeoLimited, isWhitelisted));
+        } catch (RejectedExecutionException e) {
+            log.warn("SMTP listener overloaded on port {}; closing unserved connection", port);
+            SmtpMetrics.incrementDosConnectionLimitRejection();
+            closeSocket(sock);
+            if (tracked) {
+                releaseOnNode(remoteIp);
+            }
+        }
+    }
+
+    /**
+     * Reads the PROXY protocol header of a connection from a trusted load balancer.
+     *
+     * @param sock The accepted socket.
+     * @return The client's address, or null when the header is missing or malformed and the socket is closed.
+     */
+    private InetAddress readProxyHeader(Socket sock) {
+        sessions.add(sock);
+        try {
+            if (closingSessions) {
+                throw new IOException("Shutting down");
+            }
+            sock.setSoTimeout(PROXY_HEADER_TIMEOUT_MILLIS);
+            return ProxyProtocol.readSource(sock.getInputStream(), sock.getInetAddress());
+        } catch (IOException e) {
+            log.warn("Dropping connection from load balancer {}: {}", sock.getInetAddress().getHostAddress(), e.getMessage());
+            closeSocket(sock);
+            return null;
+        } finally {
+            sessions.remove(sock);
+        }
+    }
+
+    /**
      * Counts a connection from an IP on this node, unless the IP already has as many connections
      * on this node as the per-IP limit allows in all.
-     * <p>Checked on the accept thread, in process, so connections from an IP flooding this node
-     * are rejected at once, without each taking a worker to be checked.
+     * <p>Checked in process before the checks that may read Redis: on the accept thread, so connections
+     * from an IP flooding this node are rejected at once, without each taking a worker to be checked,
+     * or, for a connection through a trusted load balancer, on the worker that read its PROXY header.
      *
      * @param sock     The socket, closed when rejected.
      * @param remoteIp The remote IP address.
@@ -292,24 +361,30 @@ public class SmtpListener {
      * the distributed rate limiting Redis, whose latency must never hold up accepting connections.
      *
      * @param sock        The accepted socket.
-     * @param remoteIp    The remote IP address.
+     * @param client      The client's address.
      * @param tracked     True if DoS protections apply to the connection.
      * @param geoLimited  True if the connection originates from a GeoIP-limited country.
      * @param whitelisted True if the IP is whitelisted.
      */
-    private void serve(Socket sock, String remoteIp, boolean tracked, boolean geoLimited, boolean whitelisted) {
+    private void serve(Socket sock, InetAddress client, boolean tracked, boolean geoLimited, boolean whitelisted) {
+        String remoteIp = client.getHostAddress();
         try {
             if (tracked && !admitConnection(sock, remoteIp, geoLimited,
                     AdaptiveRateLimiter.applyAdaptiveLimits(config, Config.getServer().getAdaptiveRateConfig()))) {
                 return;
             }
-            log.info("Accepted connection from {}:{} on port {}.", remoteIp, sock.getPort(), port);
+            if (client.equals(sock.getInetAddress())) {
+                log.info("Accepted connection from {}:{} on port {}.", remoteIp, sock.getPort(), port);
+            } else {
+                log.info("Accepted connection from {} through {}:{} on port {}.", remoteIp,
+                        sock.getInetAddress().getHostAddress(), sock.getPort(), port);
+            }
             sessions.add(sock);
             try {
                 if (closingSessions) {
                     return;
                 }
-                new EmailReceipt(sock, config, secure, submission, whitelisted).run();
+                new EmailReceipt(sock, client, config, secure, submission, whitelisted).run();
             } catch (Exception e) {
                 SmtpMetrics.incrementEmailReceiptException(e.getClass().getSimpleName());
                 log.error("Email receipt unexpected exception: {}", e.getMessage());
