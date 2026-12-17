@@ -3,7 +3,8 @@
   // If enabled, Robin will use PostgreSQL to sync configuration data.
   // If enabled but the config database is empty, Robin will attempt to initialize the database schema.
   enabled: false,
-  serverId: "robin1", // Server identifier for instance-specific overrides.
+  // Server identifier for instance-specific overrides; empty takes the ROBIN_NODE_ID environment variable, or robin1.
+  serverId: "",
   jdbcUrl: "jdbc:postgresql://localhost:5432/robin",
   username: "robin",
   password: "",

@@ -411,7 +411,7 @@ public class QueueOperationsHandler {
             PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
             String nodeId = queue.getNodeId();
             if (nodeId == null) {
-                endpoint.sendText(exchange, 409, "This node's queue rows are not owned by nodes; set queue.nodeId on a MariaDB or PostgreSQL queue");
+                endpoint.sendText(exchange, 409, "This node's queue rows are not owned by nodes; set ROBIN_NODE_ID or queue.nodeId on a MariaDB or PostgreSQL queue");
                 return;
             }
             if (nodeId.equals(fromNode)) {

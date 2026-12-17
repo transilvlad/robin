@@ -1,6 +1,7 @@
 package com.mimecast.robin.queue;
 
 import com.mimecast.robin.config.BasicConfig;
+import com.mimecast.robin.config.NodeIdentity;
 import com.mimecast.robin.main.Config;
 import com.zaxxer.hikari.HikariConfig;
 
@@ -44,7 +45,8 @@ public class QueueMariaDB<T extends Serializable> extends SQLQueueDatabase<T> {
     private static DBConfig getConfig() {
         BasicConfig queueConfig = Config.getServer().getQueue();
         return DBConfig.of(new BasicConfig(queueConfig.getMapProperty("queueMariaDB")),
-                "jdbc:mariadb://localhost:3306/robin", queueConfig.getStringProperty("nodeId", ""));
+                "jdbc:mariadb://localhost:3306/robin",
+                NodeIdentity.orEnvironment(queueConfig.getStringProperty("nodeId", "")));
     }
 
     @Override

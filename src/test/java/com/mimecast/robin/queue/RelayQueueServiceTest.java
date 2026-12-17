@@ -11,6 +11,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,7 +45,7 @@ class RelayQueueServiceTest {
             RelayQueueService.checkNodeId(queue);
         });
         assertEquals(1, warnings.size(), "Warned once, when other nodes first own rows: " + warnings);
-        assertTrue(warnings.getFirst().startsWith("queue.nodeId is not set, but other nodes own rows"));
+        assertTrue(warnings.getFirst().startsWith("Neither ROBIN_NODE_ID nor queue.nodeId is set, but other nodes own rows"));
 
         assertEquals(1, warningsLogged(() -> {
             owned.set(false);
@@ -76,6 +77,57 @@ class RelayQueueServiceTest {
         PersistentQueue<RelaySession> queue = new PersistentQueue<>(sqlQueue("node-a", new AtomicReference<>(true)));
 
         assertTrue(warningsLogged(() -> RelayQueueService.checkNodeId(queue)).isEmpty());
+    }
+
+    @Test
+    void rowsNoNodeClaimsAreWarnedOfOncePerSetOfNodes() {
+        AtomicReference<Map<String, Long>> waiting = new AtomicReference<>(Map.of());
+        List<Long> dueBefore = new ArrayList<>();
+        PersistentQueue<RelaySession> queue = new PersistentQueue<>(new SQLQueueDatabase<>(new SQLQueueDatabase.DBConfig(
+                "jdbc:postgresql://localhost:5432/robin", "robin", "", "queue", 1, "node-b")) {
+            @Override
+            protected String getDatabaseType() {
+                return "PostgreSQL";
+            }
+
+            @Override
+            protected String getCreateTableSQL() {
+                return "SELECT 1";
+            }
+
+            @Override
+            public Map<String, Long> waitingRowsOfIdleOwners(long nowEpochSeconds, long dueBeforeEpochSeconds) {
+                dueBefore.add(nowEpochSeconds - dueBeforeEpochSeconds);
+                if (waiting.get() == null) {
+                    throw new IllegalStateException("queue database down");
+                }
+                return waiting.get();
+            }
+        });
+
+        List<String> warnings = warningsLogged(() -> {
+            RelayQueueService.checkIdleOwners(queue, 10_000);
+            waiting.set(Map.of("node-a", 12L));
+            RelayQueueService.checkIdleOwners(queue, 10_000);
+            waiting.set(Map.of("node-a", 13L));
+            RelayQueueService.checkIdleOwners(queue, 10_000);
+            waiting.set(null);
+            RelayQueueService.checkIdleOwners(queue, 10_000);
+            waiting.set(Map.of("node-a", 13L));
+            RelayQueueService.checkIdleOwners(queue, 10_000);
+        });
+        assertEquals(List.of("Queue rows of nodes node-a (12 rows) have waited over 15 minutes with no live claim by"
+                + " their node. If a node's ID changed or it was retired, its rows wait for that ID: hand them to the"
+                + " node holding their message files with POST /client/queue/adopt and \"fromNode\""), warnings,
+                "Warned once while the same nodes leave rows waiting, an outage included");
+        assertEquals(RelayQueueService.IDLE_OWNER_SECONDS, dueBefore.getFirst());
+
+        assertEquals(1, warningsLogged(() -> {
+            waiting.set(Map.of("node-a", 13L, "node-c", 1L));
+            RelayQueueService.checkIdleOwners(queue, 10_000);
+            waiting.set(Map.of());
+            RelayQueueService.checkIdleOwners(queue, 10_000);
+        }).size(), "Warned again once another node leaves rows waiting");
     }
 
     /**

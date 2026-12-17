@@ -557,7 +557,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     @Override
     public boolean adopt(String uid, String fromNode, long nowEpochSeconds) {
         if (nodeId == null) {
-            throw new UnsupportedOperationException("queue.nodeId is not set, so this node cannot own queue rows");
+            throw new UnsupportedOperationException("Neither ROBIN_NODE_ID nor queue.nodeId is set, so this node cannot own queue rows");
         }
         // The claim columns come before state: MariaDB evaluates SET assignments in order,
         // so they must still see the old state.
@@ -689,6 +689,42 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         } catch (SQLException e) {
             log.error("Failed to count queue items by owner: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to count queue items by owner", e);
+        }
+    }
+
+    /**
+     * Counts by owner the rows of other nodes that have waited since before
+     * {@code dueBeforeEpochSeconds}, due or with their claim expired, while their owner holds no
+     * live claim, as rows a node left when its node ID changed, or when it was retired, do.
+     */
+    public Map<String, Long> waitingRowsOfIdleOwners(long nowEpochSeconds, long dueBeforeEpochSeconds) {
+        String sql = "SELECT owner_node, COUNT(*) FROM " + tableName + " waiting"
+                + " WHERE owner_node IS NOT NULL" + (nodeId == null ? "" : " AND owner_node <> ?")
+                + " AND (state = ? AND next_attempt_at <= ? OR state = ? AND claimed_until <= ?)"
+                + " AND NOT EXISTS (SELECT 1 FROM " + tableName + " live WHERE live.owner_node = waiting.owner_node"
+                + " AND live.state = ? AND live.claimed_until > ?)"
+                + " GROUP BY owner_node ORDER BY owner_node";
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            int index = 1;
+            if (nodeId != null) {
+                statement.setString(index++, nodeId);
+            }
+            statement.setString(index++, QueueItemState.READY.name());
+            statement.setLong(index++, dueBeforeEpochSeconds);
+            statement.setString(index++, QueueItemState.CLAIMED.name());
+            statement.setLong(index++, dueBeforeEpochSeconds);
+            statement.setString(index++, QueueItemState.CLAIMED.name());
+            statement.setLong(index, nowEpochSeconds);
+            Map<String, Long> waiting = new LinkedHashMap<>();
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    waiting.put(rs.getString(1), rs.getLong(2));
+                }
+            }
+            return waiting;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to count waiting queue rows by owner", e);
         }
     }
 

@@ -1,6 +1,7 @@
 package com.mimecast.robin.queue;
 
 import com.mimecast.robin.config.BasicConfig;
+import com.mimecast.robin.config.NodeIdentity;
 import com.mimecast.robin.main.Config;
 import com.zaxxer.hikari.HikariConfig;
 import org.apache.logging.log4j.LogManager;
@@ -50,7 +51,8 @@ public class QueuePgSQL<T extends Serializable> extends SQLQueueDatabase<T> {
     private static DBConfig getConfig() {
         BasicConfig queueConfig = Config.getServer().getQueue();
         return DBConfig.of(new BasicConfig(queueConfig.getMapProperty("queuePgSQL")),
-                "jdbc:postgresql://localhost:5432/robin", queueConfig.getStringProperty("nodeId", ""));
+                "jdbc:postgresql://localhost:5432/robin",
+                NodeIdentity.orEnvironment(queueConfig.getStringProperty("nodeId", "")));
     }
 
     @Override

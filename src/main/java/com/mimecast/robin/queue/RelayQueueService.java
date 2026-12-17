@@ -59,6 +59,8 @@ public class RelayQueueService {
     private static final long SHUTDOWN_GRACE_SECONDS =
             Config.getServer().getQueue().getLongProperty("shutdownGraceSeconds", 5L);
     private static final long DISPATCHER_STOP_SECONDS = 10L;
+    // How long other nodes' rows wait with no live claim by their node before a warning names them.
+    static final long IDLE_OWNER_SECONDS = 900L;
     private static final long DISPATCH_IDLE_MIN_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMinMillis", 5L);
     private static final long DISPATCH_IDLE_MAX_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMaxMillis", 250L);
     private static final int OUTCOME_BATCH_SIZE = Math.toIntExact(
@@ -95,6 +97,8 @@ public class RelayQueueService {
     private static volatile int lastMutationBatchSize = 0;
     // Warning last logged about this node's missing node ID, so each is logged once.
     private static volatile String missingNodeIdWarning;
+    // Nodes last warned of for rows no node claims, so each set of them is warned of once.
+    private static volatile Set<String> idleOwnersWarned = Set.of();
     private static volatile long lastMutationCommitDurationMillis = 0L;
 
     public static synchronized void run() {
@@ -391,6 +395,7 @@ public class RelayQueueService {
      * queue, as they may then claim the rows it queues though their message files are only here.
      * <p>Checked at start and again during housekeeping, as nodes starting together on a new table
      * own no rows yet. Each warning is logged once; a queue that does not answer keeps the last.
+     * <p>Also warns of other nodes' rows that no node claims, as {@link #checkIdleOwners} does.
      */
     static void checkNodeId(PersistentQueue<RelaySession> relayQueue) {
         String warning;
@@ -404,6 +409,34 @@ public class RelayQueueService {
             log.warn(warning);
         }
         missingNodeIdWarning = warning;
+        checkIdleOwners(relayQueue, Instant.now().getEpochSecond());
+    }
+
+    /**
+     * Warns when other nodes' rows have waited over {@link #IDLE_OWNER_SECONDS} past their due
+     * time, or their expired claim, while those nodes hold no live claim, naming the nodes: a node
+     * whose node ID changed, or that was retired without handing its rows over, leaves them to a
+     * node ID nothing claims for until another node adopts them. They are not adopted here, as
+     * only the node holding their message files can take them.
+     * <p>Each set of nodes is warned of once; a queue that does not answer keeps the last.
+     */
+    static void checkIdleOwners(PersistentQueue<RelaySession> relayQueue, long now) {
+        Map<String, Long> waiting;
+        try {
+            waiting = relayQueue.waitingRowsOfIdleOwners(now, now - IDLE_OWNER_SECONDS);
+        } catch (Exception e) {
+            log.debug("Queue rows waiting for idle nodes not checked: {}", e.getMessage());
+            return;
+        }
+        if (!waiting.isEmpty() && !waiting.keySet().equals(idleOwnersWarned)) {
+            List<String> owners = new ArrayList<>();
+            waiting.forEach((owner, rows) -> owners.add(owner + " (" + rows + (rows == 1 ? " row)" : " rows)")));
+            log.warn("Queue rows of nodes {} have waited over {} minutes with no live claim by their node. If a node's"
+                            + " ID changed or it was retired, its rows wait for that ID: hand them to the node holding"
+                            + " their message files with POST /client/queue/adopt and \"fromNode\"",
+                    String.join(", ", owners), IDLE_OWNER_SECONDS / 60);
+        }
+        idleOwnersWarned = Set.copyOf(waiting.keySet());
     }
 
     /**

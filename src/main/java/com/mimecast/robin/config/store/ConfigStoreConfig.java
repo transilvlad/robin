@@ -1,6 +1,7 @@
 package com.mimecast.robin.config.store;
 
 import com.mimecast.robin.config.BasicConfig;
+import com.mimecast.robin.config.NodeIdentity;
 import com.mimecast.robin.util.PathUtils;
 
 import java.io.IOException;
@@ -52,7 +53,7 @@ record ConfigStoreConfig(
         try {
             BasicConfig cfg = new BasicConfig(path.toString());
             boolean enabled = cfg.getBooleanProperty("enabled", false);
-            String serverId = cfg.getStringProperty("serverId", "robin1");
+            String serverId = NodeIdentity.orEnvironment(cfg.getStringProperty("serverId", ""));
             String jdbcUrl = cfg.getStringProperty("jdbcUrl", DEFAULT_JDBC_URL);
             String username = cfg.getStringProperty("username", "robin");
             String password = cfg.getStringProperty("password", "");

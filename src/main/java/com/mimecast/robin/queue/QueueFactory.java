@@ -130,9 +130,9 @@ public class QueueFactory {
         if (database.getNodeId() != null || !(database instanceof SQLQueueDatabase<?> sql) || !sql.hasNodeOwnedRows()) {
             return null;
         }
-        return "queue.nodeId is not set, but other nodes own rows of this " + database.getBackendName()
+        return "Neither ROBIN_NODE_ID nor queue.nodeId is set, but other nodes own rows of this " + database.getBackendName()
                 + " queue: the rows this node queues have no owner, so other nodes may claim them though their"
-                + " message files are only here; give every node sharing the queue its own queue.nodeId";
+                + " message files are only here; give every node sharing the queue its own node ID";
     }
 
     /**

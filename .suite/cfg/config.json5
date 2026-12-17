@@ -4,8 +4,8 @@
   // If enabled but the config database is empty, Robin will attempt to initialize the database schema.
   enabled: true,
   required: true,
-  // Server identifier for instance-specific overrides.
-  serverId: "robin1",
+  // Server identifier for instance-specific overrides; empty takes the ROBIN_NODE_ID environment variable, or robin1.
+  serverId: "",
   jdbcUrl: "jdbc:postgresql://postgres-backend:5432/robin",
   username: "robin_mta",
   password: "{$secret:MTA_DB_PASSWORD}",

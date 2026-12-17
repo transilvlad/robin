@@ -25,6 +25,7 @@
   // Stable name of this node, used by the MariaDB and PostgreSQL backends to tag the queue rows it
   // creates. Each node then claims only its own rows, whose message files are on its local disk.
   // Leave empty for a single node; give every node sharing a queue table a different, fixed name.
+  // Empty takes the ROBIN_NODE_ID environment variable, which also names the node in the configuration store.
   nodeId: "",
 
   // Retry backoff configuration for message relay attempts.

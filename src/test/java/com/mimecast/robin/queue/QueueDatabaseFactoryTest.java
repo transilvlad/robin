@@ -50,9 +50,9 @@ class QueueDatabaseFactoryTest {
 
     @Test
     void aMissingNodeIdOnASharedTableIsExplained() {
-        assertEquals("queue.nodeId is not set, but other nodes own rows of this PostgreSQL queue: the rows this node"
-                        + " queues have no owner, so other nodes may claim them though their message files are only here;"
-                        + " give every node sharing the queue its own queue.nodeId",
+        assertEquals("Neither ROBIN_NODE_ID nor queue.nodeId is set, but other nodes own rows of this PostgreSQL queue:"
+                        + " the rows this node queues have no owner, so other nodes may claim them though their message"
+                        + " files are only here; give every node sharing the queue its own node ID",
                 QueueFactory.missingNodeId(sqlQueue(null, true)));
         assertNull(QueueFactory.missingNodeId(sqlQueue(null, false)), "A table no node owns rows of is not shared");
         assertNull(QueueFactory.missingNodeId(sqlQueue("node-a", true)), "A node with an ID owns its rows");

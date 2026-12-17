@@ -355,7 +355,9 @@ one process. To give each node its own Redis queue, give each a different
 `queueRedis.queueKey`.
 
 Several nodes can share one MariaDB or PostgreSQL queue table when each has a
-different, fixed `queue.nodeId`. [Adding a Robin node](../developer/suite-operations.md#adding-a-robin-node)
+different, fixed node ID: the `ROBIN_NODE_ID` environment variable, or
+`queue.nodeId`, which wins when set. `ROBIN_NODE_ID` also names the node in the
+configuration store, so one variable per node is enough. [Adding a Robin node](../developer/suite-operations.md#adding-a-robin-node)
 walks through it for the suite:
 
 - Rows a node creates, including notifications, record its ID in `owner_node`.
@@ -380,8 +382,13 @@ curl -s -X POST -H "Content-Type: application/json" \
 
 A node's rows wait for that node. Its expired claims are released only when it
 runs again, so keep its `nodeId` and storage across restarts and container
-replacements. To retire a node, drain its queue first, or hand its rows to
-another node:
+replacements. At startup and during housekeeping, each node warns when other
+nodes' rows have waited over 15 minutes past their due time, or their expired
+claim, while those nodes hold no live claim, and names them: rows left by a node
+whose ID changed, or that was retired without handing them over, wait until a
+node adopts them as below. Nothing adopts them on its own, as only the node
+holding their message files can take them. To retire a node, drain its queue
+first, or hand its rows to another node:
 
 1. Stop the retired node, so it holds no live claims.
 2. Copy its `<storage.path>/queue/` folder to the same path on the receiving
@@ -480,7 +487,7 @@ All backends share these common queue configuration options in `queue.json5`:
 | `claimTimeoutSeconds` | Integer | 300 | How long a worker's claim lasts unless extended; claims are extended while deliveries run |
 | `maxDeliverySeconds` | Integer | 3600 | How long a delivery's claim is extended; a longer delivery is treated as hung |
 | `shutdownGraceSeconds` | Integer | 5 | How long a stopping node waits for running deliveries before releasing their claims |
-| `nodeId` | String | empty | Stable node name for a MariaDB or PostgreSQL queue table shared by several nodes; other backends ignore it and log a warning at startup |
+| `nodeId` | String | empty | Stable node name for a MariaDB or PostgreSQL queue table shared by several nodes; empty takes the `ROBIN_NODE_ID` environment variable. Other backends ignore a `nodeId` set here and log a warning at startup |
 
 The old `queueInitialDelay`, `queueInterval`, and `maxDequeuePerTick` names do not
 configure the continuous dispatcher. Use the canonical keys above.

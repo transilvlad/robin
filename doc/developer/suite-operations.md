@@ -715,7 +715,11 @@ Before you start:
   [PostgreSQL TLS](robin-suite.md#postgresql-tls) for the database.
 - Give each node a fixed node name (`mta-1`, `mta-2`) and configuration store
   server ID (`robin1`, `robin2`). Never run two nodes with the same name, and do
-  not rename a node while it holds queued mail.
+  not rename a node while it holds queued mail. For a new installation, setting
+  only `ROBIN_NODE_ID` in each node's environment does both, as long as the
+  base `queue.json5` and each `config.json5` leave `nodeId` and `serverId`
+  empty, as the suite's do; the steps below are for an installation whose first
+  node already runs as `robin1`, without `ROBIN_NODE_ID`.
 - The API calls below go to each node's API port with the shared Basic
   credential, through the loopback-only diagnostic overlay described under
   [Services](robin-suite.md#services).

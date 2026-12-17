@@ -9,6 +9,7 @@ import java.io.Serializable;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -193,6 +194,18 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
      */
     public String missingNodeId() {
         return QueueFactory.missingNodeId(database);
+    }
+
+    /**
+     * Counts by owner the rows of other nodes sharing a MariaDB or PostgreSQL queue that have
+     * waited since before {@code dueBeforeEpochSeconds} while their owner holds no live claim.
+     *
+     * @return The counts, empty for a queue other nodes do not share.
+     * @throws RuntimeException When the queue does not answer.
+     */
+    public Map<String, Long> waitingRowsOfIdleOwners(long nowEpochSeconds, long dueBeforeEpochSeconds) {
+        return database instanceof SQLQueueDatabase<?> sql
+                ? sql.waitingRowsOfIdleOwners(nowEpochSeconds, dueBeforeEpochSeconds) : Map.of();
     }
 
     /**

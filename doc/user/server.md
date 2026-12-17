@@ -175,7 +175,7 @@ If `cfg/config.json5` is enabled, Robin will sync `*.json5` files in the configu
 - If the store is empty, Robin seeds it from local `*.json5` files (excluding `config.json5`).
 - Only `*.json5` files are synced; non-JSON files (for example, `log4j2.xml`) are not managed by the store.
 - Critical files (`server.json5`, `properties.json5`, `client.json5`) are protected from being overwritten by empty (`{}` / `[]`) or invalid payloads.
-- The store supports per-instance overrides using `serverId`. Base configuration is read from `server_id = "default"`, and an optional override from `server_id = <serverId>` is merged on top.
+- The store supports per-instance overrides using `serverId`. Base configuration is read from `server_id = "default"`, and an optional override from `server_id = <serverId>` is merged on top. An empty or missing `serverId` takes the `ROBIN_NODE_ID` environment variable, or `robin1` when that is not set either; `ROBIN_NODE_ID` also names the node in a shared queue.
     - Overrides only replace keys that already exist in the base configuration. Unknown keys in the override are ignored, and logged as a warning naming the server, file and keys.
 - Each successful sync is recorded in `.robin-config-sync.json` in the configuration directory, with the `jdbcUrl`, `tableName` and `serverId` it came from.
 - With `required: true`, Robin never starts on files that did not come from the store. If the sync fails, it starts from the files of the last sync recorded for the same store, so a node restarted while the database is down runs the configuration it had before. With no such record, for example on its first start, it does not start.
