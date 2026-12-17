@@ -66,7 +66,7 @@ Note: The `authSocket` and `authSql` objects now use an `enabled` flag for backe
 Operational Requirements
 -----------------------
 - **LDA backend:** Robin and Dovecot must run in the same container or host, with access to the UNIX socket and LDA binary.
-- **LMTP backend:** Robin can deliver to any LMTP server in the configured list, does not require local Dovecot, and is recommended for SQL-backed and distributed setups.
+- **LMTP backend:** Robin can deliver to any LMTP server in the configured list, trying them in order until one accepts the connection, within 30 seconds for all of them together, and trying one that did not accept last for a minute, does not require local Dovecot, and is recommended for SQL-backed and distributed setups.
 
 User Lookup Example
 -------------------

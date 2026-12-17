@@ -65,7 +65,8 @@
     // Enable LMTP delivery backend.
     enabled: true,
 
-    // List of LMTP server addresses (default: localhost).
+    // List of LMTP server addresses (default: localhost), tried in order until one accepts;
+    // one that did not accept a connection is tried last for a minute.
     servers: ["lmtp-backend"],
 
     // LMTP server port (default: 24).

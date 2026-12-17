@@ -177,6 +177,67 @@ class ConnectionTest {
         }
     }
 
+    @Test
+    void connectTriesTheNextServerWithoutWaitingWhenOneIsDown() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            Thread greeter = new Thread(() -> {
+                try (Socket greeted = server.accept()) {
+                    greeted.getOutputStream().write("220 Ready\r\n".getBytes(StandardCharsets.UTF_8));
+                    greeted.getOutputStream().flush();
+                    greeted.getInputStream().read();
+                } catch (Exception ignored) {
+                    // The test fails on its own assertions.
+                }
+            });
+            greeter.start();
+
+            // Nothing listens on the IPv6 loopback address, so the first server refuses the connection.
+            Session session = new Session().setMx(List.of("::1", "127.0.0.1"))
+                    .setPort(server.getLocalPort()).setConnectTimeout(500).setTimeout(2000).setDelay(5);
+            Connection connection = new Connection(session);
+            long started = System.nanoTime();
+            connection.connect();
+            long elapsedMillis = (System.nanoTime() - started) / 1_000_000;
+            connection.close();
+            greeter.join();
+
+            assertEquals("127.0.0.1", connection.getServer());
+            assertTrue(elapsedMillis < 5000, "Moving to another server does not wait the retry delay: " + elapsedMillis);
+        }
+    }
+
+    @Test
+    void connectRetriesOneServerAsManyTimesAsTheSessionAsks() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 3, InetAddress.getLoopbackAddress())) {
+            Thread greeter = new Thread(() -> {
+                try {
+                    for (String greeting : List.of("421 Busy", "421 Busy", "220 Ready")) {
+                        Socket greeted = server.accept();
+                        greeted.getOutputStream().write((greeting + "\r\n").getBytes(StandardCharsets.UTF_8));
+                        greeted.getOutputStream().flush();
+                        if (greeting.startsWith("220")) {
+                            greeted.getInputStream().read();
+                        }
+                        greeted.close();
+                    }
+                } catch (Exception ignored) {
+                    // The test fails on its own assertions.
+                }
+            });
+            greeter.start();
+
+            Session session = new Session().setMx(List.of(InetAddress.getLoopbackAddress().getHostAddress()))
+                    .setPort(server.getLocalPort()).setTimeout(2000).setRetry(3);
+            Connection connection = new Connection(session);
+            connection.connect();
+            connection.close();
+            greeter.join();
+
+            assertEquals(1, session.getSessionTransactionList().getTransactions().size());
+            assertFalse(session.getSessionTransactionList().getTransactions().getFirst().isError());
+        }
+    }
+
     private static final class CapturingSocket extends Socket {
         private final TrackingOutputStream output = new TrackingOutputStream();
         private final InetSocketAddress remote = new InetSocketAddress("127.0.0.1", 2525);

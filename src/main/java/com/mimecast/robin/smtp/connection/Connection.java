@@ -115,16 +115,17 @@ public class Connection extends SmtpFoundation {
 
     /**
      * Connect to socket.
+     * <p>Tries each server in the MX list in order, at least once, before giving up.
+     * Retries beyond that start over from the first server after the session's delay.
      *
      * @throws IOException Unable to communicate.
      */
     public void connect() throws IOException {
-        int retry = session.getRetry() > 0 ? session.getRetry() : 1;
-
         if (session.getMx() == null || session.getMx().isEmpty()) {
             throw new SmtpException("No MX to connect to");
         }
 
+        int retry = Math.max(session.getRetry(), session.getMx().size());
         for (int i = 0; i < retry; i++) {
             try {
                 server = session.getMx().get(i % session.getMx().size());
@@ -161,7 +162,10 @@ public class Connection extends SmtpFoundation {
                     throw e;
                 }
                 log.info("Connection error: {}", e.getMessage());
-                Sleep.nap(session.getDelay() * 1000);
+                close(); // A server that accepted but never greeted keeps its socket otherwise.
+                if ((i + 1) % session.getMx().size() == 0) {
+                    Sleep.nap(session.getDelay() * 1000);
+                }
             }
         }
     }

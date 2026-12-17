@@ -5,6 +5,13 @@ import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,6 +76,55 @@ class LmtpConnectionPoolTest {
         assertEquals(0, pool.getTotalConnections());
         assertEquals(1, pool.getMessageLimitRetirementCount());
         assertEquals(1, pool.closeCount);
+    }
+
+    @Test
+    void aServerThatDidNotAcceptIsTriedLastForAMinute() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
+            Thread lmtp = new Thread(() -> {
+                for (int i = 0; i < 2; i++) {
+                    try (Socket accepted = server.accept()) {
+                        OutputStream out = accepted.getOutputStream();
+                        var in = new BufferedReader(new InputStreamReader(accepted.getInputStream(), StandardCharsets.UTF_8));
+                        out.write("220 Ready\r\n".getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        in.readLine();
+                        out.write("250 OK\r\n".getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        in.readLine();
+                    } catch (Exception ignored) {
+                        // The test fails on its own assertions.
+                    }
+                }
+            });
+            lmtp.start();
+
+            // Nothing listens on the IPv6 loopback address, so the first server refuses the connection.
+            var pool = new LmtpConnectionPool(4, 1, 60, 60, 10, List.of("::1", "127.0.0.1"), server.getLocalPort(), false);
+            LmtpConnectionPool.PooledLmtpConnection first = pool.createNewConnection(envelope());
+            assertNotNull(first);
+            assertEquals(List.of("::1", "127.0.0.1"), first.getConnection().getSession().getMx());
+            assertEquals(LmtpConnectionPool.CONNECT_BUDGET_MILLIS / 2, first.getConnection().getSession().getConnectTimeout(),
+                    "The servers share one wait, so servers all down cost one, not one each");
+            first.getConnection().close();
+
+            LmtpConnectionPool.PooledLmtpConnection second = pool.createNewConnection(envelope());
+            assertNotNull(second);
+            assertEquals(List.of("127.0.0.1", "::1"), second.getConnection().getSession().getMx(),
+                    "The server that did not accept is tried last");
+            second.getConnection().close();
+            lmtp.join();
+
+            long later = System.nanoTime() + LmtpConnectionPool.FAILED_NANOS;
+            assertEquals(List.of("::1", "127.0.0.1"), pool.servers(later), "Then in order again");
+        }
+    }
+
+    @Test
+    void eachServerHasAShareOfTheWaitForANewConnection() {
+        assertEquals(LmtpConnectionPool.CONNECT_BUDGET_MILLIS, LmtpConnectionPool.connectTimeout(1));
+        assertEquals(LmtpConnectionPool.CONNECT_BUDGET_MILLIS / 3, LmtpConnectionPool.connectTimeout(3));
+        assertEquals(1000, LmtpConnectionPool.connectTimeout(100), "At least a second each");
     }
 
     private static MessageEnvelope envelope() {
