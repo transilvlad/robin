@@ -833,6 +833,10 @@ List the balancers in each listener's configuration (`smtpConfig`, `secureConfig
       proxyProtocolTrusted: ["10.0.0.0/24", "2001:db8:10::/64"]
     }
 
+Entries are IP addresses and CIDR blocks, read once when the listener starts. A host
+name, or anything else that is not one, stops the node from starting, and a reload
+that sets one keeps the configuration it replaces.
+
 - Connections from a listed address must start with the header within 10 seconds,
   or are closed. On the secure port, the header comes before the TLS handshake.
 - Blocklists, the whitelist, GeoIP, connection limits, RBL checks, SPF and the

@@ -1,5 +1,6 @@
 package com.mimecast.robin.smtp.security;
 
+import com.google.common.net.InetAddresses;
 import com.mimecast.robin.config.server.WhitelistConfig;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -118,34 +119,71 @@ public class WhitelistMatcher {
                 return false;
             }
 
-            // Calculate the number of full bytes and remaining bits to check.
-            int fullBytes = prefixLength / 8;
-            int remainingBits = prefixLength % 8;
-
-            // Ensure fullBytes doesn't exceed address length.
-            if (fullBytes > addressBytes.length) {
-                return false;
-            }
-
-            // Check full bytes.
-            for (int i = 0; i < fullBytes; i++) {
-                if (addressBytes[i] != networkBytes[i]) {
-                    return false;
-                }
-            }
-
-            // Check remaining bits if any.
-            if (remainingBits > 0 && fullBytes < addressBytes.length) {
-                int mask = (0xFF << (8 - remainingBits)) & 0xFF;
-                if ((addressBytes[fullBytes] & mask) != (networkBytes[fullBytes] & mask)) {
-                    return false;
-                }
-            }
-
-            return true;
+            return new Block(networkBytes, prefixLength).contains(address);
         } catch (Exception e) {
             log.warn("Failed to match CIDR: {}", cidr, e);
             return false;
+        }
+    }
+
+    /**
+     * An IP address or CIDR block, parsed once and never looked up in DNS.
+     */
+    public static final class Block {
+        private final byte[] network;
+        private final int prefixLength;
+
+        private Block(byte[] network, int prefixLength) {
+            this.network = network;
+            this.prefixLength = prefixLength;
+        }
+
+        /**
+         * Parses an IP address or CIDR block.
+         *
+         * @param entry An IP address, such as {@code 192.0.2.9}, or a CIDR block, such as {@code 10.0.0.0/24}.
+         * @return The block; an address is a block of one.
+         * @throws IllegalArgumentException If the entry is not an IP address, or its prefix length does not fit it.
+         */
+        public static Block parse(String entry) {
+            String[] parts = entry.trim().split("/", -1);
+            if (parts.length > 2 || !InetAddresses.isInetAddress(parts[0])) {
+                throw new IllegalArgumentException("Not an IP address or CIDR block: " + entry);
+            }
+            byte[] network = InetAddresses.forString(parts[0]).getAddress();
+            if (parts.length == 1) {
+                return new Block(network, network.length * 8);
+            }
+            int prefixLength;
+            try {
+                prefixLength = Integer.parseInt(parts[1]);
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Not an IP address or CIDR block: " + entry, e);
+            }
+            if (prefixLength < 0 || prefixLength > network.length * 8) {
+                throw new IllegalArgumentException("CIDR prefix length out of range: " + entry);
+            }
+            return new Block(network, prefixLength);
+        }
+
+        /**
+         * @param address An address.
+         * @return True if the address is in this block, and of its family.
+         */
+        public boolean contains(InetAddress address) {
+            byte[] bytes = address.getAddress();
+            if (bytes.length != network.length) {
+                return false;
+            }
+            int fullBytes = prefixLength / 8;
+            for (int i = 0; i < fullBytes; i++) {
+                if (bytes[i] != network[i]) {
+                    return false;
+                }
+            }
+            int remainingBits = prefixLength % 8;
+            int mask = (0xFF << (8 - remainingBits)) & 0xFF;
+            return remainingBits == 0 || (bytes[fullBytes] & mask) == (network[fullBytes] & mask);
         }
     }
 }

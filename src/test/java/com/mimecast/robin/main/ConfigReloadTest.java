@@ -132,6 +132,18 @@ class ConfigReloadTest {
     }
 
     @Test
+    void aTrustedLoadBalancerThatIsNotAnAddressRefusesStartupAndTheReload() throws Exception {
+        var originalServer = Config.getServer();
+        Files.writeString(directory.resolve("server.json5"),
+                "{hostname:'should-not-apply.test',submissionConfig:{proxyProtocolTrusted:['10.0.0.0/24','balancer.example.com']}}");
+
+        assertThrows(IllegalStateException.class, Config::triggerReload);
+        assertSame(originalServer, Config.getServer());
+        assertThrows(IllegalArgumentException.class,
+                () -> Config.initServer(directory.resolve("server.json5").toString()));
+    }
+
+    @Test
     void aQueueRedisSettingOutOfBoundsRefusesStartup() throws Exception {
         Files.writeString(directory.resolve("queue.json5"), "{queueRedis:{enabled:true,timeoutMillis:10}}");
 

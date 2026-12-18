@@ -810,6 +810,9 @@ public class ServerConfig extends ConfigFoundation {
     public void validate() {
         getScanners();
         getQueueMaxDeliverySeconds();
+        getSmtpConfig().getProxyProtocolTrusted();
+        getSecureConfig().getProxyProtocolTrusted();
+        getSubmissionConfig().getProxyProtocolTrusted();
         getDovecot().validate();
         getRspamd().getDkimSigning().validate();
         DistributedRateConfig distributedRate = getDistributedRateConfig();

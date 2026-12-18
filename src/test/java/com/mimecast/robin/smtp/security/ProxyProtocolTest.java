@@ -85,7 +85,9 @@ class ProxyProtocolTest {
     void versionOneRejectsWhatIsNotAnAddressOfItsFamily() {
         for (String line : List.of("PROXY TCP4 mail.example.com 10.0.0.1 51000 25", "PROXY TCP4 2001:db8::7 10.0.0.1 51000 25",
                 "PROXY TCP6 203.0.113.7 10.0.0.1 51000 25", "PROXY UDP4 203.0.113.7 10.0.0.1 51000 25",
-                "PROXY TCP4 203.0.113.7 10.0.0.1 51000", "PROXYTCP4 203.0.113.7 10.0.0.1 51000 25")) {
+                "PROXY TCP4 203.0.113.7 10.0.0.1 51000", "PROXYTCP4 203.0.113.7 10.0.0.1 51000 25",
+                "PROXY TCP4 999.1.1.1 10.0.0.1 51000 25", "PROXY TCP4 1.2.3.256 10.0.0.1 51000 25",
+                "PROXY TCP6 2001:db8::g 10.0.0.1 51000 25", "PROXY TCP6 2001:db8::7%eth0 10.0.0.1 51000 25")) {
             assertThrows(IOException.class, () -> ProxyProtocol.readSource(stream(v1(line), ""), peer()), line);
         }
     }
@@ -141,10 +143,20 @@ class ProxyProtocolTest {
 
     @Test
     void onlyListedBalancersAreTrusted() throws IOException {
-        List<String> trusted = List.of("10.0.0.0/24", "192.0.2.9", " ");
+        List<WhitelistMatcher.Block> trusted = List.of(WhitelistMatcher.Block.parse("10.0.0.0/24"),
+                WhitelistMatcher.Block.parse(" 192.0.2.9 "), WhitelistMatcher.Block.parse("2001:db8::/32"));
+        assertTrue(ProxyProtocol.isTrusted(InetAddress.getByName("2001:db8::7"), trusted));
         assertTrue(ProxyProtocol.isTrusted(InetAddress.getByName("10.0.0.5"), trusted));
         assertTrue(ProxyProtocol.isTrusted(InetAddress.getByName("192.0.2.9"), trusted));
         assertFalse(ProxyProtocol.isTrusted(InetAddress.getByName("10.0.1.5"), trusted));
         assertFalse(ProxyProtocol.isTrusted(InetAddress.getByName("10.0.0.5"), List.of()));
+    }
+
+    @Test
+    void balancersAreAddressesOrBlocksNeverHostNames() {
+        for (String entry : List.of("balancer.example.com", "localhost", "10.0.0.0/33", "2001:db8::/129", "10.0.0.0/x",
+                "10.0.0.0/8/8", "999.1.1.1", " ")) {
+            assertThrows(IllegalArgumentException.class, () -> WhitelistMatcher.Block.parse(entry), entry);
+        }
     }
 }

@@ -1,14 +1,14 @@
 package com.mimecast.robin.smtp.security;
 
+import com.google.common.net.InetAddresses;
+
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
-import java.util.regex.Pattern;
 
 /**
  * Reads the PROXY protocol header a load balancer sends before the SMTP session, versions 1 and 2.
@@ -23,8 +23,6 @@ public final class ProxyProtocol {
     private static final byte[] V2_SIGNATURE = {0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A};
     private static final int V1_MAX_LENGTH = 107;
     private static final int V2_MAX_LENGTH = 4096;
-    private static final Pattern IPV4 = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
-    private static final Pattern IPV6 = Pattern.compile("[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*");
 
     private ProxyProtocol() {
         throw new IllegalStateException("Static class");
@@ -35,15 +33,10 @@ public final class ProxyProtocol {
      *
      * @param peer    Address of the connection's peer.
      * @param trusted Trusted addresses and CIDR blocks.
-     * @return True if the peer matches an entry.
+     * @return True if the peer is in one of them.
      */
-    public static boolean isTrusted(InetAddress peer, List<String> trusted) {
-        for (String entry : trusted) {
-            if (entry != null && !entry.isBlank() && WhitelistMatcher.matches(peer, entry)) {
-                return true;
-            }
-        }
-        return false;
+    public static boolean isTrusted(InetAddress peer, List<WhitelistMatcher.Block> trusted) {
+        return trusted.stream().anyMatch(block -> block.contains(peer));
     }
 
     /**
@@ -90,21 +83,22 @@ public final class ProxyProtocol {
         if (fields.length != 6) {
             throw new IOException("Malformed PROXY protocol header");
         }
-        Pattern literal = switch (fields[1]) {
-            case "TCP4" -> IPV4;
-            case "TCP6" -> IPV6;
+        boolean ipv6 = switch (fields[1]) {
+            case "TCP4" -> false;
+            case "TCP6" -> true;
             default -> throw new IOException("Unsupported PROXY protocol family " + fields[1]);
         };
-        if (!literal.matcher(fields[2]).matches()) {
+        if (fields[2].contains(":") != ipv6 || fields[2].contains("%")) {
             throw new IOException("Malformed PROXY protocol source address");
         }
-        InetAddress source = InetAddress.getByName(fields[2]);
-        // A dual-stack balancer sends an IPv4 client as TCP6 from an IPv4-mapped address, such as
-        // ::ffff:203.0.113.7, which is read as that IPv4 address, as in version 2.
-        if (fields[1].equals("TCP4") && !(source instanceof Inet4Address)) {
-            throw new IOException("PROXY protocol source address does not match its family");
+        // Parsed as an address literal only, never looked up in DNS. A dual-stack balancer sends an
+        // IPv4 client as TCP6 from an IPv4-mapped address, such as ::ffff:203.0.113.7, which is
+        // read as that IPv4 address, as in version 2.
+        try {
+            return InetAddresses.forString(fields[2]);
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Malformed PROXY protocol source address", e);
         }
-        return source;
     }
 
     private static InetAddress readV2(DataInputStream in, InetAddress peer) throws IOException {

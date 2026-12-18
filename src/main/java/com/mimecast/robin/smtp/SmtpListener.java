@@ -116,8 +116,8 @@ public class SmtpListener {
     private final boolean submission;
     private final ListenerConfig config;
 
-    // Load balancers whose PROXY protocol header gives the client's address.
-    private final List<String> proxyProtocolTrusted;
+    // Load balancers whose PROXY protocol header gives the client's address, parsed once.
+    private final List<WhitelistMatcher.Block> proxyProtocolTrusted;
 
     // How long a trusted load balancer has to send the PROXY protocol header.
     private static final int PROXY_HEADER_TIMEOUT_MILLIS = 10_000;

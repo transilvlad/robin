@@ -1,8 +1,10 @@
 package com.mimecast.robin.config.server;
 
 import com.mimecast.robin.config.ConfigFoundation;
+import com.mimecast.robin.smtp.security.WhitelistMatcher;
 import org.apache.commons.lang3.StringUtils;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -44,12 +46,23 @@ public class ListenerConfig extends ConfigFoundation {
      * Gets the load balancers whose PROXY protocol header gives the client's address.
      * <p>Connections from these addresses and CIDR blocks must start with a PROXY protocol
      * header, version 1 or 2; connections from anywhere else are served as they come.
+     * <p>Entries are IP addresses and CIDR blocks, never host names, so matching a connection
+     * never waits on DNS.
      *
      * @return Trusted addresses and CIDR blocks; empty when the header is not used (default).
+     * @throws IllegalArgumentException If an entry is not an IP address or CIDR block.
      */
-    public List<String> getProxyProtocolTrusted() {
+    public List<WhitelistMatcher.Block> getProxyProtocolTrusted() {
         List<?> entries = getListProperty("proxyProtocolTrusted", List.of());
-        return entries.stream().map(String::valueOf).toList();
+        List<WhitelistMatcher.Block> trusted = new ArrayList<>();
+        for (Object entry : entries) {
+            try {
+                trusted.add(WhitelistMatcher.Block.parse(String.valueOf(entry)));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("proxyProtocolTrusted: " + e.getMessage(), e);
+            }
+        }
+        return trusted;
     }
 
     /**
