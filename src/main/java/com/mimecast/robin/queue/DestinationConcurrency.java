@@ -132,6 +132,14 @@ final class DestinationConcurrency {
     }
 
     /**
+     * Describes the limits in force, as parsed from the configuration, for the startup log.
+     */
+    String settings() {
+        return "maxConcurrentPerDestination=" + maximum + ", destinationDeferSeconds=" + deferSeconds
+                + ", silentDestinationLimit=" + silentLimit + ", maxDeliverySeconds=" + maxProbeSeconds;
+    }
+
+    /**
      * Gets the most deliveries a destination giving no reply may hold.
      *
      * @return The workers' share, at least one, or 0 for no bound when the share is all of them.

@@ -443,6 +443,14 @@ class DestinationConcurrencyTest {
     }
 
     @Test
+    void theLimitsLoggedAreThoseInForce() {
+        Config.getServer().getQueue().getMap().putAll(Map.of("maxConcurrentPerDestination", 3,
+                "destinationDeferSeconds", 7, "maxSilentDestinationShare", 0.25));
+        assertEquals("maxConcurrentPerDestination=3, destinationDeferSeconds=7, silentDestinationLimit=2,"
+                + " maxDeliverySeconds=600", DestinationConcurrency.fromConfig(8, 600).settings());
+    }
+
+    @Test
     void theProviderOfAnMxHostIsItsRegistrableDomain() {
         assertEquals("outlook.com", DestinationConcurrency.provider("contoso-com.mail.protection.outlook.com."));
         assertEquals("google.com", DestinationConcurrency.provider("ASPMX.L.GOOGLE.COM"));

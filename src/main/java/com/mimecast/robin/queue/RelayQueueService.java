@@ -131,9 +131,7 @@ public class RelayQueueService {
         log.info("RelayQueueService starting: startDelaySeconds={}, housekeepingIntervalSeconds={}, initialQueueSize={}, maxClaimBatch={}, workerThreads={}, maxInFlight={}, outcomeBatchSize={}, outcomeFlushMillis={}",
                 START_DELAY_SECONDS, HOUSEKEEPING_INTERVAL_SECONDS, queue.size(), MAX_CLAIM_BATCH, WORKER_THREADS, MAX_IN_FLIGHT,
                 OUTCOME_BATCH_SIZE, OUTCOME_FLUSH_MILLIS);
-        log.info("Destination concurrency: maxConcurrentPerDestination={}, destinationDeferSeconds={}",
-                Config.getServer().getQueue().getLongProperty("maxConcurrentPerDestination", 0L),
-                Config.getServer().getQueue().getLongProperty("destinationDeferSeconds", 5L));
+        log.info("Destination concurrency: {}", destinations.settings());
         QueueFileSweep.logSetting();
 
         Runnable housekeepingTask = () -> {
