@@ -54,14 +54,6 @@ public final class SharedDataSource {
     }
 
     /**
-     * Gets or creates a named shared Hikari pool.
-     */
-    public static synchronized HikariDataSource getDataSource(String poolName, String jdbcUrl,
-                                                               String user, String password, int maxPoolSize) {
-        return getDataSource(poolName, jdbcUrl, user, password, maxPoolSize, 30000, 1);
-    }
-
-    /**
      * Gets or creates a named shared Hikari pool with explicit startup and borrow timeouts.
      */
     public static synchronized HikariDataSource getDataSource(String poolName, String jdbcUrl,
