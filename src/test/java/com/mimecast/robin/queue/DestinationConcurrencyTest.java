@@ -439,7 +439,7 @@ class DestinationConcurrencyTest {
         assertEquals(1, DestinationConcurrency.silentLimit(1, 0.5));
         assertEquals(0, DestinationConcurrency.silentLimit(8, 1), "All of them is no bound");
         Config.getServer().getQueue().getMap().put("maxSilentDestinationShare", 0);
-        assertThrows(IllegalArgumentException.class, () -> DestinationConcurrency.fromConfig(8));
+        assertThrows(IllegalArgumentException.class, () -> DestinationConcurrency.fromConfig(8, 3600));
     }
 
     @Test
@@ -601,7 +601,7 @@ class DestinationConcurrencyTest {
                 Files.readString(Path.of(".suite/cfg-production/queue.json5")),
                 new TypeToken<Map<String, Object>>() {}.getType());
         Config.getServer().getMap().put("queue", policy);
-        var limits = DestinationConcurrency.fromConfig(8);
+        var limits = DestinationConcurrency.fromConfig(8, 3600);
         try (var first = limits.tryAcquire(item("mx", "hot.example"), 1000, 0).orElseThrow();
              var second = limits.tryAcquire(item("mx", "hot.example"), 1000, 0).orElseThrow();
              var other = limits.tryAcquire(item("mx", "other.example"), 1000, 0).orElseThrow()) {
@@ -780,7 +780,7 @@ class DestinationConcurrencyTest {
         assertThrows(IllegalArgumentException.class, () -> new DestinationConcurrency(-1, 5));
         assertThrows(IllegalArgumentException.class, () -> new DestinationConcurrency(1, 0));
         Config.getServer().getMap().put("queue", Map.of("maxConcurrentPerDestination", 0.5));
-        assertThrows(IllegalArgumentException.class, () -> DestinationConcurrency.fromConfig(8));
+        assertThrows(IllegalArgumentException.class, () -> DestinationConcurrency.fromConfig(8, 3600));
     }
 
     @Test

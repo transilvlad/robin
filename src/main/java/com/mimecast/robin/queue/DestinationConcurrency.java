@@ -121,14 +121,14 @@ final class DestinationConcurrency {
     }
 
     /**
-     * @param workers Delivery worker threads.
+     * @param workers            Delivery worker threads.
+     * @param maxDeliverySeconds How long a delivery may run before it is treated as hung.
      */
-    static DestinationConcurrency fromConfig(int workers) {
+    static DestinationConcurrency fromConfig(int workers, long maxDeliverySeconds) {
         var config = Config.getServer().getQueue().getMap();
         return new DestinationConcurrency(integer(config, "maxConcurrentPerDestination", 0),
                 integer(config, "destinationDeferSeconds", 5), SharedLimitStore.get(),
-                silentLimit(workers, share(config, "maxSilentDestinationShare", 0.5)),
-                Config.getServer().getQueue().getLongProperty("maxDeliverySeconds", 3600L));
+                silentLimit(workers, share(config, "maxSilentDestinationShare", 0.5)), maxDeliverySeconds);
     }
 
     /**

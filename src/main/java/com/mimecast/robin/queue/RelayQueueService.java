@@ -54,8 +54,7 @@ public class RelayQueueService {
     private static final int CLAIM_TIMEOUT_SECONDS = Math.toIntExact(
             Config.getServer().getQueue().getLongProperty("claimTimeoutSeconds", 300L)
     );
-    private static final long MAX_DELIVERY_SECONDS =
-            Config.getServer().getQueue().getLongProperty("maxDeliverySeconds", 3600L);
+    private static final long MAX_DELIVERY_SECONDS = Config.getServer().getQueueMaxDeliverySeconds();
     private static final long SHUTDOWN_GRACE_SECONDS =
             Config.getServer().getQueue().getLongProperty("shutdownGraceSeconds", 5L);
     private static final long DISPATCHER_STOP_SECONDS = 10L;
@@ -109,7 +108,7 @@ public class RelayQueueService {
         }
 
         RetryScheduler.validateConfiguration();
-        destinations = DestinationConcurrency.fromConfig(WORKER_THREADS);
+        destinations = DestinationConcurrency.fromConfig(WORKER_THREADS, MAX_DELIVERY_SECONDS);
         queue = PersistentQueue.getInstance();
         checkNodeId(queue);
         workerExecutor = new ThreadPoolExecutor(

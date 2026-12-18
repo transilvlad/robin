@@ -523,6 +523,21 @@ public class ServerConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets {@code queue.maxDeliverySeconds}: how long a queue delivery may run before it is treated as
+     * hung, its claim no longer extended and the destination it was trying tried again.
+     *
+     * @return Seconds, above zero; 3600 by default.
+     * @throws IllegalArgumentException If it is not above zero.
+     */
+    public long getQueueMaxDeliverySeconds() {
+        long seconds = getQueue().getLongProperty("maxDeliverySeconds", 3600L);
+        if (seconds <= 0) {
+            throw new IllegalArgumentException("queue.maxDeliverySeconds must be above 0: " + seconds);
+        }
+        return seconds;
+    }
+
+    /**
      * Gets per-message security record configuration.
      *
      * @return SecurityRecordConfig instance.
@@ -794,6 +809,7 @@ public class ServerConfig extends ConfigFoundation {
      */
     public void validate() {
         getScanners();
+        getQueueMaxDeliverySeconds();
         getDovecot().validate();
         getRspamd().getDkimSigning().validate();
         DistributedRateConfig distributedRate = getDistributedRateConfig();

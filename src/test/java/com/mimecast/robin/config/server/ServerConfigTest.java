@@ -41,6 +41,19 @@ class ServerConfigTest {
     }
 
     @Test
+    void queueDeliveriesRunAnHourAtMostByDefaultAndTheLimitMustBeAboveZero() {
+        assertEquals(3600, new ServerConfig(new java.util.HashMap<>(java.util.Map.of("queue", new java.util.HashMap<>())))
+                .getQueueMaxDeliverySeconds());
+        for (long seconds : new long[]{0, -1}) {
+            ServerConfig config = new ServerConfig(new java.util.HashMap<>(java.util.Map.of("queue",
+                    new java.util.HashMap<>(java.util.Map.of("maxDeliverySeconds", seconds)))));
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, config::validate,
+                    "A limit of " + seconds + " fails at load, not every delivery");
+            assertTrue(error.getMessage().contains("queue.maxDeliverySeconds"));
+        }
+    }
+
+    @Test
     void isAuth() {
         assertTrue(Config.getServer().isAuth());
     }

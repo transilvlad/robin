@@ -526,7 +526,7 @@ All backends share these common queue configuration options in `queue.json5`:
 | `workerThreads` | Integer | Derived from claim batch, bounded 2-8 | Delivery worker budget |
 | `maxInFlight` | Integer | Worker count | Maximum outstanding claimed jobs |
 | `claimTimeoutSeconds` | Integer | 300 | How long a worker's claim lasts unless extended; claims are extended while deliveries run |
-| `maxDeliverySeconds` | Integer | 3600 | How long a delivery's claim is extended; a longer delivery is treated as hung |
+| `maxDeliverySeconds` | Integer | 3600 | How long a delivery's claim is extended; a longer delivery is treated as hung, and a destination it held is tried again. Must be above 0: a lower value fails startup and reloads |
 | `shutdownGraceSeconds` | Integer | 5 | How long a stopping node waits for running deliveries before releasing their claims |
 | `nodeId` | String | empty | Stable node name for a MariaDB or PostgreSQL queue table shared by several nodes; empty takes the `ROBIN_NODE_ID` environment variable. Other backends ignore a `nodeId` set here and log a warning at startup |
 
