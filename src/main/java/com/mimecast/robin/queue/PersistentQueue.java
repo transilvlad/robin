@@ -237,8 +237,7 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
      * @throws RuntimeException When the queue does not answer.
      */
     public Map<String, Long> waitingRowsOfIdleOwners(long nowEpochSeconds, long dueBeforeEpochSeconds) {
-        return database instanceof SQLQueueDatabase<?> sql
-                ? sql.waitingRowsOfIdleOwners(nowEpochSeconds, dueBeforeEpochSeconds) : Map.of();
+        return database.waitingRowsOfIdleOwners(nowEpochSeconds, dueBeforeEpochSeconds);
     }
 
     /**

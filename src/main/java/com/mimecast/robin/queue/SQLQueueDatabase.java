@@ -742,11 +742,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         }
     }
 
-    /**
-     * Counts by owner the rows of other nodes that have waited since before
-     * {@code dueBeforeEpochSeconds}, due or with their claim expired, while their owner holds no
-     * live claim, as rows a node left when its node ID changed, or when it was retired, do.
-     */
+    @Override
     public Map<String, Long> waitingRowsOfIdleOwners(long nowEpochSeconds, long dueBeforeEpochSeconds) {
         String sql = "SELECT owner_node, COUNT(*) FROM " + tableName + " waiting"
                 + " WHERE owner_node IS NOT NULL" + (nodeId == null ? "" : " AND owner_node <> ?")

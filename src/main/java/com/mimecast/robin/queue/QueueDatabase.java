@@ -5,6 +5,7 @@ import java.io.Serializable;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -141,6 +142,18 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
      */
     default boolean hasNodeOwnedRows() {
         return false;
+    }
+
+    /**
+     * Counts by owner the rows of other nodes sharing the queue that have waited since before
+     * {@code dueBeforeEpochSeconds}, due or with their claim expired, while their owner holds no
+     * live claim, as rows a node left when its node ID changed, or when it was retired, do.
+     * Backends that do not record owners have none.
+     *
+     * @throws RuntimeException When the queue does not answer.
+     */
+    default Map<String, Long> waitingRowsOfIdleOwners(long nowEpochSeconds, long dueBeforeEpochSeconds) {
+        return Map.of();
     }
 
     /**
