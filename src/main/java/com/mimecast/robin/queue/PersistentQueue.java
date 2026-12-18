@@ -143,6 +143,13 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
         return database.list(offset, limit, filter);
     }
 
+    /**
+     * Returns the first items of a listing without counting every item the filter matches.
+     */
+    public List<QueueItem<T>> listItems(int limit, QueueListFilter filter) {
+        return database.listItems(limit, filter);
+    }
+
     public QueueItem<T> getByUID(String uid) {
         return database.getByUID(uid);
     }

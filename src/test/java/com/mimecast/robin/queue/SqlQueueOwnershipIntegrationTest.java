@@ -1,5 +1,6 @@
 package com.mimecast.robin.queue;
 
+import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -109,6 +110,98 @@ class SqlQueueOwnershipIntegrationTest {
             assertClaimsReadNoDueRowsOfOtherNodes(jdbcUrl, table, queue, rowsRead::get);
         } finally {
             queue.close();
+        }
+    }
+
+    @Test
+    void postgresAdoptionReadsEachRowOnce() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
+        assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
+        String table = "queue_adopt_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        QueuePgSQL<RelaySession> queue = new QueuePgSQL<>(new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, 1, "node-a"));
+        try {
+            assertAdoptionReadsEachRowOnce(jdbcUrl, table, queue, () -> {
+                queue.close(); // Its connection reports the rows it read as it closes.
+                return postgresRowsRead(jdbcUrl, table);
+            });
+        } finally {
+            queue.close();
+        }
+    }
+
+    @Test
+    void mariaDbAdoptionReadsEachRowOnce() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.mariadbJdbcUrl");
+        Assumptions.assumeTrue(jdbcUrl != null, "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
+        String table = "queue_adopt_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        AtomicLong rowsRead = new AtomicLong();
+        QueueMariaDB<RelaySession> queue = new QueueMariaDB<>(new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, 1, "node-a")) {
+            @Override
+            protected QueueItem<RelaySession> readItem(ResultSet rs) throws SQLException {
+                // Read on the queue's one connection: rows read in index order and in table order.
+                try (var statement = rs.getStatement().getConnection().createStatement();
+                     var result = statement.executeQuery("SHOW SESSION STATUS"
+                             + " WHERE Variable_name IN ('Handler_read_next', 'Handler_read_rnd_next')")) {
+                    long read = 0;
+                    while (result.next()) {
+                        read += result.getLong(2);
+                    }
+                    rowsRead.accumulateAndGet(read, Math::max);
+                }
+                return super.readItem(rs);
+            }
+        };
+        try {
+            assertAdoptionReadsEachRowOnce(jdbcUrl, table, queue, rowsRead::get);
+        } finally {
+            queue.close();
+        }
+    }
+
+    /**
+     * Adopts, a few rows a page, the rows of a node that is gone, spread among those of a busy node.
+     *
+     * @param rowsRead Gets the rows the adoption read.
+     */
+    private static void assertAdoptionReadsEachRowOnce(String jdbcUrl, String table, SQLQueueDatabase<RelaySession> queue,
+                                                      Callable<Long> rowsRead) throws Exception {
+        int rows = 20_000;
+        int every = 10;
+        try {
+            queue.initialize();
+            byte[] payload = QueuePayloadCodec.serialize(new RelaySession(new Session()));
+            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 var statement = connection.prepareStatement("INSERT INTO " + table + " (queue_uid, state, next_attempt_at,"
+                         + " owner_node, created_epoch, updated_epoch, data) VALUES (?, 'READY', ?, ?, ?, 0, ?)")) {
+                connection.setAutoCommit(false);
+                for (int row = 0; row < rows; row++) {
+                    boolean gone = row % every == 0;
+                    statement.setString(1, (gone ? "gone-" : "busy-") + row);
+                    statement.setLong(2, row + 1);
+                    statement.setString(3, gone ? "node-gone" : "node-busy");
+                    statement.setLong(4, row + 1);
+                    statement.setBytes(5, payload);
+                    statement.addBatch();
+                }
+                statement.executeBatch();
+                connection.commit();
+            }
+            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 var statement = connection.createStatement()) {
+                // As the database does once a table fills.
+                statement.execute((jdbcUrl.startsWith("jdbc:mariadb:") ? "ANALYZE TABLE " : "ANALYZE ") + table);
+            }
+
+            QueueAdoption.Result result = QueueAdoption.adopt(new PersistentQueue<>(queue), "node-gone", false, rows, 20);
+
+            assertEquals(rows / every, result.adopted().size());
+            long read = rowsRead.call();
+            assertTrue(read < 3L * rows, "Read " + read + " rows, each page from the last row listed and none counted");
+        } finally {
+            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 var statement = connection.createStatement()) {
+                statement.execute("DROP TABLE IF EXISTS " + table);
+            }
         }
     }
 

@@ -139,6 +139,15 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
     QueuePage<T> list(int offset, int limit, QueueListFilter filter);
 
     /**
+     * Returns the first items of a listing, as {@link #list} does, without counting every item
+     * the filter matches, for a caller that pages with {@link QueueListFilter#setAfter} through a
+     * large queue.
+     */
+    default List<QueueItem<T>> listItems(int limit, QueueListFilter filter) {
+        return list(0, limit, filter).items();
+    }
+
+    /**
      * Returns the item by queue UID.
      */
     QueueItem<T> getByUID(String uid);

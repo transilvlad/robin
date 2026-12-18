@@ -57,7 +57,7 @@ public final class QueueAdoption {
         // Each page starts after the last row listed, so rows that leave the listing meanwhile,
         // adopted here or changed by other nodes, move no row past a page.
         while (true) {
-            List<QueueItem<RelaySession>> page = queue.list(0, pageSize, filter).items();
+            List<QueueItem<RelaySession>> page = queue.listItems(pageSize, filter);
             if (page.isEmpty()) {
                 break;
             }

@@ -370,8 +370,10 @@ the queue table's name in place of `queue`; startup then finds them:
 -- PostgreSQL
 CREATE INDEX CONCURRENTLY IF NOT EXISTS queue_owner_due_idx ON queue (owner_node, state, next_attempt_at, created_epoch);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS queue_unowned_due_idx ON queue (state, next_attempt_at, created_epoch) WHERE owner_node IS NULL;
+CREATE INDEX CONCURRENTLY IF NOT EXISTS queue_owner_created_idx ON queue (owner_node, created_epoch, queue_uid);
 -- MariaDB
 CREATE INDEX IF NOT EXISTS queue_owner_due_idx ON queue (owner_node, state, next_attempt_at, created_epoch);
+CREATE INDEX IF NOT EXISTS queue_owner_created_idx ON queue (owner_node, created_epoch, queue_uid);
 ```
 
 ### InMemory (Default for Tests)
@@ -443,7 +445,9 @@ curl -s -X POST -H "Content-Type: application/json" \
   -d '{"fromNode":"mta-1"}' http://mta-2:8090/client/queue/adopt
 ```
 
-The receiving node takes only rows whose files it holds, dead rows included, and
+The receiving node goes through the rows a page at a time, each page following
+on from the last, so the time it takes grows with the rows it takes, not with
+their square. It takes only rows whose files it holds, dead rows included, and
 releases the expired claims of those it takes. Rows still claimed under a live
 claim are listed under `notReady`, and rows whose files are missing under
 `missingFiles`; both stay with the retired node until they can be taken. A

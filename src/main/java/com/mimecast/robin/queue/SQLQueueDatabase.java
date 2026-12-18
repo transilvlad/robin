@@ -167,6 +167,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         putIndex(indexes, "created", "(created_epoch)");
         // Orders each node's due rows, and those of no node, on their own; see dueRowQueries.
         putIndex(indexes, "owner_due", "(owner_node, state, next_attempt_at, created_epoch)");
+        // Lists a node's rows in order, so each page of an adoption reads only its own rows.
+        putIndex(indexes, "owner_created", "(owner_node, created_epoch, queue_uid)");
         return indexes;
     }
 
@@ -793,20 +795,37 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     @Override
     public QueuePage<T> list(int offset, int limit, QueueListFilter filter) {
         QueueListFilter effectiveFilter = filter != null ? filter : QueueListFilter.activeOnly();
-        String where = buildWhereClause(effectiveFilter);
-        String countSql = "SELECT COUNT(*) FROM " + tableName + where;
-        String sql = "SELECT * FROM " + tableName + where + " ORDER BY created_epoch, queue_uid LIMIT ? OFFSET ?";
-
+        String countSql = "SELECT COUNT(*) FROM " + tableName + buildWhereClause(effectiveFilter);
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement count = connection.prepareStatement(countSql);
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-            int nextIndex = bindFilter(count, effectiveFilter, 1);
+             PreparedStatement count = connection.prepareStatement(countSql)) {
+            bindFilter(count, effectiveFilter, 1);
             long total;
             try (ResultSet rs = count.executeQuery()) {
                 total = rs.next() ? rs.getLong(1) : 0L;
             }
+            return new QueuePage<>(total, listItems(connection, offset, limit, effectiveFilter));
+        } catch (SQLException e) {
+            log.error("Failed to list queue items: {}", e.getMessage(), e);
+            throw new RuntimeException("Failed to list queue items", e);
+        }
+    }
 
-            nextIndex = bindFilter(statement, effectiveFilter, 1);
+    @Override
+    public List<QueueItem<T>> listItems(int limit, QueueListFilter filter) {
+        try (Connection connection = dataSource.getConnection()) {
+            return listItems(connection, 0, limit, filter != null ? filter : QueueListFilter.activeOnly());
+        } catch (SQLException e) {
+            log.error("Failed to list queue items: {}", e.getMessage(), e);
+            throw new RuntimeException("Failed to list queue items", e);
+        }
+    }
+
+    private List<QueueItem<T>> listItems(Connection connection, int offset, int limit, QueueListFilter filter)
+            throws SQLException {
+        String sql = "SELECT * FROM " + tableName + buildWhereClause(filter)
+                + " ORDER BY created_epoch, queue_uid LIMIT ? OFFSET ?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            int nextIndex = bindFilter(statement, filter, 1);
             statement.setInt(nextIndex++, Math.max(0, limit));
             statement.setInt(nextIndex, Math.max(0, offset));
             try (ResultSet rs = statement.executeQuery()) {
@@ -814,11 +833,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                 while (rs.next()) {
                     items.add(readListedItem(rs));
                 }
-                return new QueuePage<>(total, items);
+                return items;
             }
-        } catch (SQLException e) {
-            log.error("Failed to list queue items: {}", e.getMessage(), e);
-            throw new RuntimeException("Failed to list queue items", e);
         }
     }
 
@@ -1508,7 +1524,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             conditions.add("retry_count <= ?");
         }
         if (filter.getAfterUid() != null) {
-            conditions.add("(created_epoch > ? OR created_epoch = ? AND queue_uid > ?)");
+            // The first condition alone lets the creation time index start at the last item listed.
+            conditions.add("created_epoch >= ? AND (created_epoch > ? OR queue_uid > ?)");
         }
         if (filter.getOwnerNode() != null) {
             conditions.add("owner_node = ?");
