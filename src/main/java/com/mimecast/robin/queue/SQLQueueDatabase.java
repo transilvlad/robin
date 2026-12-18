@@ -778,9 +778,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         }
     }
 
-    /**
-     * Checks whether any node owns a row of the table, which other nodes then share.
-     */
+    @Override
     public boolean hasNodeOwnedRows() {
         String sql = "SELECT 1 FROM " + tableName + " WHERE owner_node IS NOT NULL LIMIT 1";
         try (Connection connection = dataSource.getConnection();

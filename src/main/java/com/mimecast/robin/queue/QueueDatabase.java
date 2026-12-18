@@ -134,6 +134,16 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
     }
 
     /**
+     * Checks whether any node owns a row of the queue, which other nodes then share. Backends
+     * that do not record owners have none.
+     *
+     * @throws RuntimeException When the queue does not answer.
+     */
+    default boolean hasNodeOwnedRows() {
+        return false;
+    }
+
+    /**
      * Returns a paged queue listing ordered by creation time.
      */
     QueuePage<T> list(int offset, int limit, QueueListFilter filter);

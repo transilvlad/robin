@@ -127,7 +127,7 @@ public class QueueFactory {
      * @throws RuntimeException When the queue does not answer.
      */
     static String missingNodeId(QueueDatabase<?> database) {
-        if (database.getNodeId() != null || !(database instanceof SQLQueueDatabase<?> sql) || !sql.hasNodeOwnedRows()) {
+        if (database.getNodeId() != null || !database.hasNodeOwnedRows()) {
             return null;
         }
         return "Neither ROBIN_NODE_ID nor queue.nodeId is set, but other nodes own rows of this " + database.getBackendName()
