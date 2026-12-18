@@ -508,6 +508,34 @@ Every node sharing a table reports the same rows, so aggregate them with `max`
 over the nodes reporting one queue ID, not `sum`. Rows owned by a node that no longer runs show which rows to adopt.
 Backends that do not record owners report every row under `node="none"`.
 
+## Upgrading
+
+Upgrading from an earlier release changes how the queue behaves even when `queue.json5` is
+left alone:
+
+- **Retry schedule.** Unset `retry` options take new defaults. Earlier releases retried 30
+  times (`relay.maxRetryCount` 30, Dovecot LDA 10), first after 1 minute, each wait 1.2
+  times the last up to 4 hours, without jitter or an age limit. Now mail is retried after 5,
+  10, 20 and 40 minutes, then hourly, each wait spread by 20%, and given up once five days
+  old (`retry.maxAgeSeconds: 432000`), with 168 retries so age, not the count, ends it; the
+  `maxRetryCount` options follow `retry.totalRetries` unless set. Items already queued keep
+  the count they were queued with, but the age limit applies to them: mail older than five
+  days expires at its next attempt, with a notification to its sender. To keep the old
+  schedule, set it under `retry` (`maxAgeSeconds: 0` for no age limit), as described in
+  [Retry Configuration](#retry-configuration).
+- **Queue file sweep.** The hourly removal of queue files no item refers to is off unless
+  `fileSweep: true` is set; each node logs at startup whether it is on and which folder it
+  sweeps. Enable it only once the queue is the only one keeping files in that folder, see
+  [Queue Unavailable](#queue-unavailable).
+- **Longest delivery.** `maxDeliverySeconds` (default `3600`) must be above 0: a node with 0
+  or less fails to start, and a reload with it is refused. It bounds how long a delivery's
+  claim is extended, see [Claims](#claims).
+- **Index builds.** A MariaDB or PostgreSQL node builds the indexes its table is missing
+  before it serves, which takes a while on a large table; build them beforehand to start at
+  once, see [SQL startup and upgrades](#sql-startup-and-upgrades).
+- **Node IDs.** Upgrade every node sharing a table before giving any of them a node ID, see
+  [Running several nodes](#running-several-nodes).
+
 ## Backend Selection Priority
 
 The queue backend is selected based on which backend is enabled, in the following priority order:
