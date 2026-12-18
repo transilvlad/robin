@@ -17,12 +17,13 @@ import org.xbill.DNS.Record;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 
 /**
  * XBill Dns Record Client.
@@ -38,7 +39,20 @@ import java.util.concurrent.ConcurrentMap;
 public class XBillDnsRecordClient implements DnsRecordClient {
     private static final Logger log = LogManager.getLogger(XBillDnsRecordClient.class);
 
-    private static final ConcurrentMap<String, PtrCacheEntry> PTR_CACHE = new ConcurrentHashMap<>();
+    static final int PTR_CACHE_MAX_ENTRIES = 10000;
+
+    /**
+     * LRU cache of PTR results keyed by IP, so a flood of clients from new addresses cannot grow it
+     * without bound.
+     */
+    @SuppressWarnings("serial")
+    private static final Map<String, PtrCacheEntry> PTR_CACHE = Collections.synchronizedMap(
+            new LinkedHashMap<>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, PtrCacheEntry> eldest) {
+                    return size() > PTR_CACHE_MAX_ENTRIES;
+                }
+            });
 
     /**
      * PTR Cache Entry.
@@ -316,10 +330,17 @@ public class XBillDnsRecordClient implements DnsRecordClient {
      * @param ipAddress IP address string.
      * @param value     PTR target string.
      */
-    private void cachePtr(String ipAddress, String value) {
+    static void cachePtr(String ipAddress, String value) {
         long ttlMs = Config.getServer().getDnsNegativeTtl() * 1000L;
         long expires = Instant.now().toEpochMilli() + ttlMs;
         PTR_CACHE.put(ipAddress, new PtrCacheEntry(value, expires));
+    }
+
+    /**
+     * @return How many PTR results are cached.
+     */
+    static int ptrCacheSize() {
+        return PTR_CACHE.size();
     }
 
     private void collectAddressRecords(List<DnsRecord> out, Record[] recordList) {

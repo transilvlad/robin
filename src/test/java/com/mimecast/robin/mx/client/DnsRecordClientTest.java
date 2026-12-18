@@ -57,6 +57,14 @@ class DnsRecordClientTest {
     }
 
     @Test
+    void ptrCacheIsBounded() {
+        for (int i = 0; i <= XBillDnsRecordClient.PTR_CACHE_MAX_ENTRIES; i++) {
+            XBillDnsRecordClient.cachePtr("10." + (i >> 16 & 0xFF) + "." + (i >> 8 & 0xFF) + "." + (i & 0xFF), null);
+        }
+        assertEquals(XBillDnsRecordClient.PTR_CACHE_MAX_ENTRIES, XBillDnsRecordClient.ptrCacheSize());
+    }
+
+    @Test
     void getPtr() {
         DnsRecordClient dnsRecordClient = new XBillDnsRecordClient();
         assertTrue(dnsRecordClient.getPtrRecord("127.0.0.1").isPresent());
