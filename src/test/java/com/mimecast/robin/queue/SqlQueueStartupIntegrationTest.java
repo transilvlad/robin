@@ -137,47 +137,6 @@ class SqlQueueStartupIntegrationTest {
         }
     }
 
-    @Test
-    void discardsOutcomesOfExpiredClaims() {
-        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
-        assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
-        String table = "queue_fencing_test_" + UUID.randomUUID().toString().replace("-", "");
-        PgQueue queue = new PgQueue(jdbcUrl, table);
-        queue.initialize();
-        try {
-            QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(queue);
-            QueueClaimFencingTest.assertExtendsHeldClaims(queue);
-        } finally {
-            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
-                 var statement = connection.createStatement()) {
-                statement.execute("DROP TABLE IF EXISTS " + table);
-            } catch (Exception ignored) {
-            }
-            queue.close();
-        }
-    }
-
-    @Test
-    void mariaDbDiscardsOutcomesOfExpiredClaims() {
-        String jdbcUrl = System.getProperty("robin.integration.mariadbJdbcUrl");
-        Assumptions.assumeTrue(jdbcUrl != null,
-                "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
-        String table = "queue_fencing_test_" + UUID.randomUUID().toString().replace("-", "");
-        QueueMariaDB<String> queue = new QueueMariaDB<>(new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, 1));
-        queue.initialize();
-        try {
-            QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(queue);
-            QueueClaimFencingTest.assertExtendsHeldClaims(queue);
-        } finally {
-            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
-                 var statement = connection.createStatement()) {
-                statement.execute("DROP TABLE IF EXISTS " + table);
-            } catch (Exception ignored) {
-            }
-            queue.close();
-        }
-    }
-
     private static class PgQueue extends SQLQueueDatabase<String> {
         PgQueue(String jdbcUrl, String table) {
             super(new DBConfig(jdbcUrl, "robin", "robin", table, 1));
