@@ -266,13 +266,14 @@ public class LocalStorageClient implements StorageClient {
 
                 log.info("Storage file saved to: {}", getFile());
 
+                // Relay email if X-Robin-Relay or relay configuration or direction outbound enabled.
+                // Before bots, so a message the queue does not take is refused before any bot acts on it.
+                relay();
+
                 // Process bot addresses if any.
                 // Bots can access email content via envelope.openMessageStream() and create their own parser.
                 // Reference-counted message sources ensure the file is not deleted until all consumers are done.
                 processBotAddresses(connection);
-
-                // Relay email if X-Robin-Relay or relay configuration or direction outbound enabled.
-                relay();
             }
         } catch (HeaderFraming.InvalidHeaderException e) {
             log.warn("Stored message refused: {}", e.getMessage());
