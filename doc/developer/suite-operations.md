@@ -815,9 +815,9 @@ secrets of the first. Add a 4 GiB ClamAV and a 1 GiB Rspamd ceiling to the
   at its next self-check, within 10 minutes.
 - `suite-rspamd-2` reads the same `local.d` and Redis, so it scans with the same
   settings, statistics and history. Its `suite-rspamd-2-data` volume holds only
-  its own caches. Robin Admin releases after 1.7.1 reload both containers after
-  a settings change. With an older `ROBIN_ADMIN_VERSION`, such as the default
-  1.5.1, Admin reloads only `suite-rspamd`; reload the replica too:
+  its own caches. Robin Admin 1.8.0 and later reload both containers after a
+  settings change. With an older `ROBIN_ADMIN_VERSION`, Admin reloads only
+  `suite-rspamd`; reload the replica too:
 
   ```bash
   docker exec suite-rspamd-2 rspamadm control reload
