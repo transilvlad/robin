@@ -34,6 +34,7 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -338,6 +339,31 @@ class ApiEndpointQueueControlsTest {
         assertEquals(1.0, result.get("queueSize"));
 
         assertEquals(1, queue.size());
+        assertEquals(1, queue.getByUID(relay.getUID()).getRetryCount());
+    }
+
+    @Test
+    void testQueueRetryTriesEachItemOnceAndSkipsBlankUids() throws Exception {
+        PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+        RelaySession relay = new RelaySession(new Session().setUID("retry-once"));
+        queue.enqueue(relay);
+
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("uids", Arrays.asList(relay.getUID(), "", relay.getUID(), null, "missing"));
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/client/queue/retry"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload)))
+                .build();
+
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, response.statusCode());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> result = gson.fromJson(response.body(), Map.class);
+        assertEquals(1.0, result.get("retriedCount"), "As delete and bounce do, a UID named twice is tried once");
+        assertEquals(List.of("missing"), result.get("notReady"), "Blank UIDs name no item");
         assertEquals(1, queue.getByUID(relay.getUID()).getRetryCount());
     }
 

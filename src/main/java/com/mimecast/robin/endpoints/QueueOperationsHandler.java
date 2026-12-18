@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -32,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Handles queue-related HTTP operations for the API endpoint.
@@ -131,7 +133,8 @@ public class QueueOperationsHandler {
      *
      * <p>Deletes queue items by UID or UIDs, with the message files this node holds for them.
      * Items a worker is delivering are listed under "notReady" and left alone.
-     * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings).
+     * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings), see
+     * {@link #readTargetUIDs}.
      */
     public void handleDelete(HttpExchange exchange) throws IOException {
         if (!checkMethodAndAuth(exchange, "POST")) {
@@ -140,39 +143,16 @@ public class QueueOperationsHandler {
 
         log.info("POST /client/queue/delete from {}", exchange.getRemoteAddress());
         try {
-            String body = ApiEndpointUtils.readBody(exchange.getRequestBody());
-            if (body.isBlank()) {
-                endpoint.sendText(exchange, 400, "Empty request body");
+            Set<String> targetUIDs = readTargetUIDs(exchange);
+            if (targetUIDs == null) {
                 return;
             }
-
-            @SuppressWarnings("unchecked")
-            Map<String, Object> payload = gson.fromJson(body, Map.class);
-            if (payload == null) {
-                endpoint.sendText(exchange, 400, "Invalid JSON body");
-                return;
-            }
-
             PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
-            List<String> targetUIDs = new ArrayList<>();
-            if (payload.containsKey("uid")) {
-                targetUIDs.add((String) payload.get("uid"));
-            } else if (payload.containsKey("uids")) {
-                @SuppressWarnings("unchecked")
-                List<String> uids = (List<String>) payload.get("uids");
-                targetUIDs.addAll(uids);
-            } else {
-                endpoint.sendText(exchange, 400, "Missing 'uid' or 'uids' parameter");
-                return;
-            }
 
             int deletedCount = 0;
             List<String> notReady = new ArrayList<>();
             long now = Instant.now().getEpochSecond();
-            for (String uid : new LinkedHashSet<>(targetUIDs)) {
-                if (uid == null || uid.isBlank()) {
-                    continue;
-                }
+            for (String uid : targetUIDs) {
                 QueueItem<RelaySession> item;
                 try {
                     item = queue.getByUID(uid);
@@ -216,7 +196,8 @@ public class QueueOperationsHandler {
      *
      * <p>Retries queue items by UID or UIDs by making them immediately ready again. Dead items are
      * revived. Items a worker is delivering, and missing items, are listed under "notReady".
-     * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings).
+     * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings), see
+     * {@link #readTargetUIDs}.
      */
     public void handleRetry(HttpExchange exchange) throws IOException {
         if (!checkMethodAndAuth(exchange, "POST")) {
@@ -225,38 +206,16 @@ public class QueueOperationsHandler {
 
         log.info("POST /client/queue/retry from {}", exchange.getRemoteAddress());
         try {
-            String body = ApiEndpointUtils.readBody(exchange.getRequestBody());
-            if (body.isBlank()) {
-                endpoint.sendText(exchange, 400, "Empty request body");
+            Set<String> targetUIDs = readTargetUIDs(exchange);
+            if (targetUIDs == null) {
                 return;
             }
-
-            @SuppressWarnings("unchecked")
-            Map<String, Object> payload = gson.fromJson(body, Map.class);
-            if (payload == null) {
-                endpoint.sendText(exchange, 400, "Invalid JSON body");
-                return;
-            }
-
             PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
-            List<String> targetUIDs = new ArrayList<>();
-
-            // Collect target UIDs.
-            if (payload.containsKey("uid")) {
-                targetUIDs.add((String) payload.get("uid"));
-            } else if (payload.containsKey("uids")) {
-                @SuppressWarnings("unchecked")
-                List<String> uids = (List<String>) payload.get("uids");
-                targetUIDs.addAll(uids);
-            } else {
-                endpoint.sendText(exchange, 400, "Missing 'uid' or 'uids' parameter");
-                return;
-            }
 
             int retriedCount = 0;
             List<String> notReady = new ArrayList<>();
             for (String uid : targetUIDs) {
-                if (uid != null && !uid.isBlank() && queue.retryNow(uid)) {
+                if (queue.retryNow(uid)) {
                     retriedCount++;
                 } else {
                     notReady.add(uid);
@@ -287,7 +246,8 @@ public class QueueOperationsHandler {
      * dead or missing items are listed under "notReady" and left alone; items whose notification
      * could not be prepared are listed under "notNotified" and stay queued. Items another node
      * owns are listed under "otherNode" with that node's ID, to be bounced through that node.
-     * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings).
+     * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings), see
+     * {@link #readTargetUIDs}.
      */
     public void handleBounce(HttpExchange exchange) throws IOException {
         if (!checkMethodAndAuth(exchange, "POST")) {
@@ -296,33 +256,11 @@ public class QueueOperationsHandler {
 
         log.info("POST /client/queue/bounce from {}", exchange.getRemoteAddress());
         try {
-            String body = ApiEndpointUtils.readBody(exchange.getRequestBody());
-            if (body.isBlank()) {
-                endpoint.sendText(exchange, 400, "Empty request body");
+            Set<String> targetUIDs = readTargetUIDs(exchange);
+            if (targetUIDs == null) {
                 return;
             }
-
-            @SuppressWarnings("unchecked")
-            Map<String, Object> payload = gson.fromJson(body, Map.class);
-            if (payload == null) {
-                endpoint.sendText(exchange, 400, "Invalid JSON body");
-                return;
-            }
-
             PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
-            List<String> targetUIDs = new ArrayList<>();
-
-            // Collect target UIDs.
-            if (payload.containsKey("uid")) {
-                targetUIDs.add((String) payload.get("uid"));
-            } else if (payload.containsKey("uids")) {
-                @SuppressWarnings("unchecked")
-                List<String> uids = (List<String>) payload.get("uids");
-                targetUIDs.addAll(uids);
-            } else {
-                endpoint.sendText(exchange, 400, "Missing 'uid' or 'uids' parameter");
-                return;
-            }
 
             RelayDequeue dequeue = new RelayDequeue(queue);
             int bouncedCount = 0;
@@ -330,9 +268,6 @@ public class QueueOperationsHandler {
             List<String> notNotified = new ArrayList<>();
             Map<String, String> otherNode = new LinkedHashMap<>();
             for (String uid : targetUIDs) {
-                if (uid == null || uid.isBlank()) {
-                    continue;
-                }
                 switch (dequeue.bounceByAdmin(uid, SmtpResponses.QUEUE_ADMIN_BOUNCE_554)) {
                     case BOUNCED -> bouncedCount++;
                     case NOT_READY -> notReady.add(uid);
@@ -364,6 +299,44 @@ public class QueueOperationsHandler {
             log.error("Error processing /client/queue/bounce: {}", e.getMessage(), e);
             endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
         }
+    }
+
+    /**
+     * Reads the queue items a request names, by its "uid" or "uids", each once and in the order
+     * given; blank UIDs name none.
+     *
+     * @return The UIDs, or null once a 400 reply was sent for a request that names none.
+     */
+    private Set<String> readTargetUIDs(HttpExchange exchange) throws IOException {
+        String body = ApiEndpointUtils.readBody(exchange.getRequestBody());
+        if (body.isBlank()) {
+            endpoint.sendText(exchange, 400, "Empty request body");
+            return null;
+        }
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> payload = gson.fromJson(body, Map.class);
+        if (payload == null) {
+            endpoint.sendText(exchange, 400, "Invalid JSON body");
+            return null;
+        }
+
+        List<?> uids;
+        if (payload.containsKey("uid")) {
+            uids = Collections.singletonList(payload.get("uid"));
+        } else if (payload.get("uids") instanceof List<?> list) {
+            uids = list;
+        } else {
+            endpoint.sendText(exchange, 400, "Missing 'uid' or 'uids' parameter");
+            return null;
+        }
+        Set<String> targetUIDs = new LinkedHashSet<>();
+        for (Object uid : uids) {
+            if (uid instanceof String text && !text.isBlank()) {
+                targetUIDs.add(text);
+            }
+        }
+        return targetUIDs;
     }
 
     /**

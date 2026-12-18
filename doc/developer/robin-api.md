@@ -134,6 +134,9 @@ Response:
 
 ## 3) Queue management
 
+The delete, retry and bounce requests act on each item they name once, in the order given: a
+UID named twice counts once, and blank UIDs are ignored.
+
 ### 3.1 List queue
 
 `GET /client/queue/list`
