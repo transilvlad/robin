@@ -62,27 +62,15 @@ public final class SecurityRecordConfig extends ConfigFoundation {
         }
 
         public int getRetentionMonths() {
-            int months = Math.toIntExact(getLongProperty("retentionMonths", 12L));
-            if (months < 1 || months > 120) {
-                throw new IllegalArgumentException("securityRecord retentionMonths must be between 1 and 120");
-            }
-            return months;
+            return Math.toIntExact(getLongProperty("retentionMonths", 12, 1, 120));
         }
 
         public int getMaxPoolSize() {
-            int size = Math.toIntExact(getLongProperty("maxPoolSize", 4L));
-            if (size < 1 || size > 16) {
-                throw new IllegalArgumentException("securityRecord maxPoolSize must be between 1 and 16");
-            }
-            return size;
+            return Math.toIntExact(getLongProperty("maxPoolSize", 4, 1, 16));
         }
 
         public int getWriteTimeoutMillis() {
-            int timeout = Math.toIntExact(getLongProperty("writeTimeoutMillis", 5000L));
-            if (timeout < 250 || timeout > 30000) {
-                throw new IllegalArgumentException("securityRecord writeTimeoutMillis must be between 250 and 30000");
-            }
-            return timeout;
+            return Math.toIntExact(getLongProperty("writeTimeoutMillis", 5000, 250, 30000));
         }
 
         public void validate() {
