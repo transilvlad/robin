@@ -47,6 +47,7 @@ class ExtensionsTest {
         assertTrue(Extensions.isExtension("bdat"));
 
         assertTrue(Extensions.isExtension("rset"));
+        assertTrue(Extensions.isExtension("noop"));
         assertTrue(Extensions.isExtension("help"));
         assertTrue(Extensions.isExtension("quit"));
     }
@@ -66,6 +67,7 @@ class ExtensionsTest {
         assertTrue(Extensions.isExtension(new Verb("bdat")));
 
         assertTrue(Extensions.isExtension(new Verb("rset")));
+        assertTrue(Extensions.isExtension(new Verb("noop")));
         assertTrue(Extensions.isExtension(new Verb("help")));
         assertTrue(Extensions.isExtension(new Verb("quit")));
     }
@@ -94,6 +96,8 @@ class ExtensionsTest {
 
         assertNotNull(Extensions.getExtension("rset").get().getClient());
         assertNotNull(Extensions.getExtension("rset").get().getServer());
+        assertNotNull(Extensions.getExtension("noop").get().getClient());
+        assertNotNull(Extensions.getExtension("noop").get().getServer());
         assertNotNull(Extensions.getExtension("help").get().getClient());
         assertNotNull(Extensions.getExtension("help").get().getServer());
         assertNotNull(Extensions.getExtension("quit").get().getClient());
@@ -124,6 +128,8 @@ class ExtensionsTest {
 
         assertNotNull(Extensions.getExtension(new Verb("rset")).get().getClient());
         assertNotNull(Extensions.getExtension(new Verb("rset")).get().getServer());
+        assertNotNull(Extensions.getExtension(new Verb("noop")).get().getClient());
+        assertNotNull(Extensions.getExtension(new Verb("noop")).get().getServer());
         assertNotNull(Extensions.getExtension(new Verb("help")).get().getClient());
         assertNotNull(Extensions.getExtension(new Verb("help")).get().getServer());
         assertNotNull(Extensions.getExtension(new Verb("quit")).get().getClient());
@@ -156,6 +162,7 @@ class ExtensionsTest {
         assertTrue(help.contains("DATA"));
         assertTrue(help.contains("BDAT"));
         assertTrue(help.contains("RSET"));
+        assertTrue(help.contains("NOOP"));
         assertTrue(help.contains("HELP"));
         assertTrue(help.contains("QUIT"));
     }

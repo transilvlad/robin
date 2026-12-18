@@ -1,0 +1,37 @@
+package com.mimecast.robin.smtp.extension.client;
+
+import com.mimecast.robin.smtp.connection.Connection;
+
+import java.io.IOException;
+
+/**
+ * NOOP extension processor.
+ */
+public class ClientNoop extends ClientProcessor {
+
+    String verb = "NOOP";
+    String code = "250";
+
+    /**
+     * NOOP processor.
+     *
+     * @param connection Connection instance.
+     * @return Boolean.
+     * @throws IOException Unable to communicate.
+     */
+    @Override
+    public boolean process(Connection connection) throws IOException {
+        super.process(connection);
+
+        try {
+            connection.write(verb);
+
+            String read = connection.read(code);
+            connection.getSession().getSessionTransactionList().addTransaction(verb, verb, read);
+        } catch (IOException e) {
+            log.info("Error reading/writing for {}: {}", verb, e.getMessage());
+        }
+
+        return true;
+    }
+}

@@ -93,6 +93,7 @@ However, adding a null client or server implementation will result in a NullPoin
 - DATA
 - BDAT
 - RSET
+- NOOP
 - HELP
 - QUIT
 

@@ -47,6 +47,7 @@ public class Extensions {
         map.put("bdat", new Extension(ServerData::new, ClientData::new));
 
         map.put("rset", new Extension(ServerRset::new, ClientRset::new));
+        map.put("noop", new Extension(ServerNoop::new, ClientNoop::new));
         map.put("help", new Extension(ServerHelp::new, ClientHelp::new));
         map.put("quit", new Extension(ServerQuit::new, ClientQuit::new));
     }
