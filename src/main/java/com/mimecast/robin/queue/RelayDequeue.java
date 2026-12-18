@@ -29,8 +29,6 @@ public class RelayDequeue {
     private static final Logger log = LogManager.getLogger(RelayDequeue.class);
     private static final AtomicLong RESCHEDULE_COUNT = new AtomicLong(0);
     private static final long NOTIFICATION_RETRY_SECONDS = 60;
-    private static final String ADMIN_CONSUMER_ID = "admin-bounce";
-    private static final long ADMIN_CLAIM_SECONDS = 300;
 
     private final PersistentQueue<RelaySession> queue;
     private final PooledLmtpDelivery pooledLmtpDelivery;
@@ -284,8 +282,7 @@ public class RelayDequeue {
         if (stored != null && isOtherNodes(stored)) {
             return AdminBounce.OTHER_NODE;
         }
-        long now = java.time.Instant.now().getEpochSecond();
-        QueueItem<RelaySession> item = queue.claimByUID(uid, ADMIN_CONSUMER_ID, now + ADMIN_CLAIM_SECONDS);
+        QueueItem<RelaySession> item = queue.claimByUID(uid, PersistentQueue.ItemClaim.ADMIN_BOUNCE);
         if (item == null) {
             return AdminBounce.NOT_READY;
         }

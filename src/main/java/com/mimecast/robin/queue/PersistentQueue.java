@@ -21,6 +21,31 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
 
     private static final Logger log = LogManager.getLogger(PersistentQueue.class);
 
+    /**
+     * How long a claim taken on one item outside delivery holds it: long enough to change or
+     * remove it, short enough that one left by a node stopping meanwhile soon expires.
+     */
+    public static final long ITEM_CLAIM_SECONDS = 300;
+
+    /**
+     * The claims taken on one item outside delivery, by their claim owner.
+     */
+    public enum ItemClaim {
+        ADMIN_RETRY("admin-retry"),
+        ADMIN_BOUNCE("admin-bounce"),
+        WITHDRAW("relay-withdraw");
+
+        private final String owner;
+
+        ItemClaim(String owner) {
+            this.owner = owner;
+        }
+
+        public String owner() {
+            return owner;
+        }
+    }
+
     private final QueueDatabase<T> database;
 
     private static PersistentQueue<RelaySession> instance;
@@ -72,10 +97,11 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
     }
 
     /**
-     * Claims one READY item by UID; null when it is missing, claimed or dead.
+     * Claims one READY item by UID, to change or remove it outside delivery, for
+     * {@link #ITEM_CLAIM_SECONDS}; null when it is missing, claimed or dead.
      */
-    public QueueItem<T> claimByUID(String uid, String consumerId, long claimUntilEpochSeconds) {
-        return database.claimByUID(uid, consumerId, claimUntilEpochSeconds);
+    public QueueItem<T> claimByUID(String uid, ItemClaim claim) {
+        return database.claimByUID(uid, claim.owner(), Instant.now().getEpochSecond() + ITEM_CLAIM_SECONDS);
     }
 
     /**
@@ -238,8 +264,7 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
      */
     @SuppressWarnings("unchecked")
     public boolean retryNow(String uid) {
-        long now = Instant.now().getEpochSecond();
-        QueueItem<T> item = database.claimByUID(uid, "admin-retry", now + 300);
+        QueueItem<T> item = claimByUID(uid, ItemClaim.ADMIN_RETRY);
         if (item == null) {
             item = database.getByUID(uid);
             if (item == null || item.getState() != QueueItemState.DEAD) {
@@ -253,7 +278,7 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
             item.setRetryCount(item.getRetryCount() + 1);
         }
         item.setLastError(null);
-        return database.reschedule(item, now, null);
+        return database.reschedule(item, Instant.now().getEpochSecond(), null);
     }
 
     @Override

@@ -8,7 +8,6 @@ import com.mimecast.robin.mime.headers.MimeHeader;
 import com.mimecast.robin.mx.SessionRouting;
 import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueFiles;
-import com.mimecast.robin.queue.RelayQueueService;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.signing.DkimSigningHelper;
 import com.mimecast.robin.smtp.MessageEnvelope;
@@ -20,7 +19,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -224,9 +222,7 @@ public class RelayMessage {
         for (RelaySession relaySession : queued) {
             boolean removed;
             try {
-                long now = Instant.now().getEpochSecond();
-                removed = queue.claimByUID(relaySession.getUID(), "relay-withdraw",
-                        now + RelayQueueService.getClaimTimeoutSeconds()) != null
+                removed = queue.claimByUID(relaySession.getUID(), PersistentQueue.ItemClaim.WITHDRAW) != null
                         && queue.deleteByUID(relaySession.getUID());
             } catch (RuntimeException e) {
                 log.warn("Unable to withdraw queued relay, it will still be delivered: item={}", relaySession.getUID(), e);
