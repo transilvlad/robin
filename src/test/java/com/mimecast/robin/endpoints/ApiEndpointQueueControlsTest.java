@@ -10,6 +10,8 @@ import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueFiles;
 import com.mimecast.robin.queue.QueueItem;
 import com.mimecast.robin.queue.QueueItemState;
+import com.mimecast.robin.queue.QueueListFilter;
+import com.mimecast.robin.queue.QueuePage;
 import com.mimecast.robin.queue.QueuePayloadException;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.smtp.MessageEnvelope;
@@ -264,6 +266,43 @@ class ApiEndpointQueueControlsTest {
             assertEquals(2.0, result.get("deletedCount"), "Deleted without knowing its files");
             assertEquals(List.of(), result.get("notReady"));
             assertEquals(0, queue.size());
+        } finally {
+            PersistentQueue.getInstance().close();
+            Factories.setQueueDatabase(null);
+        }
+    }
+
+    @Test
+    void testQueueListShowsItemsWhosePayloadCannotBeRead() throws Exception {
+        PersistentQueue.getInstance().close();
+        Factories.setQueueDatabase(() -> new InMemoryQueueDatabase<RelaySession>() {
+            @Override
+            public synchronized QueuePage<RelaySession> list(int offset, int limit, QueueListFilter filter) {
+                QueuePage<RelaySession> page = super.list(offset, limit, filter);
+                return new QueuePage<>(page.total(), page.items().stream()
+                        .map(item -> !item.getPayload().getSession().getUID().equals("corrupt") ? item
+                                : QueueItem.<RelaySession>unreadable(item.getUid(), item.getCreatedAtEpochSeconds())
+                                .setProtocol("ESMTP").setSessionUid("corrupt"))
+                        .toList());
+            }
+        });
+        try {
+            PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+            RelaySession corrupt = new RelaySession(new Session().setUID("corrupt"));
+            queue.enqueue(corrupt);
+            queue.enqueue(new RelaySession(new Session().setUID("readable")));
+
+            HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                    .uri(URI.create(BASE_URL + "/client/queue/list"))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(200, response.statusCode());
+            String html = response.body();
+            assertTrue(html.contains("Total items: <strong>2</strong>"));
+            assertTrue(html.contains("data-uid='" + corrupt.getUID() + "'"), "It can still be deleted");
+            assertTrue(html.contains("Payload cannot be read"));
+            assertTrue(html.contains(">readable<"), "The other rows are listed");
+            assertTrue(html.contains(">corrupt<"), "Its row still shows its session");
         } finally {
             PersistentQueue.getInstance().close();
             Factories.setQueueDatabase(null);

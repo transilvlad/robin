@@ -581,10 +581,12 @@ public class QueueOperationsHandler {
 
     /**
      * Builds an HTML row for a relay session in the queue list.
+     * <p>An item whose payload cannot be read shows what its row holds, so it can still be found
+     * and deleted.
      */
     private String buildQueueRow(QueueItem<RelaySession> item, int rowNumber) {
         RelaySession relaySession = item.getPayload();
-        Session session = relaySession.getSession();
+        Session session = relaySession != null ? relaySession.getSession() : null;
         List<MessageEnvelope> envs = session != null ? session.getEnvelopes() : null;
         int envCount = envs != null ? envs.size() : 0;
 
@@ -631,8 +633,19 @@ public class QueueOperationsHandler {
             }
         }
 
-        String lastRetry = relaySession.getLastRetryTime() > 0 ? relaySession.getLastRetryDate() : "-";
-        String sessionUID = session != null ? session.getUID() : "-";
+        if (relaySession == null) {
+            recipients.append("Payload cannot be read");
+        }
+
+        String lastRetry = relaySession != null && relaySession.getLastRetryTime() > 0
+                ? relaySession.getLastRetryDate() : "-";
+        String sessionUID = session != null ? session.getUID()
+                : item.getSessionUid() != null ? item.getSessionUid() : "-";
+        String date = session != null ? session.getDate()
+                : Instant.ofEpochSecond(item.getCreatedAtEpochSeconds()).toString();
+        String protocol = relaySession != null ? relaySession.getProtocol()
+                : item.getProtocol() != null ? item.getProtocol() : "-";
+        int retryCount = relaySession != null ? relaySession.getRetryCount() : item.getRetryCount();
         String relayUID = item.getUid();
 
         // Load row template.
@@ -665,9 +678,9 @@ public class QueueOperationsHandler {
                 .replace("{{RELAY_UID}}", ApiEndpointUtils.escapeHtml(relayUID))
                 .replace("{{ROW_NUMBER}}", String.valueOf(rowNumber))
                 .replace("{{SESSION_UID}}", ApiEndpointUtils.escapeHtml(sessionUID))
-                .replace("{{DATE}}", ApiEndpointUtils.escapeHtml(session.getDate()))
-                .replace("{{PROTOCOL}}", ApiEndpointUtils.escapeHtml(relaySession.getProtocol()))
-                .replace("{{RETRY_COUNT}}", String.valueOf(relaySession.getRetryCount()))
+                .replace("{{DATE}}", ApiEndpointUtils.escapeHtml(date))
+                .replace("{{PROTOCOL}}", ApiEndpointUtils.escapeHtml(protocol))
+                .replace("{{RETRY_COUNT}}", String.valueOf(retryCount))
                 .replace("{{LAST_RETRY}}", ApiEndpointUtils.escapeHtml(lastRetry))
                 .replace("{{ENVELOPES}}", String.valueOf(envCount))
                 .replace("{{RECIPIENTS}}", recipients.toString())
