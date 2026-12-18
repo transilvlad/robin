@@ -7,6 +7,7 @@ import com.mimecast.robin.queue.InMemoryQueueDatabase;
 import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.scanners.DkimSigningLookup;
+import com.mimecast.robin.scanners.DkimSigningLookupStub;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.AfterEach;
@@ -97,6 +98,25 @@ class BotHelperTest {
         assertEquals(1, queueFiles());
         assertFalse(Files.exists(reply), "The store copy is removed once queued");
         assertTrue(retries.isEmpty());
+    }
+
+    @Test
+    void aResponseWhoseKeyIsMissingIsQueuedUnsignedAtOnce() throws Exception {
+        Config.getServer().getMap().put("rspamd", Map.of("dkimSigning", Map.of("enabled", true, "backend", "native",
+                "keyPath", directory + "/$domain.$selector.key")));
+        DkimSigningLookupStub.install(List.<String[]>of(new String[]{"example.com", "s1"}));
+        Path reply = Files.writeString(directory.resolve("reply.eml"), MESSAGE);
+        RelaySession relaySession = new RelaySession(new Session().addEnvelope(new MessageEnvelope()
+                .setMail("robot@example.com").setRcpt("sender@example.net").setFile(reply.toString())));
+
+        assertTrue(BotHelper.signAndQueue(relaySession, 1), "Only an administrator can supply the key");
+        assertEquals(1, PersistentQueue.getInstance().size());
+        assertEquals(1, queueFiles());
+        assertFalse(Files.exists(reply), "The store copy is removed once queued");
+        assertTrue(retries.isEmpty(), "Not tried again");
+        try (Stream<Path> files = Files.list(directory.resolve("queue"))) {
+            assertEquals(MESSAGE, Files.readString(files.findFirst().orElseThrow()), "Queued unsigned");
+        }
     }
 
     private long queueFiles() throws Exception {

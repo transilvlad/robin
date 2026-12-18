@@ -130,11 +130,31 @@ off the Robin nodes altogether.
 The lookup runs while the sender waits for the reply to its message. It waits up
 to `connectionTimeoutMillis` (default 5000, 250 to 60000) for a database
 connection and `socketTimeoutSeconds` (default 10, 0 to 600) for the answer; a
-value out of bounds stops startup, and a reload, with an error. A lookup that fails refuses
-the message with a temporary failure, so its sender retries it later: sent
-unsigned, it could fail its domain's DMARC policy. A bot response has no sender
-to retry it, so Robin keeps it in the store folder and tries again on the relay
-queue's retry schedule; it is held in memory, so a restart drops it.
+value out of bounds stops startup, and a reload, with an error.
+
+A signature the lookup asks for is left out only when retrying cannot make it.
+Sent unsigned, a message could fail its domain's DMARC policy; held, it waits
+out the retry schedule and then bounces, so each failure goes the way that ends
+it soonest:
+
+| Failure | Message |
+|---------|---------|
+| The lookup fails (database down, slow or refusing) | Deferred |
+| The signer fails (Rspamd answering with an error, not at all or with no signature) | Deferred |
+| The key file is missing, unreadable or invalid | Sent without that signature, logged at ERROR |
+
+A deferred message is refused with a temporary failure, so its sender retries
+it later. A key only an administrator can fix would hold every message of its
+domain until each bounced, so Robin sends the message without that signature,
+with its other signatures, and logs an ERROR naming the domain, the selector and
+the key's path. A key is invalid when it is not base64, or not a PKCS8 RSA or
+Ed25519 key (or a PKCS1 RSA key with Rspamd); the native signer takes PKCS8 RSA
+keys only.
+
+A bot response has no sender to retry it, so while the lookup or the signer
+fails Robin keeps it in the store folder and tries again on the relay queue's
+retry schedule; it is held in memory, so a restart drops it. A missing key
+queues it without that signature at once, as it does other outbound mail.
 
 ### Authentication-Results and spam headers
 

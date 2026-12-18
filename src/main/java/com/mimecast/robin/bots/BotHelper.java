@@ -174,9 +174,11 @@ public class BotHelper {
      * <p>Bot responses are built in-process rather than accepted over SMTP, so they never hit the
      * signing hook in {@code RelayMessage.deliver()}, and have no sender to retry them when signing
      * fails. A response is therefore signed in the store folder, before it enters the queue folder.
-     * While it cannot be signed it stays in the store folder and is tried again on the relay queue's retry
-     * schedule, as undeliverable outbound mail is, rather than sent unsigned. It is deleted once
+     * While the signing lookup or the signer fails it stays in the store folder and is tried again on the relay
+     * queue's retry schedule, as undeliverable outbound mail is, rather than sent unsigned. It is deleted once
      * that schedule runs out. A response waiting to be signed is held in memory, so a restart drops it.
+     * A key that is missing, unreadable or invalid is not waited for, as retrying cannot fix it: the
+     * response is queued without that signature, as other outbound mail is.
      *
      * @param relaySession Relay session of the response, its envelope file in the store folder.
      * @param attempt      Signing attempt, from 1.

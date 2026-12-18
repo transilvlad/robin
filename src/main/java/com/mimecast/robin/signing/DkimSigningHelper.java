@@ -17,11 +17,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFileAttributeView;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 /**
  * Applies DKIM signatures to outbound {@link RelaySession} envelope files.
@@ -56,7 +59,8 @@ public final class DkimSigningHelper {
      * the envelope has no file.
      *
      * @param relaySession Session whose envelope files should be signed prior to enqueue.
-     * @throws IOException When the signing lookup fails, so the message is not queued unsigned.
+     * @throws IOException When the signing lookup or the signer fails, so the message is not queued unsigned;
+     *                     a key that is missing, unreadable or invalid only leaves its signature out.
      */
     public static void applyDkimSignaturesIfEnabled(RelaySession relaySession) throws IOException {
         RspamdConfig rspamdConfig = Config.getServer().getRspamd();
@@ -99,54 +103,104 @@ public final class DkimSigningHelper {
             if (signingOptions.isEmpty()) continue;
 
             // Read the email once and sign all domain/selector pairs from the same buffer.
-            byte[] emailBytes;
-            try {
-                emailBytes = Files.readAllBytes(emailFile.toPath());
-            } catch (IOException e) {
-                log.error("Cannot read email file for DKIM signing {}: {}", emailFile.getName(), e.getMessage());
-                continue;
-            }
+            byte[] emailBytes = Files.readAllBytes(emailFile.toPath());
 
+            // A signer that is down or refuses fails the message as a failed lookup does, so its sender retries it.
+            // A key that is missing, unreadable or invalid does not: only an administrator can fix it, and mail
+            // held for it would wait out the retry schedule and bounce. That signature is left out instead.
             List<String> signatures = new ArrayList<>();
             for (String[] opt : signingOptions) {
                 String domain = opt[0];
                 String selector = opt[1];
                 String keyPath = keyPathTemplate.replace("$domain", domain).replace("$selector", selector);
+                String privateKey;
                 try {
-                    String privateKey = readPrivateKey(keyPath);
-                    Optional<String> sig = signer.sign(emailBytes, domain, selector, privateKey);
-                    if (sig.isPresent()) {
-                        signatures.add(sig.get());
-                        log.debug("DKIM signature obtained: domain={} selector={}", domain, selector);
-                    } else {
-                        log.warn("No DKIM signature returned: domain={} selector={}", domain, selector);
-                    }
+                    privateKey = privateKey(Files.readString(Path.of(keyPath)), signer);
                 } catch (IOException e) {
-                    log.warn("Cannot read DKIM key at {}: {}", keyPath, e.getMessage());
+                    log.error("Sending without the DKIM signature of domain={} selector={}, its key at {} is missing,"
+                            + " unreadable or invalid: {}", domain, selector, keyPath, e.getMessage());
+                    continue;
                 }
+                Optional<String> sig;
+                try {
+                    sig = signer.sign(emailBytes, domain, selector, privateKey);
+                } catch (IOException | RuntimeException e) {
+                    throw new IOException("DKIM signing failed: domain=" + domain + " selector=" + selector
+                            + ": " + e.getMessage(), e);
+                }
+                if (sig.isEmpty()) {
+                    throw new IOException("No DKIM signature returned: domain=" + domain + " selector=" + selector);
+                }
+                signatures.add(sig.get());
+                log.debug("DKIM signature obtained: domain={} selector={}", domain, selector);
             }
 
             if (!signatures.isEmpty()) {
-                try {
-                    prependDkimSignatures(emailFile, emailBytes, signatures);
-                } catch (IOException e) {
-                    log.error("Failed to prepend DKIM signatures to {}: {}", emailFile.getName(), e.getMessage());
-                }
+                prependDkimSignatures(emailFile, emailBytes, signatures);
             }
         }
     }
 
     /**
-     * Reads a PKCS8 PEM private key file and returns the base64 content without PEM headers.
+     * Reads a PEM private key and returns the base64 content without PEM headers.
+     * <p>A key the signer cannot use is refused here rather than left to the signer, which cannot
+     * tell it apart from a fault that passes: Rspamd answers it with no signature, as it does when it fails.
+     * The keys of a signer other than Robin's own are only checked to be base64.
      *
-     * @param keyPath Path to the PEM key file.
+     * @param pem    PEM private key: PKCS8, or PKCS1 for Rspamd.
+     * @param signer Signer the key is for.
      * @return Base64 key content (no PEM headers/footers, single line).
-     * @throws IOException If the file cannot be read.
+     * @throws IOException If the key is empty or the signer cannot use it.
      */
-    private static String readPrivateKey(String keyPath) throws IOException {
-        return Files.readString(Path.of(keyPath)).lines()
-                .filter(line -> !line.startsWith("-----"))
-                .collect(Collectors.joining());
+    static String privateKey(String pem, DkimSigner signer) throws IOException {
+        String type = "PRIVATE KEY";
+        StringBuilder content = new StringBuilder();
+        for (String line : pem.lines().map(String::strip).toList()) {
+            if (line.startsWith("-----BEGIN ") && line.endsWith("-----")) {
+                type = line.substring("-----BEGIN ".length(), line.length() - "-----".length());
+            } else if (!line.startsWith("-----")) {
+                content.append(line);
+            }
+        }
+        String key = content.toString();
+        byte[] der;
+        try {
+            der = Base64.getDecoder().decode(key);
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Key is not base64");
+        }
+        if (der.length == 0) {
+            throw new IOException("Key is empty");
+        }
+        if (signer instanceof NativeDkimSigner) {
+            requirePkcs8(type, der, "RSA");
+        } else if (signer instanceof RspamdDkimSigner) {
+            if ("RSA PRIVATE KEY".equals(type)) {
+                // PKCS1, which Rspamd reads too: an ASN.1 sequence.
+                if (der[0] != 0x30) throw new IOException("Key is not a PKCS1 RSA private key");
+            } else {
+                requirePkcs8(type, der, "RSA", "Ed25519");
+            }
+        }
+        return key;
+    }
+
+    /**
+     * Checks a key is a PKCS8 private key of one of the given algorithms.
+     */
+    private static void requirePkcs8(String type, byte[] der, String... algorithms) throws IOException {
+        if (!"PRIVATE KEY".equals(type)) {
+            throw new IOException("Key is a " + type + ", not a PKCS8 private key");
+        }
+        for (String algorithm : algorithms) {
+            try {
+                KeyFactory.getInstance(algorithm).generatePrivate(new PKCS8EncodedKeySpec(der));
+                return;
+            } catch (GeneralSecurityException e) {
+                // Not a key of this algorithm; try the next.
+            }
+        }
+        throw new IOException("Key is not a PKCS8 " + String.join(" or ", algorithms) + " private key");
     }
 
     /**
