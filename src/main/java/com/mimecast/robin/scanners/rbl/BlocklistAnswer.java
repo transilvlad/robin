@@ -8,6 +8,7 @@ import org.xbill.DNS.Record;
 import org.xbill.DNS.TextParseException;
 import org.xbill.DNS.Type;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -30,6 +31,9 @@ import java.util.List;
  */
 record BlocklistAnswer(boolean listed, boolean failed, List<String> addresses) {
     private static final Logger log = LogManager.getLogger(BlocklistAnswer.class);
+
+    // Logs each provider's failure once an hour while it lasts.
+    private static final LogThrottle FAILURE_LOG = new LogThrottle(Duration.ofHours(1));
 
     /**
      * Queries a blocklist.
@@ -54,7 +58,7 @@ record BlocklistAnswer(boolean listed, boolean failed, List<String> addresses) {
                 return new BlocklistAnswer(false, false, List.of());
             }
             default -> {
-                if (LogThrottle.due("Blocklist " + provider + " failed")) {
+                if (FAILURE_LOG.due("Blocklist " + provider + " failed")) {
                     log.warn("Blocklist lookup {} failed: {}", name, lookup.getErrorString());
                 }
                 return new BlocklistAnswer(false, true, List.of());
@@ -77,7 +81,7 @@ record BlocklistAnswer(boolean listed, boolean failed, List<String> addresses) {
         if (addresses.isEmpty()) {
             return new BlocklistAnswer(false, false, List.of());
         }
-        if (LogThrottle.due("Blocklist " + provider + " refused")) {
+        if (FAILURE_LOG.due("Blocklist " + provider + " refused")) {
             log.warn("Blocklist {} answered {} with {}, an error code rather than a listing, so its lookups fail. "
                     + "Spamhaus refuses queries through public DNS resolvers: "
                     + "set dns.servers to a local recursive resolver",

@@ -25,6 +25,7 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -55,6 +56,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class ClamAVClient {
     private static final Logger log = LogManager.getLogger(ClamAVClient.class);
+
+    // Logs each address's failure once an hour while it lasts.
+    private static final LogThrottle FAILURE_LOG = new LogThrottle(Duration.ofHours(1));
 
     /**
      * Resolves a host name to the addresses scans may use.
@@ -300,7 +304,7 @@ public class ClamAVClient {
                 if (again == null || remainingMillis(deadlineNanos) <= 0) {
                     throw dropped;
                 }
-                if (LogThrottle.due("ClamAV " + dropped.address + " dropped")) {
+                if (FAILURE_LOG.due("ClamAV " + dropped.address + " dropped")) {
                     log.warn("ClamAV at {} dropped the scan, scanning again: {}",
                             dropped.address, dropped.getMessage());
                 }
@@ -321,7 +325,7 @@ public class ClamAVClient {
                 }
             }
         } catch (IOException e) {
-            if (LogThrottle.due("ClamAV " + host + ":" + port + " failed")) {
+            if (FAILURE_LOG.due("ClamAV " + host + ":" + port + " failed")) {
                 log.error("ClamAV scan failed: {}", e.getMessage());
             }
             throw new UncheckedIOException("ClamAV scan failed", e);
@@ -495,7 +499,7 @@ public class ClamAVClient {
                 if (e instanceof SocketTimeoutException) {
                     timedOut(address, start, order.size());
                 }
-                if (LogThrottle.due("ClamAV " + address + " refused")) {
+                if (FAILURE_LOG.due("ClamAV " + address + " refused")) {
                     log.warn("ClamAV at {} did not accept the connection: {}", address, e.getMessage());
                 }
                 if (failure == null) {

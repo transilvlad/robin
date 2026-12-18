@@ -2,38 +2,53 @@ package com.mimecast.robin.util;
 
 import org.junit.jupiter.api.Test;
 
-import java.util.UUID;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LogThrottleTest {
 
-    @Test
-    void eachFailureIsLoggedOnceAnHour() {
-        // Keys of their own, since the throttle is shared by everything that logs through it.
-        String refused = "test " + UUID.randomUUID() + " refused";
-        String failed = "test " + UUID.randomUUID() + " failed";
-        long now = System.nanoTime();
+    private static final long HOUR = Duration.ofHours(1).toNanos();
 
-        assertTrue(LogThrottle.due(refused, now));
-        assertFalse(LogThrottle.due(refused, now + 1));
-        assertFalse(LogThrottle.due(refused, now + LogThrottle.INTERVAL_NANOS - 1));
-        assertTrue(LogThrottle.due(failed, now + 1), "Another failure is logged on its own");
-        assertTrue(LogThrottle.due(refused, now + LogThrottle.INTERVAL_NANOS), "Again after an hour");
+    @Test
+    void eachFailureIsLoggedOnceAnInterval() {
+        AtomicLong clock = new AtomicLong();
+        LogThrottle throttle = new LogThrottle(Duration.ofHours(1), clock::get);
+
+        assertTrue(throttle.due("refused"));
+        clock.set(1);
+        assertFalse(throttle.due("refused"));
+        clock.set(HOUR - 1);
+        assertFalse(throttle.due("refused"));
+        assertTrue(throttle.due("failed"), "Another failure is logged on its own");
+        clock.set(HOUR);
+        assertTrue(throttle.due("refused"), "Again after the interval");
     }
 
     @Test
-    void failuresNotLoggedForAnHourAreDroppedWhenAnotherIsLogged() {
-        String gone = "test " + UUID.randomUUID() + " gone";
-        String recent = "test " + UUID.randomUUID() + " recent";
-        String next = "test " + UUID.randomUUID() + " next";
-        long now = System.nanoTime();
-        LogThrottle.due(gone, now - LogThrottle.INTERVAL_NANOS);
-        LogThrottle.due(recent, now - LogThrottle.INTERVAL_NANOS / 2);
+    void failuresNotLoggedForAnIntervalAreDroppedWhenAnotherIsLogged() {
+        AtomicLong clock = new AtomicLong();
+        LogThrottle throttle = new LogThrottle(Duration.ofHours(1), clock::get);
+        throttle.due("gone");
+        clock.set(HOUR / 2);
+        throttle.due("recent");
+        clock.set(HOUR);
 
-        assertTrue(LogThrottle.due(next, now));
-        assertFalse(LogThrottle.kept(gone), "Not kept for a server that may not fail again");
-        assertTrue(LogThrottle.kept(recent));
+        assertTrue(throttle.due("next"));
+        assertFalse(throttle.kept("gone"), "Not kept for a server that may not fail again");
+        assertTrue(throttle.kept("recent"));
+    }
+
+    @Test
+    void clearedFailuresAreLoggedAgain() {
+        LogThrottle throttle = new LogThrottle(Duration.ofMinutes(1));
+        assertTrue(throttle.due("unavailable"));
+        assertFalse(throttle.due("unavailable"));
+
+        throttle.clear();
+
+        assertTrue(throttle.due("unavailable"));
     }
 }

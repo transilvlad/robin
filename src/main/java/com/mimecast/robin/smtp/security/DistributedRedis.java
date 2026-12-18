@@ -3,6 +3,7 @@ package com.mimecast.robin.smtp.security;
 import com.mimecast.robin.config.server.DistributedRateConfig;
 import com.mimecast.robin.db.RedisPools;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
+import com.mimecast.robin.util.LogThrottle;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import redis.clients.jedis.Jedis;
@@ -11,6 +12,7 @@ import redis.clients.jedis.exceptions.JedisDataException;
 import redis.clients.jedis.exceptions.JedisException;
 import redis.clients.jedis.util.Pool;
 
+import java.time.Duration;
 import java.util.NoSuchElementException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
@@ -68,9 +70,6 @@ public class DistributedRedis implements AutoCloseable {
         T apply(Jedis jedis) throws Exception;
     }
 
-    // How often a pool with no free connection, or a call Redis refused, is logged.
-    private static final long EXHAUSTED_LOG_NANOS = TimeUnit.MINUTES.toNanos(1);
-
     private final Supplier<Pool<Jedis>> poolFactory;
     // Made by the probe, outside this lock; set under it.
     private Pool<Jedis> pool;
@@ -89,10 +88,8 @@ public class DistributedRedis implements AutoCloseable {
     // Calls that found no free pooled connection within a timeout of the first of them, since when.
     private int exhaustedCalls;
     private long exhaustedSince;
-    // When a pool with no free connection may be logged again.
-    private Long exhaustedLogAt;
-    // When a call Redis refused may be logged again.
-    private Long refusedLogAt;
+    // Logs a pool with no free connection, and a call Redis refused, once a minute.
+    private final LogThrottle warningLog;
 
     /**
      * Connects to the distributed rate limiting Redis.
@@ -116,6 +113,7 @@ public class DistributedRedis implements AutoCloseable {
         this.timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         this.retryNanos = TimeUnit.SECONDS.toNanos(config.getRetrySeconds());
         this.clock = clock;
+        this.warningLog = new LogThrottle(Duration.ofMinutes(1), clock);
     }
 
     /**
@@ -259,8 +257,7 @@ public class DistributedRedis implements AutoCloseable {
                     + timeoutMillis + " ms");
             return;
         }
-        if (exhaustedLogAt == null || now - exhaustedLogAt >= 0) {
-            exhaustedLogAt = now + EXHAUSTED_LOG_NANOS;
+        if (warningLog.due("exhausted")) {
             log.warn("Distributed rate limiting Redis {} had no free pooled connection within {} ms; calls that find "
                     + "none use process-local limits. Consider raising poolMaxTotal ({})", address, timeoutMillis,
                     poolMaxTotal);
@@ -268,9 +265,7 @@ public class DistributedRedis implements AutoCloseable {
     }
 
     private synchronized void refused(String operation, JedisDataException e) {
-        long now = clock.getAsLong();
-        if (refusedLogAt == null || now - refusedLogAt >= 0) {
-            refusedLogAt = now + EXHAUSTED_LOG_NANOS;
+        if (warningLog.due("refused")) {
             log.warn("Distributed rate limiting Redis {} refused {}; that call uses process-local limits: {}",
                     address, operation, e.getMessage());
         }

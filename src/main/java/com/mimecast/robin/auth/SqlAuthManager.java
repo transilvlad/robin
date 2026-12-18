@@ -3,6 +3,7 @@ package com.mimecast.robin.auth;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.sasl.SqlAuthProvider;
 import com.mimecast.robin.sasl.SqlUserLookup;
+import com.mimecast.robin.util.LogThrottle;
 import com.zaxxer.hikari.HikariDataSource;
 import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.logging.log4j.LogManager;
@@ -10,10 +11,10 @@ import org.apache.logging.log4j.Logger;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 
 /**
  * SqlAuthManager holds shared instances of SqlAuthProvider and SqlUserLookup
@@ -27,10 +28,7 @@ public final class SqlAuthManager {
     private static volatile SqlUserLookup userLookup;
 
     // How often AUTH failing on the database is logged, as every AUTH meets it while it lasts.
-    private static final long UNAVAILABLE_LOG_NANOS = TimeUnit.MINUTES.toNanos(1);
-    private static final Object UNAVAILABLE_LOG_LOCK = new Object();
-    // When AUTH failing on the database was last logged; null when it has not been.
-    private static Long unavailableLoggedAt;
+    private static final LogThrottle UNAVAILABLE_LOG = new LogThrottle(Duration.ofMinutes(1));
 
     private SqlAuthManager() {
         // static utility
@@ -131,14 +129,7 @@ public final class SqlAuthManager {
      * @param e Failure of the AUTH.
      */
     public static void logUnavailable(Exception e) {
-        long now = System.nanoTime();
-        boolean due;
-        synchronized (UNAVAILABLE_LOG_LOCK) {
-            due = unavailableLoggedAt == null || now - unavailableLoggedAt >= UNAVAILABLE_LOG_NANOS;
-            if (due) {
-                unavailableLoggedAt = now;
-            }
-        }
+        boolean due = UNAVAILABLE_LOG.due("unavailable");
         String reason = ExceptionUtils.getRootCauseMessage(e);
         if (!due) {
             log.debug("SQL authentication unavailable: {}", reason);
@@ -175,9 +166,7 @@ public final class SqlAuthManager {
     }
 
     public static synchronized void close() {
-        synchronized (UNAVAILABLE_LOG_LOCK) {
-            unavailableLoggedAt = null;
-        }
+        UNAVAILABLE_LOG.clear();
         try {
             if (authProvider != null) {
                 authProvider.close();
