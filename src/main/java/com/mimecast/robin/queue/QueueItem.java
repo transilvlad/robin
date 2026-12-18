@@ -32,7 +32,7 @@ public class QueueItem<T extends Serializable> implements Serializable {
     private transient String heldClaimOwner;
     // Renewed by the dispatcher while a worker delivers the item.
     private transient volatile long heldClaimUntilEpochSeconds;
-    // When the claim this copy holds was taken.
+    // When the claim this copy holds was taken, then when its delivery began.
     private transient long heldClaimSinceEpochSeconds;
     /** Expiry asked for by an extension of the held claim whose result is not known, 0 if none. */
     private transient long unansweredClaimUntilEpochSeconds;
@@ -247,6 +247,15 @@ public class QueueItem<T extends Serializable> implements Serializable {
             this.heldClaimUntilEpochSeconds = claimedUntilEpochSeconds;
             this.heldClaimSinceEpochSeconds = Instant.now().getEpochSecond();
         }
+        return this;
+    }
+
+    /**
+     * Records when the delivery under the claim this copy holds began, from when the claim is
+     * timed instead of from when it was taken, as the delivery may first wait for a free worker.
+     */
+    public QueueItem<T> beginHeldClaimDelivery(long nowEpochSeconds) {
+        this.heldClaimSinceEpochSeconds = nowEpochSeconds;
         return this;
     }
 

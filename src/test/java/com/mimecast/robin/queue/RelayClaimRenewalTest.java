@@ -145,14 +145,17 @@ class RelayClaimRenewalTest {
     void aDeliveryRunningPastTheLongestAllowedIsNoLongerRenewed() throws Exception {
         QueueItem<RelaySession> item = claimed("hung", now + 10);
         CountDownLatch finish = new CountDownLatch(1);
+        CountDownLatch begun = new CountDownLatch(1);
         try (var executor = Executors.newSingleThreadExecutor()) {
             var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
             try {
-                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish),
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish, begun),
                         item, now, 0).isEmpty());
-                long overdue = now + RelayQueueService.getMaxDeliverySeconds();
+                assertTrue(begun.await(5, TimeUnit.SECONDS));
+                // Began at now, or a second later as the clock ticked.
+                long overdue = now + 1 + RelayQueueService.getMaxDeliverySeconds();
 
-                RelayQueueService.renewClaims(queue, List.of(), overdue - 1);
+                RelayQueueService.renewClaims(queue, List.of(), overdue - 2);
                 long renewed = queue.getByUID(item.getUid()).getClaimedUntilEpochSeconds();
                 assertTrue(renewed > now + 10, "A delivery is renewed until it runs too long");
 
@@ -166,6 +169,76 @@ class RelayClaimRenewalTest {
                 finish.countDown();
             }
             assertNotNull(completion.poll(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void aDeliveryIsTimedFromWhenItBeganNotFromWhenItWasHandedToTheWorkers() throws Exception {
+        QueueItem<RelaySession> item = claimed("queued", now + 10);
+        CountDownLatch finish = new CountDownLatch(1);
+        CountDownLatch begun = new CountDownLatch(1);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+            long handedOver = now - RelayQueueService.getMaxDeliverySeconds() + 10;
+            try {
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, blockingWorker(finish, begun),
+                        item, handedOver, 0).isEmpty());
+                assertTrue(begun.await(5, TimeUnit.SECONDS));
+
+                RelayQueueService.renewClaims(queue, List.of(), now + 10);
+
+                assertTrue(queue.getByUID(item.getUid()).getClaimedUntilEpochSeconds() > now + 10,
+                        "A delivery that began just now is renewed, however long it waited for a worker");
+                assertNull(metrics.find("robin.queue.delivery.overdue").counter());
+            } finally {
+                finish.countDown();
+            }
+            QueueMutation<RelaySession> outcome = completion.poll(5, TimeUnit.SECONDS).get().mutation();
+            long held = item.getHeldClaimUntilEpochSeconds();
+            RelayQueueService.renewClaims(queue, List.of(outcome), held);
+            assertTrue(item.getHeldClaimUntilEpochSeconds() > held, "So is its outcome waiting to be committed");
+        }
+    }
+
+    @Test
+    void aDeliveryWaitingPastTheLongestAllowedForAWorkerIsNotStarted() throws Exception {
+        QueueItem<RelaySession> running = claimed("running", now + 300);
+        QueueItem<RelaySession> waiting = claimed("waiting", now + 300);
+        CountDownLatch finish = new CountDownLatch(1);
+        CountDownLatch begun = new CountDownLatch(1);
+        AtomicInteger started = new AtomicInteger();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+            RelayDequeue worker = new RelayDequeue(null) {
+                @Override public RelayQueueWorkResult processClaimedItem(QueueItem<RelaySession> item, long time) {
+                    started.incrementAndGet();
+                    return blockingWorker(finish, begun).processClaimedItem(item, time);
+                }
+            };
+            long max = RelayQueueService.getMaxDeliverySeconds();
+            try {
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, worker, running, now, 0).isEmpty());
+                assertTrue(begun.await(5, TimeUnit.SECONDS));
+                long handedOver = now - 200;
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, worker, waiting, handedOver, 0)
+                        .isEmpty());
+
+                RelayQueueService.renewClaims(queue, List.of(), handedOver + max - 1);
+                long renewed = queue.getByUID(waiting.getUid()).getClaimedUntilEpochSeconds();
+                assertTrue(renewed > now + 300, "A delivery waiting for a worker keeps its claim meanwhile");
+
+                RelayQueueService.renewClaims(queue, List.of(), handedOver + max);
+                RelayQueueService.renewClaims(queue, List.of(), renewed - 150);
+                assertEquals(renewed, queue.getByUID(waiting.getUid()).getClaimedUntilEpochSeconds(),
+                        "Once it waited too long its claim is left to expire");
+                assertTrue(queue.getByUID(running.getUid()).getClaimedUntilEpochSeconds() > renewed,
+                        "The delivery running is still renewed");
+            } finally {
+                finish.countDown();
+            }
+            assertEquals(QueueMutationType.RESCHEDULE, completion.poll(5, TimeUnit.SECONDS).get().mutation().type());
+            assertNull(completion.poll(5, TimeUnit.SECONDS).get(), "The delivery that waited is not started");
+            assertEquals(1, started.get());
         }
     }
 
@@ -495,8 +568,13 @@ class RelayClaimRenewalTest {
     }
 
     private RelayDequeue blockingWorker(CountDownLatch finish) {
+        return blockingWorker(finish, new CountDownLatch(1));
+    }
+
+    private RelayDequeue blockingWorker(CountDownLatch finish, CountDownLatch begun) {
         return new RelayDequeue(null) {
             @Override public RelayQueueWorkResult processClaimedItem(QueueItem<RelaySession> item, long time) {
+                begun.countDown();
                 try {
                     assertTrue(finish.await(5, TimeUnit.SECONDS));
                 } catch (InterruptedException e) {

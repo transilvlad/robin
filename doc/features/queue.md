@@ -139,11 +139,13 @@ that were not extended in time to READY, such as those of a node that stopped,
 and the item can then be claimed again. Claims are checked once a second, so
 keep the timeout well above a few seconds; a node that stalls for longer than
 the timeout can still lose its claim, and the item can then be delivered twice.
-A delivery still running after `queue.maxDeliverySeconds` (default `3600`) is
-treated as hung: its claim is no longer extended, so once it expires another
-worker can deliver the item. If it was trying a destination that does not
-answer, it is treated as failed, and the next attempt to that destination tries
-it instead of being suspended.
+A delivery still running `queue.maxDeliverySeconds` (default `3600`) after it
+began is treated as hung: its claim is no longer extended, so once it expires
+another worker can deliver the item. If it was trying a destination that does
+not answer, it is treated as failed, and the next attempt to that destination
+tries it instead of being suspended. A delivery still waiting that long for a
+free worker, as when the workers hang, is not started, and its claim is left to
+expire the same way.
 
 When a node stops, it first stops accepting SMTP connections and waits up to
 `smtpShutdownGraceSeconds` (default `10`, in `server.json5`) for the sessions
@@ -178,7 +180,8 @@ an extension of its claim, is set aside: it is logged as an error and counted
 as discarded, and its item is delivered again once its claim expires. Nothing
 is set aside while the database takes no write, as while it is down or
 read-only. The claim of an outcome waiting to be
-committed is not extended past `queue.maxDeliverySeconds` after it was taken.
+committed is not extended past `queue.maxDeliverySeconds` after its delivery
+began.
 
 ## Supported Backends
 

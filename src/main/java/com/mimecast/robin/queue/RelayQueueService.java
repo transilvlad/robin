@@ -343,10 +343,11 @@ public class RelayQueueService {
         try {
             completion.submit(() -> {
                 try (var context = QueueLogContext.enter(item); var acquired = lease.orElseThrow()) {
-                    if (!delivery.begin()) {
-                        return null; // The node is stopping and has handed back its claim.
+                    long begun = Instant.now().getEpochSecond();
+                    if (!delivery.begin(begun)) {
+                        return null; // The node is stopping, or it waited too long, and gave up its claim.
                     }
-                    acquired.begin(Instant.now().getEpochSecond());
+                    acquired.begin(begun);
                     if (expired) {
                         return dequeue.expireClaimedItem(item);
                     }
@@ -446,10 +447,12 @@ public class RelayQueueService {
      * less than half the claim timeout is left, so a long delivery or a delayed commit does not let
      * the item be claimed and delivered again by another worker.
      *
-     * <p>A delivery still running after {@code queue.maxDeliverySeconds} is no longer extended, so
-     * a hung worker does not hold its item forever; once its claim expires the item can be claimed
-     * again. Nor is an outcome still waiting to be committed that long after its claim was taken,
-     * so commits that keep failing do not hold the item forever either.
+     * <p>A delivery still running {@code queue.maxDeliverySeconds} after it began is no longer
+     * extended, so a hung worker does not hold its item forever; once its claim expires the item can
+     * be claimed again. A delivery still waiting that long for a free worker, as when the workers
+     * hang, is not started at all and its claim is left to expire the same way. Nor is an outcome
+     * still waiting to be committed that long after its delivery began, so commits that keep failing
+     * do not hold the item forever either.
      *
      * <p>Runs on the dispatcher thread, which also commits outcomes, so an outcome is always
      * checked against the claim as last extended. The worker is still changing the item's session,
@@ -463,7 +466,14 @@ public class RelayQueueService {
         boolean unreachable = false;
         for (Delivery delivery : DELIVERING.values()) {
             QueueItem<RelaySession> item = delivery.item();
-            if (now - delivery.startedAtEpochSeconds() >= MAX_DELIVERY_SECONDS) {
+            Overdue overdue = delivery.overdue(now, MAX_DELIVERY_SECONDS);
+            if (overdue == Overdue.WAITING) {
+                DELIVERING.remove(item.getUid(), delivery);
+                log.warn("Queue delivery waited past maxDeliverySeconds={} for a free worker, it is not started and its claim is left to expire: item={}",
+                        MAX_DELIVERY_SECONDS, item.getUid());
+                continue;
+            }
+            if (overdue == Overdue.RUNNING) {
                 DELIVERING.remove(item.getUid(), delivery);
                 log.warn("Queue delivery ran past maxDeliverySeconds={}, its claim is no longer extended and the item may be delivered again: item={}",
                         MAX_DELIVERY_SECONDS, item.getUid());
@@ -951,35 +961,66 @@ public class RelayQueueService {
     }
 
     /**
-     * An item a worker is delivering, and when the delivery started.
+     * How far a delivery is past {@code queue.maxDeliverySeconds}.
+     */
+    enum Overdue {
+        /** Within it. */
+        NO,
+        /** Waited that long for a free worker, so it is stopped and never begins. */
+        WAITING,
+        /** Began that long ago. */
+        RUNNING
+    }
+
+    /**
+     * An item a worker is delivering, and when the delivery began.
      * <p>Handed to the workers, it may wait for a free one: a worker begins its delivery unless
-     * the node stopped first, and once begun it is no longer stopped.
+     * the node stopped it first, and once begun it is no longer stopped.
      */
     static final class Delivery {
         private final QueueItem<RelaySession> item;
-        private final long startedAtEpochSeconds;
+        private final long handedOverAtEpochSeconds;
+        private long begunAtEpochSeconds;
         private boolean begun;
         private boolean cancelled;
 
-        Delivery(QueueItem<RelaySession> item, long startedAtEpochSeconds) {
+        Delivery(QueueItem<RelaySession> item, long handedOverAtEpochSeconds) {
             this.item = item;
-            this.startedAtEpochSeconds = startedAtEpochSeconds;
+            this.handedOverAtEpochSeconds = handedOverAtEpochSeconds;
         }
 
         QueueItem<RelaySession> item() {
             return item;
         }
 
-        long startedAtEpochSeconds() {
-            return startedAtEpochSeconds;
+        /**
+         * Begins the delivery, from when {@code queue.maxDeliverySeconds} counts, for the outcome
+         * it makes too.
+         *
+         * @return False when the node stopped it first, so it must not be delivered.
+         */
+        synchronized boolean begin(long nowEpochSeconds) {
+            begun = !cancelled;
+            if (begun) {
+                begunAtEpochSeconds = nowEpochSeconds;
+                item.beginHeldClaimDelivery(nowEpochSeconds);
+            }
+            return begun;
         }
 
         /**
-         * @return False when the node stopped it first, so it must not be delivered.
+         * Checks the delivery against the longest one allowed; one that waited that long for a free
+         * worker is stopped, so it never begins.
          */
-        synchronized boolean begin() {
-            begun = !cancelled;
-            return begun;
+        synchronized Overdue overdue(long nowEpochSeconds, long maxSeconds) {
+            if (begun) {
+                return nowEpochSeconds - begunAtEpochSeconds >= maxSeconds ? Overdue.RUNNING : Overdue.NO;
+            }
+            if (nowEpochSeconds - handedOverAtEpochSeconds < maxSeconds) {
+                return Overdue.NO;
+            }
+            cancelled = true;
+            return Overdue.WAITING;
         }
 
         /**
