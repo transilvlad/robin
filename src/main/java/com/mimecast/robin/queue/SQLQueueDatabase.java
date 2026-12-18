@@ -860,8 +860,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         try (Connection connection = dataSource.getConnection()) {
             for (int from = 0; from < distinct.size(); from += UID_LOOKUP_BATCH) {
                 List<String> batch = distinct.subList(from, Math.min(distinct.size(), from + UID_LOOKUP_BATCH));
-                String sql = "SELECT queue_uid FROM " + tableName + " WHERE queue_uid IN ("
-                        + String.join(",", Collections.nCopies(batch.size(), "?")) + ")";
+                String sql = "SELECT queue_uid FROM " + tableName + " WHERE queue_uid IN (" + placeholders(batch.size()) + ")";
                 try (PreparedStatement statement = connection.prepareStatement(sql)) {
                     for (int i = 0; i < batch.size(); i++) {
                         statement.setString(i + 1, batch.get(i));
@@ -922,15 +921,8 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             return 0;
         }
 
-        List<String> deduped = new ArrayList<>(new LinkedHashSet<>(uids));
-        String placeholders = String.join(",", java.util.Collections.nCopies(deduped.size(), "?"));
-        String sql = "DELETE FROM " + tableName + " WHERE queue_uid IN (" + placeholders + ")";
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-            for (int i = 0; i < deduped.size(); i++) {
-                statement.setString(i + 1, deduped.get(i));
-            }
-            int deleted = statement.executeUpdate();
+        try (Connection connection = dataSource.getConnection()) {
+            int deleted = deleteBatch(connection, new ArrayList<>(new LinkedHashSet<>(uids)));
             if (deleted > 0) {
                 cachedStats = null;
             }
@@ -1120,7 +1112,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
 
             String updateSql = "UPDATE " + tableName
                     + " SET state = ?, claim_owner = ?, claimed_until = ?, updated_epoch = ?"
-                    + " WHERE queue_uid IN (" + String.join(",", Collections.nCopies(dueUids.size(), "?")) + ")"
+                    + " WHERE queue_uid IN (" + placeholders(dueUids.size()) + ")"
                     + " AND state = ? AND next_attempt_at <= ?" + ownerCondition();
             try (PreparedStatement update = connection.prepareStatement(updateSql)) {
                 int index = 1;
@@ -1257,18 +1249,29 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         return index + 1;
     }
 
-    private void deleteBatch(Connection connection, List<String> ackUids) throws SQLException {
-        if (ackUids.isEmpty()) {
-            return;
+    /**
+     * Deletes the items with these UIDs, whatever their state.
+     *
+     * @return Number of items deleted.
+     */
+    private int deleteBatch(Connection connection, List<String> uids) throws SQLException {
+        if (uids.isEmpty()) {
+            return 0;
         }
-        String placeholders = String.join(",", java.util.Collections.nCopies(ackUids.size(), "?"));
-        String sql = "DELETE FROM " + tableName + " WHERE queue_uid IN (" + placeholders + ")";
+        String sql = "DELETE FROM " + tableName + " WHERE queue_uid IN (" + placeholders(uids.size()) + ")";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            for (int i = 0; i < ackUids.size(); i++) {
-                statement.setString(i + 1, ackUids.get(i));
+            for (int i = 0; i < uids.size(); i++) {
+                statement.setString(i + 1, uids.get(i));
             }
-            statement.executeUpdate();
+            return statement.executeUpdate();
         }
+    }
+
+    /**
+     * Placeholders for a list of this many values, as in {@code IN (?,?,?)}.
+     */
+    private static String placeholders(int count) {
+        return String.join(",", Collections.nCopies(count, "?"));
     }
 
     /**
@@ -1476,8 +1479,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         if (uids.isEmpty()) {
             return List.of();
         }
-        String placeholders = String.join(",", java.util.Collections.nCopies(uids.size(), "?"));
-        String sql = "SELECT * FROM " + tableName + " WHERE queue_uid IN (" + placeholders + ")";
+        String sql = "SELECT * FROM " + tableName + " WHERE queue_uid IN (" + placeholders(uids.size()) + ")";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             for (int i = 0; i < uids.size(); i++) {
                 statement.setString(i + 1, uids.get(i));
@@ -1512,7 +1514,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     private String buildWhereClause(QueueListFilter filter) {
         List<String> conditions = new ArrayList<>();
         if (filter.getStates() != null && !filter.getStates().isEmpty()) {
-            conditions.add("state IN (" + String.join(",", java.util.Collections.nCopies(filter.getStates().size(), "?")) + ")");
+            conditions.add("state IN (" + placeholders(filter.getStates().size()) + ")");
         }
         if (filter.getProtocol() != null) {
             conditions.add("LOWER(protocol) = LOWER(?)");
