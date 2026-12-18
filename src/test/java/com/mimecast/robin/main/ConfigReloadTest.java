@@ -112,8 +112,9 @@ class ConfigReloadTest {
     void aLookupPoolSettingOutOfBoundsRefusesStartup() throws Exception {
         Files.writeString(directory.resolve("dovecot.json5"), "{authSql:{socketTimeoutSeconds:-1}}");
 
-        assertThrows(IllegalArgumentException.class,
+        var error = assertThrows(IllegalArgumentException.class,
                 () -> Config.initServer(directory.resolve("server.json5").toString()));
+        assertEquals("dovecot.json5: authSql.socketTimeoutSeconds must be between 0 and 600", error.getMessage());
     }
 
     @Test
@@ -121,7 +122,8 @@ class ConfigReloadTest {
         var originalServer = Config.getServer();
         Files.writeString(directory.resolve("distributed-rate.json5"), "{enabled:true,poolMaxTotal:0}");
 
-        assertThrows(IllegalStateException.class, Config::triggerReload);
+        var reload = assertThrows(IllegalStateException.class, Config::triggerReload);
+        assertEquals("distributed-rate.json5: poolMaxTotal must be between 1 and 1000", reload.getCause().getMessage());
         assertSame(originalServer, Config.getServer());
         assertThrows(IllegalArgumentException.class,
                 () -> Config.initServer(directory.resolve("server.json5").toString()));
@@ -139,15 +141,32 @@ class ConfigReloadTest {
 
         assertThrows(IllegalStateException.class, Config::triggerReload);
         assertSame(originalServer, Config.getServer());
-        assertThrows(IllegalArgumentException.class,
+        var error = assertThrows(IllegalArgumentException.class,
                 () -> Config.initServer(directory.resolve("server.json5").toString()));
+        assertEquals("server.json5 submissionConfig: proxyProtocolTrusted: Not an IP address or CIDR block: balancer.example.com",
+                error.getMessage());
     }
 
     @Test
     void aQueueRedisSettingOutOfBoundsRefusesStartup() throws Exception {
         Files.writeString(directory.resolve("queue.json5"), "{queueRedis:{enabled:true,timeoutMillis:10}}");
 
-        assertThrows(IllegalArgumentException.class,
+        var error = assertThrows(IllegalArgumentException.class,
                 () -> Config.initServer(directory.resolve("server.json5").toString()));
+        assertEquals("queue.json5 queueRedis: timeoutMillis must be between 50 and 30000", error.getMessage());
+    }
+
+    @Test
+    void aSecurityRecordSettingOutOfBoundsNamesItsSectionAndRefusesStartupAndTheReload() throws Exception {
+        var originalServer = Config.getServer();
+        Files.writeString(directory.resolve("server.json5"),
+                "{securityRecord:{pgsql:{enabled:true,username:'robin',password:'secret',maxPoolSize:17}}}");
+
+        var reload = assertThrows(IllegalStateException.class, Config::triggerReload);
+        assertSame(originalServer, Config.getServer());
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> Config.initServer(directory.resolve("server.json5").toString()));
+        assertEquals("server.json5 securityRecord.pgsql: maxPoolSize must be between 1 and 16", error.getMessage());
+        assertEquals(error.getMessage(), reload.getCause().getMessage());
     }
 }

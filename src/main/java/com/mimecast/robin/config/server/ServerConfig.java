@@ -32,6 +32,8 @@ public class ServerConfig extends ConfigFoundation {
      * Configuration directory.
      */
     private String configDir;
+    // Name of the server file, for errors in its inline sections.
+    private String fileName = "server.json5";
 
     /**
      * Mapping of configuration keys to their filenames for lazy loading.
@@ -105,6 +107,7 @@ public class ServerConfig extends ConfigFoundation {
     public ServerConfig(String path) throws IOException {
         super(path);
         this.configDir = new File(path).getParent();
+        this.fileName = new File(path).getName();
     }
 
     /**
@@ -532,7 +535,7 @@ public class ServerConfig extends ConfigFoundation {
     public long getQueueMaxDeliverySeconds() {
         long seconds = getQueue().getLongProperty("maxDeliverySeconds", 3600L);
         if (seconds <= 0) {
-            throw new IllegalArgumentException("queue.maxDeliverySeconds must be above 0: " + seconds);
+            throw new IllegalArgumentException("maxDeliverySeconds must be above 0: " + seconds);
         }
         return seconds;
     }
@@ -804,24 +807,58 @@ public class ServerConfig extends ConfigFoundation {
     /**
      * Validates settings read only when first used, such as those of lookup connection pools,
      * so a bad value fails startup or a reload instead of the lookups that read it.
+     * <p>Errors name the file and section of the setting, such as
+     * {@code dovecot.json5 authSql: maxPoolSize must be between 1 and 64}, as several sections have
+     * settings of the same name.
      *
      * @throws IllegalArgumentException If a setting is invalid.
      */
     public void validate() {
-        getScanners();
-        getQueueMaxDeliverySeconds();
-        getSmtpConfig().getProxyProtocolTrusted();
-        getSecureConfig().getProxyProtocolTrusted();
-        getSubmissionConfig().getProxyProtocolTrusted();
-        getDovecot().validate();
-        getRspamd().getDkimSigning().validate();
-        DistributedRateConfig distributedRate = getDistributedRateConfig();
-        if (distributedRate.isEnabled()) {
-            distributedRate.validate();
-        }
-        RedisConfig queueRedis = new RedisConfig(getQueue().getMapProperty("queueRedis"));
-        if (queueRedis.getBooleanProperty("enabled", false)) {
-            queueRedis.validate();
+        validateSection("scanners", "", this::getScanners);
+        validateSection("queue", "", this::getQueueMaxDeliverySeconds);
+        validateSection("smtpConfig", "", () -> getSmtpConfig().getProxyProtocolTrusted());
+        validateSection("secureConfig", "", () -> getSecureConfig().getProxyProtocolTrusted());
+        validateSection("submissionConfig", "", () -> getSubmissionConfig().getProxyProtocolTrusted());
+        validateSection("dovecot", "", () -> getDovecot().validate());
+        validateSection("rspamd", "dkimSigning", () -> getRspamd().getDkimSigning().validate());
+        validateSection("distributedRate", "", () -> {
+            DistributedRateConfig distributedRate = getDistributedRateConfig();
+            if (distributedRate.isEnabled()) {
+                distributedRate.validate();
+            }
+        });
+        validateSection("queue", "queueRedis", () -> {
+            RedisConfig queueRedis = new RedisConfig(getQueue().getMapProperty("queueRedis"));
+            if (queueRedis.getBooleanProperty("enabled", false)) {
+                queueRedis.validate();
+            }
+        });
+        validateSection("securityRecord", "", () -> getSecurityRecord().getOnFailure());
+        validateSection("securityRecord", "pgsql", () -> {
+            SecurityRecordConfig securityRecord = getSecurityRecord();
+            if (securityRecord.isEnabled()) {
+                securityRecord.getPgsql().validate();
+            }
+        });
+    }
+
+    /**
+     * Runs a section's validation, naming where the section is written in its error.
+     *
+     * @param key        Section key.
+     * @param subsection Path within the section, or empty.
+     * @param validation Validation.
+     * @throws IllegalArgumentException If a setting is invalid, naming its file and section.
+     */
+    private void validateSection(String key, String subsection, Runnable validation) {
+        try {
+            validation.run();
+        } catch (IllegalArgumentException e) {
+            // A section loaded from its own file is named by the file; otherwise it is inline in the server file.
+            String section = resolvedExternalConfigs.contains(key) ? subsection
+                    : subsection.isEmpty() ? key : key + "." + subsection;
+            String file = resolvedExternalConfigs.contains(key) ? CONFIG_FILENAMES.get(key) : fileName;
+            throw new IllegalArgumentException(file + (section.isEmpty() ? "" : " " + section) + ": " + e.getMessage(), e);
         }
     }
 }

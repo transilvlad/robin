@@ -31,7 +31,10 @@ securityRecord: {
 Keep `pgsql.enabled` false to leave recording off. Use a whole-value secret
 reference for the password; Robin resolves it from its secrets file or the
 matching `_FILE`/environment variable when configuration is loaded. Invalid
-settings stop Robin at startup; an unreachable database does not.
+settings stop Robin at startup, and a reload that sets one keeps the configuration
+it replaces; an unreachable database does not. The error names the setting's file
+and section, such as `server.json5 securityRecord.pgsql: maxPoolSize must be
+between 1 and 16`.
 
 The database and role must exist. The role needs permission to create the
 table, indexes and partitions and to drop expired partitions. Grant read-only

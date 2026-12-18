@@ -9,7 +9,9 @@ import org.junit.jupiter.api.Test;
 import javax.naming.ConfigurationException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,21 +37,21 @@ class ServerConfigTest {
 
     @Test
     void smtpSessionsGetTenSecondsToFinishAtShutdownByDefault() {
-        assertEquals(10, new ServerConfig(new java.util.HashMap<>()).getSmtpShutdownGraceSeconds());
-        assertEquals(0, new ServerConfig(new java.util.HashMap<>(java.util.Map.of("smtpShutdownGraceSeconds", -5L)))
+        assertEquals(10, new ServerConfig(new HashMap<>()).getSmtpShutdownGraceSeconds());
+        assertEquals(0, new ServerConfig(new HashMap<>(Map.of("smtpShutdownGraceSeconds", -5L)))
                 .getSmtpShutdownGraceSeconds());
     }
 
     @Test
     void queueDeliveriesRunAnHourAtMostByDefaultAndTheLimitMustBeAboveZero() {
-        assertEquals(3600, new ServerConfig(new java.util.HashMap<>(java.util.Map.of("queue", new java.util.HashMap<>())))
-                .getQueueMaxDeliverySeconds());
+        assertEquals(3600, new ServerConfig(new HashMap<>(Map.of("queue", new HashMap<>()))).getQueueMaxDeliverySeconds());
         for (long seconds : new long[]{0, -1}) {
-            ServerConfig config = new ServerConfig(new java.util.HashMap<>(java.util.Map.of("queue",
-                    new java.util.HashMap<>(java.util.Map.of("maxDeliverySeconds", seconds)))));
+            ServerConfig config = new ServerConfig(new HashMap<>(Map.of("queue",
+                    new HashMap<>(Map.of("maxDeliverySeconds", seconds)))));
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class, config::validate,
                     "A limit of " + seconds + " fails at load, not every delivery");
-            assertTrue(error.getMessage().contains("queue.maxDeliverySeconds"));
+            assertTrue(error.getMessage().endsWith(" queue: maxDeliverySeconds must be above 0: " + seconds),
+                    error.getMessage());
         }
     }
 

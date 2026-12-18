@@ -22,7 +22,7 @@ public final class SecurityRecordConfig extends ConfigFoundation {
     public String getOnFailure() {
         String action = getStringProperty("onFailure", "continue");
         if (!FAILURE_ACTIONS.contains(action)) {
-            throw new IllegalArgumentException("securityRecord onFailure must be continue, defer or reject");
+            throw new IllegalArgumentException("onFailure must be continue, defer or reject");
         }
         return action;
     }
@@ -56,7 +56,7 @@ public final class SecurityRecordConfig extends ConfigFoundation {
         public String getTableName() {
             String tableName = getStringProperty("tableName", "robin_security_record");
             if (!tableName.matches("[a-z_][a-z0-9_]{0,34}")) {
-                throw new IllegalArgumentException("securityRecord tableName must be a lowercase SQL identifier of at most 35 characters");
+                throw new IllegalArgumentException("tableName must be a lowercase SQL identifier of at most 35 characters");
             }
             return tableName;
         }
@@ -75,10 +75,10 @@ public final class SecurityRecordConfig extends ConfigFoundation {
 
         public void validate() {
             if (!getJdbcUrl().startsWith("jdbc:postgresql://")) {
-                throw new IllegalArgumentException("securityRecord jdbcUrl must use PostgreSQL");
+                throw new IllegalArgumentException("jdbcUrl must use PostgreSQL");
             }
             if (getUsername().isBlank() || getPassword().isBlank()) {
-                throw new IllegalArgumentException("securityRecord PostgreSQL username and secret password are required");
+                throw new IllegalArgumentException("username and secret password are required");
             }
             getTableName();
             getRetentionMonths();
