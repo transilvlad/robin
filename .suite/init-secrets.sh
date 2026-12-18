@@ -4,8 +4,14 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$SCRIPT_DIR/secrets"
-for name in postgres_password postgres_replication_password mta_db_password mailbox_db_password cyrus_admin_password roundcube_db_password roundcube_des_key rspamd_controller_password rspamd_enable_password redis_password; do
+for name in postgres_password postgres_replication_password mta_db_password mailbox_db_password cyrus_admin_password roundcube_db_password roundcube_des_key rspamd_controller_password rspamd_enable_password redis_password robin_admin_dkim_api_key; do
     file="$SCRIPT_DIR/secrets/$name"
+    if [ -e "$file" ] && [ ! -f "$file" ]; then
+        # Docker creates a directory in place of a secret file missing when the suite starts.
+        echo "ERROR: existing secret is not a regular file: $file" >&2
+        echo "If Docker created it as an empty directory, remove it and rerun this script." >&2
+        exit 1
+    fi
     if [ ! -e "$file" ]; then
         if [ "$name" = roundcube_des_key ]; then
             openssl rand -hex 12 | tr -d '\r' > "$file"

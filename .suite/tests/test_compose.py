@@ -436,6 +436,20 @@ class ComposeModelTest(unittest.TestCase):
                 self.assertTrue({"suite-rspamd", "suite-clamav"} <= set(services))
                 self.assertFalse({"suite-rspamd-2", "suite-clamav-2"} & set(services))
 
+    def test_robin_reads_the_robin_admin_dkim_api_key_its_configuration_names(self):
+        for production in (False, True):
+            with self.subTest(production=production), DockerFixture() as fixture:
+                model = production_model(fixture, production=production)
+                secrets = {secret["source"]: secret.get("target", secret["source"])
+                           for secret in model["services"]["suite-robin"]["secrets"]}
+                target = secrets["robin_admin_dkim_api_key"]
+                if not target.startswith("/"):
+                    target = "/run/secrets/" + target
+                self.assertTrue(Path(model["secrets"]["robin_admin_dkim_api_key"]["file"]).samefile(
+                    fixture.root / ".suite" / "secrets" / "robin_admin_dkim_api_key"))
+                config = (SUITE / ("cfg-production" if production else "cfg") / "rspamd.json5").read_text()
+                self.assertIn(f'apiKeyFile: "{target}"', config)
+
     def test_demo_defaults_to_loopback_without_production_secret_mounts(self):
         with DockerFixture() as fixture:
             services = production_model(fixture, production=False)["services"]

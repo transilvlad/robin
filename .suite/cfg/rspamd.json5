@@ -10,5 +10,15 @@
   // Reject rather than silently lose mail; discard is an explicit operator opt-in.
   discardEnabled: false,
   discardThreshold: 25.0,
-  dkimSigning: { enabled: false }
+  // Robin signs outbound mail with the keys Robin Admin keeps, asking Admin's signing key API.
+  // A domain without an active key in Admin is sent unsigned. While Admin fails, its last answer for
+  // the domain, up to staleSeconds (Default: a day) old, is used; only a domain with none is deferred.
+  dkimSigning: {
+    enabled: true,
+    keySource: "robin-admin",
+    robinAdmin: {
+      url: "http://admin-backend:3001",
+      apiKeyFile: "/run/secrets/robin_admin_dkim_api_key"
+    }
+  }
 }

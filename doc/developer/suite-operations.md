@@ -672,12 +672,27 @@ running JVM and mail/TLS flows after deployment.
 2. Change to the reviewed source/image release without discarding local
    configuration or operator edits. Do not use forced Git resets. Keep secrets
    stable unless credential rotation is intentionally coordinated.
-3. Compare Compose output without sharing resolved secrets. Build the new Robin
+3. Rerun `.suite/init-secrets.sh` before starting the new release. It creates
+   only the secret files the release adds, such as
+   `secrets/robin_admin_dkim_api_key`, and never changes existing ones. Docker
+   does not refuse to start without a secret file: it mounts a new empty
+   directory in its place, which the script then refuses; remove that
+   directory and rerun the script. Robin with DKIM signing from Robin Admin
+   enabled refuses to start until the file holds a key.
+4. Compare Compose output without sharing resolved secrets. Build the new Robin
    image with `INCLUDE_CFG=false`; test on a separate host first. Persisted config
    changes go through Admin or an explicit transaction in the config store;
    check base **and per-server overrides**, not just `.suite/cfg`.
-4. Start and verify services, then verify mail flow and queue progression before
+5. Start and verify services, then verify mail flow and queue progression before
    admitting live traffic. Health checks only establish process/service health.
+
+`.suite/cfg` seeds Robin's configuration once, so an upgrade keeps an existing
+installation's `rspamd.json5`. A demo installation from before Robin signed with
+Robin Admin's keys keeps `dkimSigning` off; to sign, set it as the new
+`.suite/cfg/rspamd.json5` does, through Admin or the config store. Installations
+whose `rspamd.json5` sets no `keyPath` now read key files from
+`/usr/local/robin/cfg/dkim/`; see the
+[upgrade note](../features/rspamd.md#robins-own-dkim-signing).
 
 An incompatible SQL queue schema now stops startup without renaming or deleting
 the old table. Back up and explicitly migrate/drain pending mail using compatible

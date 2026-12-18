@@ -1,6 +1,7 @@
 package cases;
 
 import com.mimecast.robin.config.BasicConfig;
+import com.mimecast.robin.config.server.RspamdConfig;
 import com.mimecast.robin.config.server.ServerConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -79,6 +80,19 @@ class SuiteConfigurationTest {
             assertTrue(baseServer.getStorage().getBooleanProperty("disableRenameHeader"));
             assertFalse(new BasicConfig(".suite/cfg/bots.json5").getListProperty("bots").isEmpty());
             assertTrue(new BasicConfig(".suite/cfg-production/bots.json5").getListProperty("bots").isEmpty());
+
+            // The demo signs with Robin Admin's keys; production leaves signing to Rspamd alone.
+            RspamdConfig.DkimSigningConfig demoSigning = baseServer.getRspamd().getDkimSigning();
+            assertTrue(demoSigning.isEnabled());
+            assertEquals("robin-admin", demoSigning.getKeySource());
+            assertEquals("http://admin-backend:3001", demoSigning.getRobinAdmin().getUrl());
+            assertEquals("/run/secrets/robin_admin_dkim_api_key", demoSigning.getRobinAdmin().getApiKeyFile());
+            RspamdConfig productionRspamd = new RspamdConfig(
+                    new BasicConfig(".suite/cfg-production/rspamd.json5").getMap());
+            assertTrue(productionRspamd.isDkimSigningRequired());
+            assertFalse(productionRspamd.getDkimSigning().isEnabled());
+            assertEquals("robin-admin", productionRspamd.getDkimSigning().getKeySource());
+            productionRspamd.getDkimSigning().validate();
         } finally {
             if (previous == null) {
                 System.clearProperty("secrets.file");

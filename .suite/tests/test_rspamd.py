@@ -79,9 +79,46 @@ class SuiteSecretsTest(unittest.TestCase):
             self.assertIn(replacement, (secrets / "redis_auth.acl").read_text())
             self.assertIn(replacement, (secrets / "rspamd_redis.inc").read_text())
 
+    def test_robin_admin_dkim_api_key_is_generated_once_and_added_to_an_existing_install(self):
+        with DockerFixture() as fixture:
+            script = self.initialize(fixture.root)
+            secrets = fixture.root / "secrets"
+            key = secrets / "robin_admin_dkim_api_key"
+            original = key.read_bytes()
+            self.assertRegex(original, rb"^[0-9a-f]{64}\n$")
+            # An install from before the key existed: rerunning the script on upgrade adds only the key.
+            key.unlink()
+            existing = {file.name: file.read_bytes() for file in secrets.iterdir()}
+            run(bash(), str(script))
+            after = {file.name: file.read_bytes() for file in secrets.iterdir()}
+            added = after.pop(key.name)
+            self.assertEqual(existing, after)
+            self.assertRegex(added, rb"^[0-9a-f]{64}\n$")
+            self.assertNotEqual(original, added)
+            run(bash(), str(script))
+            self.assertEqual(added, key.read_bytes(), "An existing key is never replaced")
+            if os.name != "nt":
+                self.assertEqual(0o600, key.stat().st_mode & 0o777)
+
+    def test_a_directory_docker_left_for_a_missing_secret_is_refused_until_removed(self):
+        with DockerFixture() as fixture:
+            script = self.initialize(fixture.root)
+            key = fixture.root / "secrets" / "robin_admin_dkim_api_key"
+            key.unlink()
+            # The suite started before the script was rerun: Docker mounted a new directory in its place.
+            key.mkdir()
+            with self.assertRaises(subprocess.CalledProcessError) as refused:
+                run(bash(), str(script))
+            self.assertIn("not a regular file", refused.exception.stderr)
+            self.assertTrue(key.is_dir())
+            key.rmdir()
+            run(bash(), str(script))
+            self.assertRegex(key.read_bytes(), rb"^[0-9a-f]{64}\n$")
+
     def test_empty_or_malformed_passwords_and_empty_derived_configs_are_refused(self):
         for name, value in (("redis_password", ""), ("redis_password", 'bad";\nservers="other";'),
-                            ("rspamd_controller_password", "short"), ("redis_auth.conf", "")):
+                            ("rspamd_controller_password", "short"), ("redis_auth.conf", ""),
+                            ("robin_admin_dkim_api_key", "")):
             with self.subTest(name=name, value=value), DockerFixture() as fixture:
                 script = self.initialize(fixture.root)
                 (fixture.root / "secrets" / name).write_text(value, encoding="utf-8")
@@ -89,6 +126,35 @@ class SuiteSecretsTest(unittest.TestCase):
                     run(bash(), str(script))
                 self.assertIn("ERROR:", refused.exception.stderr)
                 self.assertFalse(list((fixture.root / "secrets").glob(".config.*")))
+
+
+class SuiteDkimSigningTest(unittest.TestCase):
+    API_KEY_FILE = 'apiKeyFile: "/run/secrets/robin_admin_dkim_api_key"'
+
+    def test_demo_robin_signs_with_keys_from_robin_admin(self):
+        config = (SUITE / "cfg" / "rspamd.json5").read_text(encoding="utf-8")
+        signing = config[config.index("dkimSigning:"):]
+        self.assertRegex(signing, r"enabled:\s*true")
+        self.assertIn('keySource: "robin-admin"', signing)
+        self.assertIn('url: "http://admin-backend:3001"', signing)
+        self.assertIn(self.API_KEY_FILE, signing)
+        self.assertNotIn("keyPath", signing)
+
+    def test_production_leaves_signing_to_rspamd_with_robin_admin_ready(self):
+        config = (SUITE / "cfg-production" / "rspamd.json5").read_text(encoding="utf-8")
+        self.assertRegex(config, r"requireDkimSigning:\s*true")
+        signing = config[config.index("dkimSigning:"):]
+        self.assertRegex(signing, r"enabled:\s*false", "One signer: Rspamd")
+        self.assertIn('keySource: "robin-admin"', signing)
+        self.assertIn(self.API_KEY_FILE, signing)
+
+    def test_robin_is_given_the_api_key_file_its_configuration_names(self):
+        compose = (SUITE / "docker-compose.yaml").read_text(encoding="utf-8")
+        robin = compose[compose.index("  suite-robin:"):compose.index("  suite-roundcube:")]
+        self.assertIn("      - robin_admin_dkim_api_key\n", robin[robin.index("    secrets:"):])
+        self.assertIn("  robin_admin_dkim_api_key:\n    file: ./secrets/robin_admin_dkim_api_key\n",
+                      compose[compose.index("\nsecrets:"):])
+        self.assertIn("robin_admin_dkim_api_key", (SUITE / "init-secrets.sh").read_text(encoding="utf-8"))
 
 
 @unittest.skipUnless(os.environ.get("ROBIN_SUITE_DOCKER_TEST") == "1",

@@ -223,6 +223,8 @@ services:
     secrets:
       - mta_db_password
       - mailbox_db_password
+      # Robin's API key for Robin Admin's DKIM signing key API.
+      - robin_admin_dkim_api_key
     networks:
       suite:
         aliases:
@@ -299,3 +301,5 @@ secrets:
     file: ./secrets/redis_auth.conf
   redis_acl:
     file: ./secrets/redis_auth.acl
+  robin_admin_dkim_api_key:
+    file: ./secrets/robin_admin_dkim_api_key

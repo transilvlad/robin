@@ -83,6 +83,9 @@ secrets. Application and maintenance passwords are ignored files created by
 | `robin_admin` | `.env` `DB_PASSWORD` | Owns Admin tables; manages mailboxes, queue and configuration |
 | `robin_monitor` | `.env` `MONITOR_DB_PASSWORD` | PostgreSQL monitoring; administrative operations may be denied |
 
+`secrets/robin_admin_dkim_api_key` is not a database credential: it is the API
+key Robin presents to Robin Admin for DKIM signing keys.
+
 Robin and Admin still create/migrate their own tables, so they have CREATE on
 the `public` schema; neither has superuser, role-creation, or database-creation
 rights. Separating migrations from runtime credentials is future hardening.
@@ -215,6 +218,24 @@ rotation, replace the relevant password file, remove only
 clients too. Docker secret/bind replacements are not a live reload mechanism.
 Keep secret files and backups restricted to trusted operators.
 
+In the demo profile, Robin signs outbound mail itself with the DKIM keys Robin
+Admin keeps (`dkimSigning.keySource: "robin-admin"` in `.suite/cfg/rspamd.json5`).
+It asks Admin at `http://admin-backend:3001/api/dkim/signing-key` with the API
+key in `secrets/robin_admin_dkim_api_key`, which `init-secrets.sh` generates and
+the suite mounts into Robin as `/run/secrets/robin_admin_dkim_api_key`. Robin
+Admin must be given the same file to accept the key. No key
+file is written for Robin. A domain without an active key in Admin is sent
+unsigned. While Admin does not answer, Robin uses its last answer for the
+domain, up to a day old, and refuses only the mail of domains it has none for
+with a temporary failure, so senders retry it; a key Admin refuses sends it unsigned and logs an
+ERROR. Robin Admin 1.8.0, the release the suite pins, has no such API and
+answers 404, so mail is sent unsigned, as it was before. See
+[keys from Robin Admin](../features/rspamd.md#keys-from-robin-admin). To rotate
+the API key, replace the file, then recreate `suite-robin` and Admin's backend.
+Robin refuses to start with signing enabled and the file missing or empty.
+
+The production profile keeps Rspamd as the only signer: its `rspamd.json5` has
+the same Robin Admin settings with Robin's own signing off.
 Provision a domain-specific DKIM private key at
 `.suite/etc/rspamd/production/local.d/dkim/<domain>.default.key` and publish its
 public key at `default._domainkey.<domain>`. The key directory is ignored by Git;

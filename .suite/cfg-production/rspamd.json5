@@ -10,5 +10,14 @@
   discardEnabled: false,
   discardThreshold: 25.0,
   requireDkimSigning: true,
-  dkimSigning: { enabled: false }
+  // Rspamd is the only signer in production. Robin's own signing would add a second signature;
+  // enabling it instead of Rspamd's takes its keys from Robin Admin as the demo profile does.
+  dkimSigning: {
+    enabled: false,
+    keySource: "robin-admin",
+    robinAdmin: {
+      url: "http://admin-backend:3001",
+      apiKeyFile: "/run/secrets/robin_admin_dkim_api_key"
+    }
+  }
 }
