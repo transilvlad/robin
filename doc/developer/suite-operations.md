@@ -403,6 +403,11 @@ no client changes:
 3. [Rebuild the standby](#rebuilding-the-standby). It refuses to start on the
    former primary's data.
 
+In the drill `.suite/tests/test_postgres_replica.py`, which runs these steps
+without Robin, the standby was promoted within 3 seconds of the primary being
+killed, and PostgreSQL took writes on the swapped volumes within 12 seconds;
+the time to notice the failure and run the steps comes on top.
+
 ### Rebuilding the standby
 
 The standby refuses to start on data that is not a standby's, and does not
@@ -544,8 +549,9 @@ repositories. With the queue, an S3 outage holds back only the S3 copy:
   docker compose exec suite-postgres find /var/lib/postgresql/pgbackrest-s3-queue -type f -mmin +10
   ```
 
-In a test with the S3 endpoint unreachable, PostgreSQL kept archiving every
-segment to the local repository, and the standby on this host kept streaming.
+In the drill, with the S3 endpoint down and its push killed once, PostgreSQL
+kept archiving every segment to the local repository, and the queue emptied
+within seconds of S3 coming back.
 
 ### A standby on another host
 

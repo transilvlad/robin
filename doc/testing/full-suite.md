@@ -21,6 +21,7 @@ py -m unittest discover -s .suite\tests -p test_mailbox.py -v
 py -m unittest discover -s .suite\tests -p test_preflight.py -v
 py -m unittest discover -s .suite\tests -p test_compose.py -v
 py -m unittest discover -s .suite\tests -p test_postgres_tls.py -v
+py -m unittest discover -s .suite\tests -p test_postgres_replica.py -v
 py -m unittest discover -s .suite\tests -p test_rspamd.py -v
 py -m unittest discover -s .suite\tests -p test_cyrus_auth.py -v
 ```
@@ -50,14 +51,32 @@ PID 256, sequentially. Fixture-only `initdb --no-sync` avoids expensive initial
 filesystem synchronization; running PostgreSQL keeps its default fsync policy.
 This is not a power-loss durability proof.
 
-`test_postgres_tls.py` also runs seven entrypoint unit tests without Docker on
-Linux. They cover optional and required TLS, partial/empty/non-file secrets,
-private key installation, argument preservation and unsafe active logs. With
+`test_postgres_tls.py` also runs unit tests of the PostgreSQL scripts without
+Docker on Linux, with pgBackRest and psql stubbed. They cover optional and
+required TLS, partial/empty/non-file secrets, private key installation,
+argument preservation, unsafe active logs and the standby overlays' archiving,
+S3 queue, slot keeping and standby start. With
 Docker opt-in, disposable PostgreSQL validates `verify-full` for
 `postgres-backend`, rejects an unrelated CA, a wrong hostname, obsolete TLS and
 malformed or mismatched keys, and preserves data across certificate replacement
 and container recreation. It checks the runtime key ownership and mode and
 retains compatibility for existing non-TLS clients. No live suite inputs are used.
+
+`test_postgres_replica.py` drills the standby and backup overlays with real
+PostgreSQL and pgBackRest. It builds the suite's PostgreSQL image from
+`etc/postgres/Dockerfile` (on `ROBIN_TEST_POSTGRES_BACKREST_BASE`, default
+`postgres:18`) and runs the suite's own scripts in throwaway `rpgdrill-*`
+containers, volumes and network, which it removes afterwards. Self-hosted S3 is
+Garage (`ROBIN_TEST_GARAGE_IMAGE`, default `dxflrs/garage:v2.1.0`) behind nginx
+TLS signed by a generated private CA, trusted only through the S3 CA secret;
+an empty CA secret, which trusts the image's public CAs, must refuse it. It
+checks that the suite's TCP healthcheck passes only after the image's first
+start has initialised the database, and covers WAL archiving to both repositories, filling and streaming a standby,
+a slot invalidated by a small `max_slot_wal_keep_size` and created again, an S3
+outage and a killed S3 push, failover with the volume swap and a rebuilt
+standby, a point-in-time restore through the entrypoint, and a cold copy that
+collides with the repository's WAL until it gets a new repository. It prints
+the times it measured. It needs `openssl` and about 2 GiB of disk.
 
 Identity acceptance covers additive migration, operator-policy preservation,
 normalized identity checks, explicit primary grants, multi-target aliases and
