@@ -8,8 +8,11 @@ import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.scanners.DkimSigningLookup;
 import com.mimecast.robin.scanners.DkimSigningLookupStub;
+import com.mimecast.robin.signing.RobinAdminDkimKeySource;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.Session;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -117,6 +120,38 @@ class BotHelperTest {
         try (Stream<Path> files = Files.list(directory.resolve("queue"))) {
             assertEquals(MESSAGE, Files.readString(files.findFirst().orElseThrow()), "Queued unsigned");
         }
+    }
+
+    @Test
+    void aResponseIsQueuedUnsignedWhenRobinAdminRefusesTheApiKeyAndWaitsWhileItFails() throws Exception {
+        Path apiKey = Files.writeString(directory.resolve("api_key"), "secret-api-key");
+        try (MockWebServer admin = new MockWebServer()) {
+            admin.start();
+            Config.getServer().getMap().put("rspamd", Map.of("dkimSigning", Map.of("enabled", true,
+                    "backend", "native", "keySource", "robin-admin", "robinAdmin", Map.of(
+                            "url", admin.url("/").toString(), "apiKeyFile", apiKey.toString(), "cacheSeconds", 0))));
+            RobinAdminDkimKeySource.reset();
+            try {
+                Path waiting = Files.writeString(directory.resolve("waiting.eml"), MESSAGE);
+                admin.enqueue(new MockResponse().setResponseCode(500));
+                assertFalse(BotHelper.signAndQueue(response(waiting), 1));
+                assertEquals(1, retries.size(), "Signing is tried again while Robin Admin fails");
+                assertEquals(0, PersistentQueue.getInstance().size());
+
+                Path refused = Files.writeString(directory.resolve("refused.eml"), MESSAGE);
+                admin.enqueue(new MockResponse().setResponseCode(403));
+                assertTrue(BotHelper.signAndQueue(response(refused), 1), "Only an administrator can fix the API key");
+                assertEquals(1, PersistentQueue.getInstance().size());
+                assertEquals(1, retries.size(), "Not tried again");
+            } finally {
+                RobinAdminDkimKeySource.reset();
+            }
+        }
+    }
+
+    private static RelaySession response(Path file) {
+        return new RelaySession(new Session().addEnvelope(new MessageEnvelope()
+                .setMail("robot@example.com").setRcpt("sender@example.net").setFile(file.toString())));
     }
 
     private long queueFiles() throws Exception {

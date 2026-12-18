@@ -116,21 +116,78 @@ not be exposed to untrusted callers that could supply their own `User` context.
 
 ### Robin's own DKIM signing
 
-With `dkimSigning.enabled`, Robin signs outbound mail itself before queueing it.
-It looks up each sender domain's signing domains and selectors with
-`signingQuery` in the database at `jdbcUrl`, and reads each private key from
-`keyPath`, with `$domain` and `$selector` replaced. A key is read for every
-message, so a rotated key file is used at once, without a restart.
+With `dkimSigning.enabled`, Robin signs outbound mail itself before queueing it,
+with the selectors and keys of the sender domain that `keySource` gives:
 
-Every node that signs needs every key file. With several nodes, mount them from
-one source: a Kubernetes or Docker secret, Vault Agent or OpenBao Agent
-templates, or a read-only network share. Rspamd as the only signer keeps the keys
-off the Robin nodes altogether.
+- `"file"` (default): Robin looks up each sender domain's signing domains and
+  selectors with `signingQuery` in the database at `jdbcUrl`, and reads each
+  private key from `keyPath`, with `$domain` and `$selector` replaced. A key is
+  read for every message, so a rotated key file is used at once, without a restart.
+- `"robin-admin"`: Robin asks Robin Admin for the key, see below. It runs no
+  `signingQuery` and reads no key file.
+
+Every node that signs needs every key. With key files and several nodes, mount
+them from one source: a Kubernetes or Docker secret, Vault Agent or OpenBao Agent
+templates, or a read-only network share. Robin Admin as the key source, or Rspamd
+as the only signer, keeps the keys off the Robin nodes' disks altogether.
 
 The lookup runs while the sender waits for the reply to its message. It waits up
 to `connectionTimeoutMillis` (default 5000, 250 to 60000) for a database
 connection and `socketTimeoutSeconds` (default 10, 0 to 600) for the answer; a
 value out of bounds stops startup, and a reload, with an error.
+
+#### Keys from Robin Admin
+
+```json5
+dkimSigning: {
+  enabled: true,
+  keySource: "robin-admin",
+  robinAdmin: {
+    url: "http://admin-backend:3001",
+    apiKeyFile: "/run/secrets/robin_admin_dkim_api_key",
+    // timeoutMillis: 5000,  // 250 to 60000
+    // cacheSeconds: 60,     // 0 to 3600, 0 asks for every message
+    // staleSeconds: 86400,  // 0 to 604800, 0 defers whenever Robin Admin fails
+  }
+}
+```
+
+For each outbound sender domain Robin asks
+`GET {url}/api/dkim/signing-key?domain=<sender domain>`, with
+`Authorization: Bearer <the contents of apiKeyFile, trimmed>`. The file is read
+for every request, so a replaced key is used at once; while it cannot be read or
+is empty, Robin asks nothing and sends unsigned, as with a refused key
+(`key_unauthorized`). Robin Admin answers:
+
+| Answer | Robin |
+|--------|-------|
+| 200 `{"domain", "selector", "pem"}` | Signs with that domain, selector and PEM key, through the configured `backend` |
+| 404 | The domain has no active selector: its mail is not signed, and that is not a failure |
+| 400 | As 404, with a warning logged once per domain |
+| 401 or 403 | Robin's API key is refused: `key_unauthorized`, sent unsigned |
+| Any other status, no answer within `timeoutMillis`, no connection, malformed JSON | Robin Admin's last answer for the domain, see below; with none, `lookup_failed`, deferred |
+
+Each answer but a failed lookup is kept in memory per domain for
+`cacheSeconds`, so a domain without a key does not cost a request per message,
+and a rotated key is used within `cacheSeconds`.
+
+Robin Admin is not a dependency of every message: while it fails, Robin uses
+its last answer for the domain if that answer is no older than `staleSeconds`
+(default 86400, a day). The domain's mail is signed with the last key, or sent
+unsigned if Robin Admin last had no key for it or refused Robin's API key, as
+it would have been. A warning is logged once per domain for each outage, the
+use is not counted as a failure, and Robin Admin is asked again only after
+`cacheSeconds`, so messages do not wait out `timeoutMillis` each. Only a domain
+Robin has no answer for within `staleSeconds`, such as every domain right after
+a restart while Robin Admin is down, is deferred (`lookup_failed`). With
+`staleSeconds: 0` every failure defers. Answers are kept for whichever of
+`cacheSeconds` and `staleSeconds` is longer, for at most 10,000 domains. The key is held in memory only:
+it is never written to disk or logged, and neither is the API key. Robin follows
+no redirects, so `url` must be Robin Admin's own address.
+
+With `keySource: "robin-admin"` and signing enabled, startup and a reload stop
+with an error when `url` is not an http or https URL, `apiKeyFile` cannot be read
+or is empty, or `timeoutMillis`, `cacheSeconds` or `staleSeconds` is out of bounds.
 
 A signature the lookup asks for is left out only when retrying cannot make it.
 Sent unsigned, a message could fail its domain's DMARC policy; held, it waits
@@ -139,22 +196,25 @@ it soonest:
 
 | Failure | Message |
 |---------|---------|
-| The lookup fails (database down, slow or refusing) | Deferred |
+| The lookup fails (database down, slow or failing) | Deferred |
+| Robin Admin down, slow or failing | Its last answer for the domain, up to `staleSeconds` old; with none, deferred |
 | The signer fails (Rspamd answering with an error, not at all or with no signature) | Deferred |
-| The key file is missing, unreadable or invalid | Sent without that signature, logged at ERROR |
+| The key file, or Robin Admin's key, is missing, unreadable or invalid | Sent without that signature, logged at ERROR |
+| Robin Admin refuses Robin's API key (401 or 403) | Sent without the domain's signatures, logged at ERROR |
 
 A deferred message is refused with a temporary failure, so its sender retries
 it later. A key only an administrator can fix would hold every message of its
 domain until each bounced, so Robin sends the message without that signature,
 with its other signatures, and logs an ERROR naming the domain, the selector and
-the key's path. A key is invalid when it is not base64, or not a PKCS8 RSA or
+where the key comes from; a refused API key is logged with the sender domain. A key is invalid when it is not base64, or not a PKCS8 RSA or
 Ed25519 key (or a PKCS1 RSA key with Rspamd); the native signer takes PKCS8 RSA
 keys only.
 
 A bot response has no sender to retry it, so while the lookup or the signer
 fails Robin keeps it in the store folder and tries again on the relay queue's
-retry schedule; it is held in memory, so a restart drops it. A missing key
-queues it without that signature at once, as it does other outbound mail.
+retry schedule; it is held in memory, so a restart drops it. A missing key or
+a refused API key queues it without that signature at once, as it does other
+outbound mail.
 
 Robin counts the messages it signs as `robin_dkim_signed_total{domain}` and each
 signature it cannot make as `robin_dkim_signing_failures_total{domain,reason}`;

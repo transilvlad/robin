@@ -1,7 +1,10 @@
 package com.mimecast.robin.config.server;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -206,6 +209,62 @@ class RspamdConfigTest {
                     () -> new RspamdConfig(Map.of("dkimSigning", signing)).getDkimSigning().validate(),
                     timeouts.toString());
         }
+    }
+
+    @Test
+    void dkimSigningKeysComeFromFilesUnlessRobinAdminIsChosen() {
+        RspamdConfig.DkimSigningConfig defaults = new RspamdConfig(new HashMap<>()).getDkimSigning();
+        assertEquals("file", defaults.getKeySource());
+        assertEquals(5000, defaults.getRobinAdmin().getTimeoutMillis());
+        assertEquals(60, defaults.getRobinAdmin().getCacheSeconds());
+        assertEquals(86400, defaults.getRobinAdmin().getStaleSeconds());
+        assertEquals("", defaults.getRobinAdmin().getUrl());
+
+        assertEquals("robin-admin", new RspamdConfig(Map.of("dkimSigning", Map.of("keySource", "robin-admin")))
+                .getDkimSigning().getKeySource());
+        assertThrows(IllegalArgumentException.class, () -> new RspamdConfig(Map.of("dkimSigning",
+                Map.of("enabled", true, "keySource", "vault"))).getDkimSigning().validate());
+    }
+
+    @Test
+    void aRobinAdminKeySourceIsValidatedWhenSigningIsEnabled(@TempDir Path directory) throws Exception {
+        Path apiKey = Files.writeString(directory.resolve("robin_admin_dkim_api_key"), "secret\n");
+        Map<String, Object> valid = Map.of("url", "https://admin.example.com:3443/robin-admin",
+                "apiKeyFile", apiKey.toString(), "timeoutMillis", 250, "cacheSeconds", 0, "staleSeconds", 0);
+        robinAdmin(valid).validate();
+        robinAdmin(merge(valid, Map.of("url", "http://admin-backend:3001", "timeoutMillis", 60000,
+                "cacheSeconds", 3600, "staleSeconds", 604800))).validate();
+
+        Path empty = Files.writeString(directory.resolve("empty"), " \n");
+        for (Map<String, Object> invalid : List.<Map<String, Object>>of(
+                Map.of("url", ""), Map.of("url", "ftp://admin.example.com"), Map.of("url", "admin-backend:3001"),
+                Map.of("url", "http://admin.example.com/?x=1"), Map.of("url", "http://admin.example.com/#x"),
+                Map.of("url", "http://admin example.com"),
+                Map.of("apiKeyFile", ""), Map.of("apiKeyFile", directory.resolve("missing").toString()),
+                Map.of("apiKeyFile", directory.toString()), Map.of("apiKeyFile", empty.toString()),
+                Map.of("timeoutMillis", 249), Map.of("timeoutMillis", 60001),
+                Map.of("cacheSeconds", -1), Map.of("cacheSeconds", 3601),
+                Map.of("staleSeconds", -1), Map.of("staleSeconds", 604801))) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> robinAdmin(merge(valid, invalid)).validate(), invalid.toString());
+            assertTrue(refused.getMessage().startsWith("dkimSigning robinAdmin."), refused.getMessage());
+        }
+
+        // Checked only when it is used.
+        new RspamdConfig(Map.of("dkimSigning", Map.of("enabled", true, "robinAdmin", Map.of("url", "ftp://x"))))
+                .getDkimSigning().validate();
+        new RspamdConfig(Map.of("dkimSigning", Map.of("keySource", "robin-admin"))).getDkimSigning().validate();
+    }
+
+    private static RspamdConfig.DkimSigningConfig robinAdmin(Map<String, Object> settings) {
+        return new RspamdConfig(Map.of("dkimSigning", Map.of("enabled", true, "keySource", "robin-admin",
+                "robinAdmin", settings))).getDkimSigning();
+    }
+
+    private static Map<String, Object> merge(Map<String, Object> base, Map<String, Object> override) {
+        Map<String, Object> merged = new HashMap<>(base);
+        merged.putAll(override);
+        return merged;
     }
 
     @Test

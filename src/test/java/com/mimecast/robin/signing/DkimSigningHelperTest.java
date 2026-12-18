@@ -8,7 +8,10 @@ import com.mimecast.robin.scanners.DkimSigningLookup;
 import com.mimecast.robin.scanners.DkimSigningLookupStub;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.Session;
+import com.google.gson.Gson;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -193,6 +196,74 @@ class DkimSigningHelperTest {
                     assertTrue(read(message).startsWith("DKIM-Signature: ")
                             && read(message).contains("s=s1; d=example.com;"), read(message));
                 });
+    }
+
+    @Test
+    void robinAdminSuppliesTheKeyWithoutTheSigningQueryOrKeyFiles() throws Exception {
+        Path apiKey = Files.writeString(directory.resolve("api_key"), "secret-api-key\n");
+        int closedPort;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            closedPort = socket.getLocalPort();
+        }
+        try (MockWebServer admin = new MockWebServer()) {
+            admin.start();
+            // Neither the database nor the key path exists: robin-admin mode reads neither.
+            Map<String, Object> signing = Map.of("enabled", true, "backend", "native", "keySource", "robin-admin",
+                    "jdbcUrl", "jdbc:postgresql://127.0.0.1:" + closedPort + "/robin",
+                    "signingQuery", "SELECT 1 WHERE ? IS NOT NULL", "keyPath", directory + "/$domain.$selector.key",
+                    "robinAdmin", Map.of("url", admin.url("/").toString(), "apiKeyFile", apiKey.toString(),
+                            "cacheSeconds", 0, "staleSeconds", 0));
+            Map<String, Object> server = Config.getServer().getMap();
+            Object rspamd = server.get("rspamd");
+            server.put("rspamd", Map.of("dkimSigning", signing));
+            DkimSigningLookup.close();
+            RobinAdminDkimKeySource.reset();
+            try {
+                Path signed = Files.writeString(directory.resolve("qeml-signed-0.eml"), MESSAGE);
+                admin.enqueue(new MockResponse().setResponseCode(200).setBody(new Gson().toJson(
+                        Map.of("domain", "example.com", "selector", "admin1", "pem", pem(rsaKey())))));
+                DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession(signed));
+                assertTrue(read(signed).contains("s=admin1; d=example.com;"), read(signed));
+                assertEquals(1.0, metrics.get("robin.dkim.signed").tag("domain", "example.com").counter().count());
+                assertEquals("/api/dkim/signing-key?domain=example.com", admin.takeRequest().getPath());
+
+                // A domain without an active selector is not signed, and not a failure.
+                Path unsigned = Files.writeString(directory.resolve("qeml-unsigned-0.eml"), MESSAGE);
+                admin.enqueue(new MockResponse().setResponseCode(404));
+                DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession(unsigned));
+                assertEquals(MESSAGE, read(unsigned));
+
+                // A refused API key: only an administrator can fix it, so the message is not held.
+                admin.enqueue(new MockResponse().setResponseCode(401));
+                DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession(unsigned));
+                assertEquals(MESSAGE, read(unsigned), "Sent unsigned rather than held");
+                assertEquals(1.0, failures("example.com", "key_unauthorized"));
+
+                // A key Robin Admin answers with that the signer cannot use, as a key file would be.
+                admin.enqueue(new MockResponse().setResponseCode(200).setBody(
+                        "{\"selector\":\"admin1\",\"pem\":\"-----BEGIN PRIVATE KEY-----\\nAAAA\\n\"}"));
+                DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession(unsigned));
+                assertEquals(MESSAGE, read(unsigned), "Sent unsigned rather than held");
+                assertEquals(1.0, failures("example.com", "key_missing"));
+
+                // Robin Admin failing with no last answer to use (staleSeconds 0): retrying can fix it, so it is deferred.
+                admin.enqueue(new MockResponse().setResponseCode(503));
+                IOException failed = assertThrows(IOException.class,
+                        () -> DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession(unsigned)));
+                assertTrue(failed.getMessage().contains("HTTP 503"), failed.getMessage());
+                assertEquals(MESSAGE, read(unsigned), "Left unsigned, for its sender to retry");
+                assertEquals(1.0, failures("example.com", "lookup_failed"));
+                assertEquals(1.0, metrics.get("robin.dkim.signed").tag("domain", "example.com").counter().count());
+            } finally {
+                RobinAdminDkimKeySource.reset();
+                DkimSigningLookup.close();
+                if (rspamd == null) {
+                    server.remove("rspamd");
+                } else {
+                    server.put("rspamd", rspamd);
+                }
+            }
+        }
     }
 
     @Test

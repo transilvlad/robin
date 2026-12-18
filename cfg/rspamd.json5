@@ -46,15 +46,36 @@
   // Emails with score >= discardThreshold will be silently discarded.
   discardThreshold: 15.0,
 
-  // DKIM signing lookup configuration.
-  // When enabled, Robin queries this database for outbound emails to determine which
-  // domain and selector pairs to use for signing. Multiple rows may be returned per sender
-  // domain, allowing a message to carry more than one DKIM signature.
+  // Robin's own DKIM signing of outbound mail.
+  // With keySource "file", Robin queries this database for outbound emails to determine which
+  // domain and selector pairs to use for signing, and reads their keys from keyPath. Multiple rows
+  // may be returned per sender domain, allowing a message to carry more than one DKIM signature.
   dkimSigning: {
     enabled: false,
 
     // Signing backend: "rspamd" (default) or "native" (Apache jDKIM, no external service).
     backend: "rspamd",
+
+    // Where selectors and keys come from: "file" (default; signingQuery and keyPath below) or
+    // "robin-admin" (Robin Admin's signing key API; no query is run and no key file read).
+    keySource: "file",
+
+    // Robin Admin's signing key API, for keySource "robin-admin". Robin asks
+    // GET {url}/api/dkim/signing-key?domain=<sender domain> with the trimmed contents of apiKeyFile
+    // as a bearer token. A domain Robin Admin has no key for (404) is not signed; a refused API key
+    // (401, 403) sends the message unsigned and logs an ERROR. Answers are kept in memory per domain
+    // for cacheSeconds (Default: 60, 0 to 3600). While Robin Admin fails, does not answer within
+    // timeoutMillis (Default: 5000, 250 to 60000) or answers malformed JSON, its last answer for the
+    // domain is used if no older than staleSeconds (Default: 86400, 0 to 604800); a domain with none
+    // is deferred, and with staleSeconds 0 every such failure defers. An unreadable or empty apiKeyFile,
+    // a URL that is not http(s) or a value out of bounds stops startup, and a reload, with an error.
+    // robinAdmin: {
+    //   url: "http://admin-backend:3001",
+    //   apiKeyFile: "/run/secrets/robin_admin_dkim_api_key",
+    //   timeoutMillis: 5000,
+    //   cacheSeconds: 60,
+    //   staleSeconds: 86400
+    // },
 
     jdbcUrl: "jdbc:postgresql://localhost:5432/robin",
     user: "robin",

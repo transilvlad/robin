@@ -4,7 +4,8 @@ import com.mimecast.robin.config.server.RspamdConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.queue.RelaySession;
-import com.mimecast.robin.scanners.DkimSigningLookup;
+import com.mimecast.robin.config.server.RspamdConfig.DkimSigningConfig;
+import com.mimecast.robin.signing.DkimKeySource.SigningKey;
 import com.mimecast.robin.signing.DkimSigningMetrics.Reason;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import org.apache.logging.log4j.LogManager;
@@ -13,15 +14,16 @@ import org.apache.logging.log4j.Logger;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.spec.PKCS8EncodedKeySpec;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashSet;
@@ -56,9 +58,8 @@ public final class DkimSigningHelper {
     }
 
     /**
-     * Signs each envelope file in the session (replacing it on disk) with every configured
-     * (domain, selector) pair returned by {@link DkimSigningLookup} for the envelope's
-     * sender domain. Idempotent per call: skips when DKIM signing is not enabled, when
+     * Signs each envelope file in the session (replacing it on disk) with every key the
+     * configured {@link DkimKeySource} returns for the envelope's sender domain. Idempotent per call: skips when DKIM signing is not enabled, when
      * no signing key is configured, when the sender domain has no lookup rows, or when
      * the envelope has no file.
      *
@@ -71,10 +72,14 @@ public final class DkimSigningHelper {
         RspamdConfig.DkimSigningConfig signingConfig = rspamdConfig.getDkimSigning();
         if (!signingConfig.isEnabled()) return;
 
-        String keyPathTemplate = signingConfig.getKeyPath();
-        if (keyPathTemplate.isEmpty()) {
+        DkimKeySource keySource;
+        if (DkimSigningConfig.KEY_SOURCE_ROBIN_ADMIN.equals(signingConfig.getKeySource())) {
+            keySource = RobinAdminDkimKeySource.getInstance(signingConfig.getRobinAdmin());
+        } else if (signingConfig.getKeyPath().isEmpty()) {
             log.warn("DKIM signing enabled but keyPath not configured; skipping signing");
             return;
+        } else {
+            keySource = new FileDkimKeySource(signingConfig);
         }
 
         // Resolve signer: plugin override takes precedence over config-based backend selection.
@@ -95,17 +100,23 @@ public final class DkimSigningHelper {
             String senderDomain = extractSenderDomain(envelope.getMail());
             if (senderDomain == null) continue;
 
-            List<String[]> signingOptions;
+            List<SigningKey> signingKeys;
             try {
-                signingOptions = DkimSigningLookup.getInstance(signingConfig).lookup(senderDomain);
-            } catch (SQLException e) {
+                signingKeys = keySource.lookup(senderDomain);
+            } catch (DkimLookupException e) {
+                DkimSigningMetrics.incrementFailure(senderDomain, e.getReason());
+                if (e.getReason() == Reason.KEY_UNAUTHORIZED) {
+                    // Only an administrator can fix it, as a missing key: held, the message would only bounce later.
+                    log.error("Sending without DKIM signatures for sender domain={} (selector unknown),"
+                            + " its keys cannot be looked up: {}", senderDomain, e.getMessage());
+                    continue;
+                }
                 // Sent unsigned, it could fail the domain's DMARC policy; refused, its sender retries it.
-                DkimSigningMetrics.incrementFailure(senderDomain, Reason.LOOKUP_FAILED);
                 throw new IOException("DKIM signing lookup failed for " + senderDomain + ": " + e.getMessage(), e);
             }
-            log.debug("DKIM signing: {} option(s) for domain {}", signingOptions.size(), senderDomain);
+            log.debug("DKIM signing: {} option(s) for domain {}", signingKeys.size(), senderDomain);
 
-            if (signingOptions.isEmpty()) continue;
+            if (signingKeys.isEmpty()) continue;
 
             // Read the email once and sign all domain/selector pairs from the same buffer.
             byte[] emailBytes = Files.readAllBytes(emailFile.toPath());
@@ -115,17 +126,16 @@ public final class DkimSigningHelper {
             // held for it would wait out the retry schedule and bounce. That signature is left out instead.
             List<String> signatures = new ArrayList<>();
             Set<String> signedDomains = new LinkedHashSet<>();
-            for (String[] opt : signingOptions) {
-                String domain = opt[0];
-                String selector = opt[1];
-                String keyPath = keyPathTemplate.replace("$domain", domain).replace("$selector", selector);
+            for (SigningKey signingKey : signingKeys) {
+                String domain = signingKey.domain();
+                String selector = signingKey.selector();
                 String privateKey;
                 try {
-                    privateKey = privateKey(Files.readString(Path.of(keyPath)), signer);
-                } catch (IOException e) {
+                    privateKey = privateKey(signingKey.pem().read(), signer);
+                } catch (IOException | RuntimeException e) {
                     DkimSigningMetrics.incrementFailure(domain, Reason.KEY_MISSING);
-                    log.error("Sending without the DKIM signature of domain={} selector={}, its key at {} is missing,"
-                            + " unreadable or invalid: {}", domain, selector, keyPath, e.getMessage());
+                    log.error("Sending without the DKIM signature of domain={} selector={}, its key from {} is"
+                            + " missing, unreadable or invalid: {}", domain, selector, signingKey.source(), describe(e));
                     continue;
                 }
                 Optional<String> sig;
@@ -150,6 +160,15 @@ public final class DkimSigningHelper {
                 signedDomains.forEach(DkimSigningMetrics::incrementSigned);
             }
         }
+    }
+
+    /**
+     * Describes why a key could not be read, without the key.
+     */
+    private static String describe(Exception e) {
+        if (e instanceof NoSuchFileException) return "no such file";
+        if (e instanceof AccessDeniedException) return "permission denied";
+        return e.getMessage();
     }
 
     /**

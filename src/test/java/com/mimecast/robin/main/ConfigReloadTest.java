@@ -93,6 +93,22 @@ class ConfigReloadTest {
     }
 
     @Test
+    void aRobinAdminKeySourceWithoutItsApiKeyFileRefusesStartup() throws Exception {
+        Path apiKey = directory.resolve("robin_admin_dkim_api_key");
+        Files.writeString(directory.resolve("rspamd.json5"), "{dkimSigning:{enabled:true,keySource:'robin-admin',"
+                + "robinAdmin:{url:'http://admin-backend:3001',apiKeyFile:'" + apiKey.toString().replace('\\', '/')
+                + "'}}}");
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> Config.initServer(directory.resolve("server.json5").toString()));
+        assertTrue(refused.getMessage().contains("robinAdmin.apiKeyFile"), refused.getMessage());
+
+        Files.writeString(apiKey, "secret-api-key\n");
+        Config.initServer(directory.resolve("server.json5").toString());
+        assertEquals("robin-admin", Config.getServer().getRspamd().getDkimSigning().getKeySource());
+    }
+
+    @Test
     void aLookupPoolSettingOutOfBoundsRefusesStartup() throws Exception {
         Files.writeString(directory.resolve("dovecot.json5"), "{authSql:{socketTimeoutSeconds:-1}}");
 
