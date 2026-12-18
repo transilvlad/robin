@@ -85,7 +85,8 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
             if (validateOnStartup) {
                 validateIntegrity();
             }
-        } catch (RuntimeException | AssertionError e) {
+        } catch (Exception | AssertionError e) {
+            // MapDB passes on the serializer's exceptions, checked ones included, undeclared.
             closeAfterFailedValidation();
             String message = "MapDB queue file failed integrity check for " + file.getAbsolutePath()
                     + "; switch backend or rebuild queue file";
@@ -123,7 +124,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
             }
 
             try {
-                QueueItem<T> stored = items.get(item.getUid());
+                QueueItem<T> stored = readItem(item.getUid());
                 if (mutation.isStale(stored)) {
                     stale.add(item.getUid());
                     continue;
@@ -131,7 +132,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
                 switch (mutation.type()) {
                     case ACK -> deleteInternal(item.getUid());
                     case RESCHEDULE -> {
-                        QueueItem<T> existing = items.get(item.getUid());
+                        QueueItem<T> existing = readItem(item.getUid());
                         if (existing != null) {
                             removeIndexes(existing);
                             existing.setPayload(item.getPayload())
@@ -144,7 +145,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
                         }
                     }
                     case DEAD -> {
-                        QueueItem<T> existing = items.get(item.getUid());
+                        QueueItem<T> existing = readItem(item.getUid());
                         if (existing != null) {
                             removeIndexes(existing);
                             if (existing.getState() != QueueItemState.DEAD) {
@@ -159,7 +160,8 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
                         }
                     }
                 }
-            } catch (RuntimeException | AssertionError e) {
+            } catch (Exception | AssertionError e) {
+                // Writing an item reads those stored beside it too; see readItem.
                 quarantineMutation(item.getUid(), String.valueOf(mutation.type()), e);
                 stale.add(item.getUid());
             }
@@ -196,7 +198,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
                     log.warn("Skipping quarantined MapDB queue item during claim: uid={}", uid);
                     continue;
                 }
-                QueueItem<T> item = items.get(uid);
+                QueueItem<T> item = readItem(uid);
                 if (item == null || item.getState() != QueueItemState.READY) {
                     continue;
                 }
@@ -204,7 +206,8 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
                 items.put(uid, item);
                 claimedIndex.put(sortKey(item.getClaimedUntilEpochSeconds(), item.getCreatedAtEpochSeconds(), uid), uid);
                 claimed.add(copyItem(item).holdClaim());
-            } catch (RuntimeException | AssertionError e) {
+            } catch (Exception | AssertionError e) {
+                // Writing an item reads those stored beside it too; see readItem.
                 quarantineMutation(uid, "CLAIM", e);
             }
         }
@@ -217,7 +220,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
         if (uid == null || quarantinedUids.contains(uid)) {
             return null;
         }
-        QueueItem<T> item = items.get(uid);
+        QueueItem<T> item = readItem(uid);
         if (item == null || item.getState() != QueueItemState.READY) {
             return null;
         }
@@ -251,14 +254,19 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
         List<String> claimKeys = new ArrayList<>(claimedIndex.headMap(toKey, true).keySet());
         for (String claimKey : claimKeys) {
             String uid = claimedIndex.remove(claimKey);
-            QueueItem<T> item = items.get(uid);
-            if (item == null || item.getState() != QueueItemState.CLAIMED) {
-                continue;
+            try {
+                QueueItem<T> item = readItem(uid);
+                if (item == null || item.getState() != QueueItemState.CLAIMED) {
+                    continue;
+                }
+                item.readyAt(nowEpochSeconds);
+                items.put(uid, item);
+                readyIndex.put(sortKey(item.getNextAttemptAtEpochSeconds(), item.getCreatedAtEpochSeconds(), uid), uid);
+                released++;
+            } catch (Exception | AssertionError e) {
+                // Writing an item reads those stored beside it too; see readItem.
+                quarantineMutation(uid, "RELEASE", e);
             }
-            item.readyAt(nowEpochSeconds);
-            items.put(uid, item);
-            readyIndex.put(sortKey(item.getNextAttemptAtEpochSeconds(), item.getCreatedAtEpochSeconds(), uid), uid);
-            released++;
         }
         if (released > 0) {
             commit();
@@ -268,7 +276,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
 
     @Override
     public synchronized boolean extendClaim(QueueItem<T> item, long claimUntilEpochSeconds) {
-        QueueItem<T> stored = items.get(item.getUid());
+        QueueItem<T> stored = readItem(item.getUid());
         if (!item.hasHeldClaim() || stored == null || !item.isHeldClaimCurrent(stored)) {
             return false;
         }
@@ -282,7 +290,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
 
     @Override
     public synchronized boolean markDead(String uid, String lastError) {
-        QueueItem<T> item = items.get(uid);
+        QueueItem<T> item = readItem(uid);
         if (item == null) {
             return false;
         }
@@ -329,17 +337,33 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
      */
     private QueueItem<T> getListed(String uid, long createdAtEpochSeconds) {
         try {
-            return items.get(uid);
-        } catch (Exception e) {
-            // MapDB passes on the serializer's exceptions, checked ones included, undeclared.
+            return readItem(uid);
+        } catch (QueuePayloadException e) {
             log.warn("Queue item {} listed without its payload, which cannot be read: {}", uid, e.getMessage());
             return QueueItem.unreadable(uid, createdAtEpochSeconds);
         }
     }
 
+    /**
+     * Reads a stored item. MapDB stores items together in the file, so an item that cannot be read,
+     * as its stored bytes are corrupt or its class changed, makes those stored beside it unreadable
+     * too, and writing any of them fails the same way.
+     *
+     * @return The item, or null when there is none.
+     * @throws QueuePayloadException If it cannot be read.
+     */
+    private QueueItem<T> readItem(String uid) {
+        try {
+            return items.get(uid);
+        } catch (Exception | AssertionError e) {
+            // MapDB passes on the serializer's exceptions, checked ones included, undeclared.
+            throw new QueuePayloadException("Queue item " + uid + " cannot be read: " + e.getMessage(), e);
+        }
+    }
+
     @Override
     public synchronized QueueItem<T> getByUID(String uid) {
-        QueueItem<T> item = items.get(uid);
+        QueueItem<T> item = readItem(uid);
         return item == null ? null : copyItem(item);
     }
 
@@ -479,22 +503,14 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     private void validateIntegrity() {
-        try {
-            items.sizeLong();
-            createdIndex.sizeLong();
-            readyIndex.sizeLong();
-            claimedIndex.sizeLong();
-            deadCount.get();
-            validateIndex(createdIndex, "created");
-            validateIndex(readyIndex, "ready");
-            validateIndex(claimedIndex, "claimed");
-        } catch (RuntimeException | AssertionError e) {
-            closeAfterFailedValidation();
-            String message = "MapDB queue file failed integrity check for " + file.getAbsolutePath()
-                    + "; switch backend or rebuild queue file";
-            log.error(message, e);
-            throw new IllegalStateException(message, e);
-        }
+        items.sizeLong();
+        createdIndex.sizeLong();
+        readyIndex.sizeLong();
+        claimedIndex.sizeLong();
+        deadCount.get();
+        validateIndex(createdIndex, "created");
+        validateIndex(readyIndex, "ready");
+        validateIndex(claimedIndex, "claimed");
     }
 
     private void validateIndex(BTreeMap<String, String> index, String name) {
@@ -509,7 +525,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
             }
             String uid = index.get(key);
             if (uid != null) {
-                items.get(uid);
+                readItem(uid);
             }
             checked++;
         }

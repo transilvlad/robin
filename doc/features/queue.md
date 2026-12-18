@@ -156,7 +156,10 @@ a node that can read it, such as one upgraded, delivers it. With Redis, so is
 an item whose queue fields, such as its retry count, were changed to values
 that do not parse; it is listed with the fields that can be read. With MapDB,
 an item that cannot be read is listed by its UID and creation time, and so are
-the items stored beside it in the file, which cannot be read either.
+the items stored beside it in the file, which cannot be read either. Claims
+leave these items out, without failing the others, and skip them until the node
+restarts. A node whose startup check of the file reads one fails to start, asking
+for the queue file to be rebuilt.
 
 When a node stops, it first stops accepting SMTP connections and waits up to
 `smtpShutdownGraceSeconds` (default `10`, in `server.json5`) for the sessions

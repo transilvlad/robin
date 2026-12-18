@@ -3,6 +3,7 @@ package com.mimecast.robin.queue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InvalidObjectException;
 import java.io.NotSerializableException;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -121,6 +123,50 @@ class MapDBQueueDatabaseIntegrityTest {
         } finally {
             database.close();
         }
+    }
+
+    @Test
+    void aClaimQuarantinesTheItemsThatCannotBeReadAndClaimsTheOthers() {
+        File queueFile = tempDir.resolve("claim-unreadable.db").toFile();
+        MapDBQueueDatabase<Payload> database = new MapDBQueueDatabase<>(queueFile, 1);
+        database.initialize();
+        for (int i = 0; i < 100; i++) {
+            database.enqueue(QueueItem.restore(String.format("item-%03d", i), 100 + i, new Payload()).readyAt(1));
+        }
+        Payload corrupt = new Payload();
+        corrupt.unreadable = true;
+        database.enqueue(QueueItem.restore("unreadable", 200, corrupt).readyAt(1));
+        database.close();
+
+        // Started again without reading the items first, as with startup validation turned off.
+        database = new MapDBQueueDatabase<>(queueFile, 1, false, 0);
+        database.initialize();
+        try {
+            List<String> claimed = database.claimReady(200, 2, "consumer", 1000).stream().map(QueueItem::getUid).toList();
+
+            assertFalse(claimed.contains("unreadable"));
+            // Those stored beside it in the file cannot be read either; the rest are claimed.
+            assertTrue(claimed.size() >= 50, "Claimed " + claimed.size());
+            assertEquals(List.of(), database.claimReady(200, 2, "consumer", 1000), "Quarantined, not claimed again");
+            assertEquals(claimed.size(), database.releaseExpiredClaims(1001));
+        } finally {
+            database.close();
+        }
+    }
+
+    @Test
+    void initializeFailsClearlyWhenAnItemCannotBeRead() {
+        Path queueFile = tempDir.resolve("startup-unreadable.db");
+        MapDBQueueDatabase<Payload> database = new MapDBQueueDatabase<>(queueFile.toFile(), 1);
+        database.initialize();
+        Payload corrupt = new Payload();
+        corrupt.unreadable = true;
+        database.enqueue(QueueItem.restore("unreadable", 100, corrupt).readyAt(1));
+        database.close();
+
+        MapDBQueueDatabase<Payload> reopened = new MapDBQueueDatabase<>(queueFile.toFile(), 1);
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, reopened::initialize);
+        assertTrue(thrown.getMessage().contains("switch backend or rebuild queue file"), thrown.getMessage());
     }
 
     @Test
