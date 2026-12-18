@@ -414,9 +414,10 @@ walks through it for the suite:
 
 Rows with no owner were created before node ownership or by a node without an
 ID, and any node may claim them. Nodes running a release without node ownership
-ignore `owner_node` and claim every row, so upgrade every node before setting
-`nodeId` on any of them. Before adding a second node, give the existing
-rows to the node that holds their files, once it has its `nodeId`:
+ignore `owner_node` and claim every row, so upgrade every node before giving
+any of them a node ID, through `ROBIN_NODE_ID` or `nodeId`. Before adding a
+second node, give the existing rows to the node that holds their files, once it
+has its node ID:
 
 ```bash
 curl -s -X POST -H "Content-Type: application/json" \
