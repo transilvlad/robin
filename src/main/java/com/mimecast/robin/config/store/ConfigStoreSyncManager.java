@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.google.gson.stream.JsonReader;
+import com.mimecast.robin.db.SharedDataSource;
 import com.mimecast.robin.util.Magic;
 import com.mimecast.robin.util.PathUtils;
 import com.zaxxer.hikari.HikariConfig;
@@ -78,6 +79,10 @@ public final class ConfigStoreSyncManager {
     private static final String DEFAULT_SERVER_ID = "default";
 
     private static final String SYNC_RECORD = ".robin-config-sync.json";
+
+    // How long a synchronization waits for a store connection, and for the store to answer a statement.
+    private static final long CONNECTION_TIMEOUT_MILLIS = 5000L;
+    private static final int SOCKET_TIMEOUT_SECONDS = 30;
 
     private static final Set<String> CRITICAL_FILES = Set.of(
             "server.json5",
@@ -206,14 +211,21 @@ public final class ConfigStoreSyncManager {
     }
 
     private static HikariDataSource createDataSource(ConfigStoreConfig cfg) {
-        HikariConfig hikari = new HikariConfig();
-        hikari.setJdbcUrl(cfg.jdbcUrl());
-        hikari.setUsername(cfg.username());
-        hikari.setPassword(cfg.password());
-        hikari.setMaximumPoolSize(cfg.maxPoolSize());
-        hikari.setMinimumIdle(1);
-        hikari.setPoolName("robin-config-store");
-        return new HikariDataSource(hikari);
+        return new HikariDataSource(poolConfig(cfg));
+    }
+
+    /**
+     * Builds the store's pool configuration.
+     * <p>A store that does not answer fails the synchronization within {@link #CONNECTION_TIMEOUT_MILLIS} and
+     * {@link #SOCKET_TIMEOUT_SECONDS}, rather than hold startup, or a reload, before it falls back to the last
+     * synchronized configuration.
+     *
+     * @param cfg Store configuration.
+     * @return Pool configuration.
+     */
+    static HikariConfig poolConfig(ConfigStoreConfig cfg) {
+        return SharedDataSource.poolConfig("robin-config-store", cfg.jdbcUrl(), cfg.username(), cfg.password(),
+                cfg.maxPoolSize(), CONNECTION_TIMEOUT_MILLIS, 1, SOCKET_TIMEOUT_SECONDS);
     }
 
     private static void ensureSchema(Connection c, String tableName) throws SQLException {

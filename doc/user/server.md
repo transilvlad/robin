@@ -190,6 +190,7 @@ If `cfg/config.json5` is enabled, Robin will sync `*.json5` files in the configu
 - Each successful sync is recorded in `.robin-config-sync.json` in the configuration directory, with the `jdbcUrl`, `tableName` and `serverId` it came from.
 - With `required: true`, Robin never starts on files that did not come from the store. If the sync fails, it starts from the files of the last sync recorded for the same store, so a node restarted while the database is down runs the configuration it had before. With no such record, for example on its first start, it does not start.
     - The status then shows `lastError`, and `lastSuccessEpochMillis` gives the time of the sync the node started from.
+- A store that does not answer fails the sync rather than hold startup or a reload: a sync waits up to 5 seconds for a connection and 30 seconds for each statement.
 
 You can inspect the last sync attempt via:
 
