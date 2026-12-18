@@ -34,6 +34,29 @@ class RelayQueueServiceTest {
     }
 
     @Test
+    void dispatcherErrorsInARowAreWaitedOutLongerAndTracedOnce() {
+        RelayQueueService.DispatchErrors errors = new RelayQueueService.DispatchErrors();
+        RuntimeException down = new IllegalStateException("queue database down");
+        List<Long> waits = new ArrayList<>();
+        List<LogEvent> logged = eventsLogged(Level.ERROR, () -> {
+            for (int error = 0; error < 7; error++) {
+                waits.add(errors.failed(down));
+            }
+        });
+        long first = RelayQueueService.getDispatchIdleMaxMillis();
+        assertEquals(List.of(first, first * 2, first * 4, first * 8, first * 16,
+                        Math.min(first * 32, RelayQueueService.DISPATCH_ERROR_MAX_MILLIS),
+                        RelayQueueService.DISPATCH_ERROR_MAX_MILLIS), waits,
+                "A queue failing at once is not tried hundreds of times a second");
+        assertEquals(7, logged.size());
+        assertEquals(1, logged.stream().filter(event -> event.getThrown() != null).count(),
+                "The stack trace is logged once while the errors go on");
+
+        errors.succeeded();
+        assertEquals(first, errors.failed(down), "A dispatch without error ends the errors in a row");
+    }
+
+    @Test
     void aMissingNodeIdIsWarnedOnceWhenOtherNodesComeToOwnRows() {
         AtomicReference<Boolean> owned = new AtomicReference<>(false);
         PersistentQueue<RelaySession> queue = new PersistentQueue<>(sqlQueue(null, owned));
@@ -159,20 +182,24 @@ class RelayQueueServiceTest {
     }
 
     private static List<String> warningsLogged(Runnable action) {
+        return eventsLogged(Level.WARN, action).stream().map(event -> event.getMessage().getFormattedMessage()).toList();
+    }
+
+    private static List<LogEvent> eventsLogged(Level level, Runnable action) {
         Logger logger = (Logger) LogManager.getLogger(RelayQueueService.class);
-        List<String> warnings = new ArrayList<>();
+        List<LogEvent> events = new ArrayList<>();
         AbstractAppender appender = new AbstractAppender("relay-queue-service-test", null, null, true, Property.EMPTY_ARRAY) {
             @Override
             public void append(LogEvent event) {
-                if (event.getLevel().isMoreSpecificThan(Level.WARN)) {
-                    warnings.add(event.getMessage().getFormattedMessage());
+                if (event.getLevel().isMoreSpecificThan(level)) {
+                    events.add(event.toImmutable());
                 }
             }
         };
         Level previousLevel = logger.getLevel();
         appender.start();
         logger.addAppender(appender);
-        logger.setLevel(Level.WARN);
+        logger.setLevel(level);
         try {
             action.run();
         } finally {
@@ -180,6 +207,6 @@ class RelayQueueServiceTest {
             logger.setLevel(previousLevel);
             appender.stop();
         }
-        return warnings;
+        return events;
     }
 }

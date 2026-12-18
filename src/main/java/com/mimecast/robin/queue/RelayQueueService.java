@@ -63,6 +63,8 @@ public class RelayQueueService {
     static final long IDLE_OWNER_SECONDS = 900L;
     private static final long DISPATCH_IDLE_MIN_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMinMillis", 5L);
     private static final long DISPATCH_IDLE_MAX_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMaxMillis", 250L);
+    // Longest wait after dispatcher errors in a row.
+    static final long DISPATCH_ERROR_MAX_MILLIS = 5000L;
     private static final int OUTCOME_BATCH_SIZE = Math.toIntExact(
             Config.getServer().getQueue().getLongProperty("outcomeBatchSize", (long) Math.max(1, WORKER_THREADS))
     );
@@ -196,6 +198,7 @@ public class RelayQueueService {
         QueueMutationBatch.Builder<RelaySession> mutationBuilder = QueueMutationBatch.builder();
         List<PendingCleanup> pendingCleanupPaths = new ArrayList<>();
         CommitFailures commitFailures = new CommitFailures();
+        DispatchErrors errors = new DispatchErrors();
         int runningTasks = 0;
         long oldestPendingOutcomeMillis = 0L;
         long lastClaimRenewMillis = 0L;
@@ -270,6 +273,7 @@ public class RelayQueueService {
                     }
                 }
 
+                errors.succeeded();
                 if (progress) {
                     idleBackoffMillis = DISPATCH_IDLE_MIN_MILLIS;
                     currentDispatchIdleMillis = idleBackoffMillis;
@@ -283,7 +287,7 @@ public class RelayQueueService {
                 sleepQuietly(idleBackoffMillis);
                 idleBackoffMillis = Math.min(DISPATCH_IDLE_MAX_MILLIS, Math.max(DISPATCH_IDLE_MIN_MILLIS, idleBackoffMillis * 2));
             } catch (Exception e) {
-                log.error("RelayQueueService dispatcher error: {}", e.getMessage(), e);
+                currentDispatchIdleMillis = errors.failed(e);
                 sleepQuietly(currentDispatchIdleMillis);
             }
         }
@@ -355,6 +359,10 @@ public class RelayQueueService {
                     RelayQueueWorkResult result = dequeue.processClaimedItem(item, Instant.now().getEpochSecond());
                     acquired.record(result, Instant.now().getEpochSecond());
                     return result;
+                } catch (RuntimeException e) {
+                    // Not thrown to the dispatcher, which backs off on errors as for a queue that fails.
+                    log.error("Queue delivery failed, tried again once its claim expires: uid={}", item.getUid(), e);
+                    return null;
                 } finally {
                     DELIVERING.remove(item.getUid(), delivery);
                 }
@@ -965,6 +973,45 @@ public class RelayQueueService {
         }
 
         private record AloneFailures(int count, long sinceMillis) {
+        }
+    }
+
+    /**
+     * Dispatcher errors in a row, after each of which the dispatcher waits twice as long as after the
+     * last, up to {@value #DISPATCH_ERROR_MAX_MILLIS} ms: a queue that fails at once, as one that is
+     * down or read-only, is otherwise tried, and its failure logged, hundreds of times a second. The
+     * first error in a row is logged with its stack trace, the others without.
+     */
+    static final class DispatchErrors {
+        // Wait after the last error, 0 once the dispatcher works.
+        private long backoffMillis;
+
+        /**
+         * Logs an error.
+         *
+         * @return How long to wait before dispatching again.
+         */
+        long failed(Exception e) {
+            boolean first = backoffMillis == 0L;
+            backoffMillis = Math.min(DISPATCH_ERROR_MAX_MILLIS, Math.max(DISPATCH_IDLE_MAX_MILLIS, backoffMillis * 2));
+            if (first) {
+                log.error("RelayQueueService dispatcher error, dispatching again in {} ms: {}", backoffMillis,
+                        e.getMessage(), e);
+            } else {
+                log.error("RelayQueueService dispatcher error, dispatching again in {} ms: {}", backoffMillis,
+                        e.getMessage());
+            }
+            return backoffMillis;
+        }
+
+        /**
+         * Notes a dispatch without error, which ends the errors in a row.
+         */
+        void succeeded() {
+            if (backoffMillis > 0L) {
+                backoffMillis = 0L;
+                log.info("RelayQueueService dispatcher works again");
+            }
         }
     }
 

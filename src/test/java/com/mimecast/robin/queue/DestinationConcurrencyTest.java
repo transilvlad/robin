@@ -761,7 +761,9 @@ class DestinationConcurrencyTest {
                     item("mx", "hot.example"), 1000, 0).isEmpty());
             var result = completion.poll(5, TimeUnit.SECONDS);
             assertNotNull(result);
-            assertThrows(java.util.concurrent.ExecutionException.class, result::get);
+            // No outcome, so its claim is left to expire; an exception here has the dispatcher back off,
+            // as it does while the queue fails.
+            assertNull(result.get());
             assertEquals(0, limits.activeDestinations());
         }
     }
