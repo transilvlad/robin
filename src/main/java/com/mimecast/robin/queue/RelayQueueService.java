@@ -41,7 +41,7 @@ public class RelayQueueService {
     private static final int HOUSEKEEPING_INTERVAL_SECONDS = Math.toIntExact(
             Config.getServer().getQueue().getLongProperty("housekeepingIntervalSeconds", 30L)
     );
-    private static final boolean FILE_SWEEP = Config.getServer().getQueue().getBooleanProperty("fileSweep", true);
+    private static final boolean FILE_SWEEP = QueueFileSweep.isEnabled();
     private static final int MAX_CLAIM_BATCH = Math.toIntExact(
             Config.getServer().getQueue().getLongProperty("maxClaimBatch", 10L)
     );
@@ -130,6 +130,7 @@ public class RelayQueueService {
         log.info("Destination concurrency: maxConcurrentPerDestination={}, destinationDeferSeconds={}",
                 Config.getServer().getQueue().getLongProperty("maxConcurrentPerDestination", 0L),
                 Config.getServer().getQueue().getLongProperty("destinationDeferSeconds", 5L));
+        QueueFileSweep.logSetting();
 
         Runnable housekeepingTask = () -> {
             long started = Instant.now().getEpochSecond();

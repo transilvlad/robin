@@ -1,5 +1,6 @@
 package com.mimecast.robin.queue;
 
+import com.mimecast.robin.config.BasicConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -11,6 +12,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -130,6 +132,13 @@ class QueueFileSweepTest {
         assertEquals(1, QueueFileSweep.sweep(queueDir, queue, LATER));
         assertFalse(Files.exists(unqueued));
         assertTrue(Files.exists(queuedFile));
+    }
+
+    @Test
+    void isOffUnlessEnabled() {
+        assertFalse(QueueFileSweep.isEnabled(new BasicConfig(Map.of())),
+                "Upgrades and backend changes do not remove the files of another queue unasked");
+        assertTrue(QueueFileSweep.isEnabled(new BasicConfig(Map.of("fileSweep", true))));
     }
 
     private Path file(String name) throws Exception {

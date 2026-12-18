@@ -541,7 +541,7 @@ Robin checks available disk space before MapDB startup, during queue housekeepin
 |--------|------|---------|-------------|
 | `diskSafety.enabled` | Boolean | `true` | Enable disk-space checks for message storage and MapDB queue paths |
 | `diskSafety.minUsableBytes` | Integer | `1073741824` | Minimum usable bytes required before accepting durable writes |
-| `fileSweep` | Boolean | `true` | Hourly removal of queue folder files that no queue item refers to, a day after they were written |
+| `fileSweep` | Boolean | `false` | Hourly removal of queue folder files that no queue item refers to, a day after they were written |
 
 ### Queue Unavailable
 
@@ -555,7 +555,9 @@ When the queue could not be reached at all, the queue files written for the mess
 
 Bots act on a message only once the queue took it. A copy already saved to a local mailbox through Dovecot or Stalwart, such as the Sent folder copy of outbound mail, is not undone, and nor are the retries queued for mailboxes that did not take it: local mailboxes are saved to before the message is queued, after its scans, and a mailbox delivery cannot be taken back. The sender's retry then saves that copy again; a duplicate is preferred to losing the part that was not queued.
 
-Files kept for an item the database never applied would stay on disk. Each hour, the queue removes the files in `<storage.path>/queue/` that no queue item refers to, once a day has passed since they were written or linked; younger files may belong to an item still being added. An item in any state, owned by any node, keeps its files, and nothing is removed while the queue cannot say which items exist, nor while it holds no items waiting for delivery: a new, replaced or wrongly configured queue database holds none either. This also removes the files of an item an administrator deleted through another node, and the temporary files of DKIM signing that a stopped node left behind. Set `fileSweep: false` if another queue keeps files in the same storage path.
+Files kept for an item the database never applied would stay on disk. With `fileSweep: true`, each hour the queue removes the files in `<storage.path>/queue/` that no queue item refers to, once a day has passed since they were written or linked; younger files may belong to an item still being added. An item in any state, owned by any node, keeps its files, and nothing is removed while the queue cannot say which items exist, nor while it holds no items waiting for delivery: a new, replaced or wrongly configured queue database holds none either. This also removes the files of an item an administrator deleted through another node, and the temporary files of DKIM signing that a stopped node left behind.
+
+The sweep is off by default, as it would remove the files of any other queue keeping files in the same storage path: another node's or deployment's queue sharing the path, or the queue used before the queue backend was changed, whose items the new queue does not know. Enable it once this node's queue is the only one keeping files in `<storage.path>/queue/`, and after the items of a previous backend were delivered or moved. Each node logs at startup whether the sweep is on and which folder it sweeps. The suite enables it, as each of its nodes keeps its own store and one queue.
 
 ### Retry Configuration
 

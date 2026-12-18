@@ -55,8 +55,9 @@
 
   // Hourly removal of files in <storage.path>/queue that no queue item refers to, a day after they
   // were written, such as those kept when the queue database stopped answering while mail was
-  // queued. Leave enabled unless another queue keeps files in the same storage path.
-  fileSweep: true,
+  // queued (default: false). Enable only when this queue is the only one keeping files in the
+  // storage path: the files of another queue, or of the one used before a backend change, would go.
+  fileSweep: false,
 
   // MapDB backend configuration.
   // MapDB is enabled by default for file-based queue persistence.

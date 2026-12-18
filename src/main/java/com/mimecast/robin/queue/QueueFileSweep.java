@@ -1,5 +1,6 @@
 package com.mimecast.robin.queue;
 
+import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.main.Config;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -33,7 +34,9 @@ import java.util.regex.Pattern;
  * owned by any node, keeps its files, and nothing is removed while the queue cannot say which
  * items exist, nor while it holds no items waiting for delivery: a new, replaced or wrongly
  * configured queue database holds none either, and would have every file removed.
- * <p>The queue must be the only one keeping files in this storage path.
+ * <p>The queue must be the only one keeping files in this storage path: the files of another
+ * queue, as one sharing the path or the one used before the queue backend was changed, would be
+ * removed. So the sweep is off unless {@code queue.fileSweep} is set.
  */
 public final class QueueFileSweep {
     private static final Logger log = LogManager.getLogger(QueueFileSweep.class);
@@ -64,6 +67,31 @@ public final class QueueFileSweep {
     }
 
     /**
+     * Whether {@code queue.fileSweep} is set, off by default.
+     */
+    public static boolean isEnabled() {
+        return isEnabled(Config.getServer().getQueue());
+    }
+
+    static boolean isEnabled(BasicConfig queueConfig) {
+        return queueConfig.getBooleanProperty("fileSweep", false);
+    }
+
+    /**
+     * Logs whether this node's queue folder is swept, so an administrator learns at startup which
+     * folder the sweep removes files from.
+     */
+    public static void logSetting() {
+        if (isEnabled()) {
+            log.info("Queue file sweep on: files in {} that no queue item refers to are removed {} hours after "
+                    + "they were written; no other queue may keep files there", queueDir(), MIN_AGE.toHours());
+        } else {
+            log.info("Queue file sweep off: files in {} that no queue item refers to are kept; set fileSweep "
+                    + "once this queue is the only one keeping files there", queueDir());
+        }
+    }
+
+    /**
      * Sweeps this node's queue folder.
      *
      * @param queue Queue whose items keep their files.
@@ -71,8 +99,14 @@ public final class QueueFileSweep {
      * @return Number of files removed.
      */
     public static int sweep(PersistentQueue<?> queue, Instant now) {
-        String storagePath = Config.getServer().getStorage().getStringProperty("path", "/tmp/store");
-        return sweep(Paths.get(storagePath, "queue"), queue, now);
+        return sweep(queueDir(), queue, now);
+    }
+
+    /**
+     * This node's queue folder.
+     */
+    private static Path queueDir() {
+        return Paths.get(Config.getServer().getStorage().getStringProperty("path", "/tmp/store"), "queue");
     }
 
     /**

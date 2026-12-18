@@ -9,6 +9,8 @@
   shutdownGraceSeconds: 30,
   // Empty here; each node's name goes in its configuration store override (suite-operations.md).
   nodeId: "",
+  // Each node keeps its own store and one queue, so no other queue's files are in its queue folder.
+  fileSweep: true,
   retry: {
     totalRetries: 168,
     firstWaitMinutes: 5,
