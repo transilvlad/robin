@@ -366,7 +366,10 @@ done. On a large table, as when an upgrade adds an index, a build can take
 minutes: allow for it in the health check and in the time the service manager
 gives the node to start, as a node stopped during a build starts it over at its
 next start. To start without waiting, build the indexes before upgrading, with
-the queue table's name in place of `queue`; startup then finds them:
+the queue table's name in place of `queue`; startup then finds them. A name
+longer than the database takes, 63 characters on PostgreSQL and 64 on MariaDB,
+keeps as much of the table's name as fits, then a hash of the whole name: take
+it from the startup log, which names each index it builds.
 
 ```sql
 -- PostgreSQL
@@ -475,7 +478,8 @@ own: `GET /client/queue/info` returns it as `queueId`, and the
 
 - MariaDB and PostgreSQL keep it in a `<tableName>_info` table, which Robin
   creates next to the queue table the first time it is asked for the ID. Nodes
-  starting together store one ID between them.
+  starting together store one ID between them. Its name is shortened as the
+  index names are, when it would be too long.
 - Redis keeps it under `<queueKey>:id`, and MapDB in its queue file.
 - The in-memory queue gets a new ID each time it starts.
 

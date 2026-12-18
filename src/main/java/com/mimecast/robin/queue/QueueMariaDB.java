@@ -86,6 +86,11 @@ public class QueueMariaDB<T extends Serializable> extends SQLQueueDatabase<T> {
     }
 
     @Override
+    protected int maxIdentifierLength() {
+        return 64;
+    }
+
+    @Override
     protected boolean hasIndex(Connection connection, String index) throws SQLException {
         String sql = "SELECT 1 FROM information_schema.STATISTICS"
                 + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1";

@@ -17,7 +17,9 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
@@ -135,6 +137,63 @@ class SqlQueueSchemaLockIntegrationTest {
         Assumptions.assumeTrue(jdbcUrl != null, "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
         assertLogsTheBuildOfEachMissingIndex(jdbcUrl, table -> new QueueMariaDB<>(new SQLQueueDatabase.DBConfig(jdbcUrl,
                 "robin", "robin", table, 1)));
+    }
+
+    @Test
+    void postgresKeepsEveryIndexOfATableWithALongName() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
+        assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
+        assertEveryIndexOfATableWithALongNameIsKept(jdbcUrl, 63,
+                "SELECT indexname FROM pg_indexes WHERE tablename = ?",
+                table -> new QueuePgSQL<>(new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, 1)));
+    }
+
+    @Test
+    void mariaDbKeepsEveryIndexOfATableWithALongName() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.mariadbJdbcUrl");
+        Assumptions.assumeTrue(jdbcUrl != null, "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
+        assertEveryIndexOfATableWithALongNameIsKept(jdbcUrl, 64,
+                "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+                table -> new QueueMariaDB<>(new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, 1)));
+    }
+
+    /**
+     * A table name too long to name its indexes and info table after it in full still gets each of
+     * them: MariaDB refuses such names, and PostgreSQL cuts them short, giving two indexes one name.
+     */
+    private static void assertEveryIndexOfATableWithALongNameIsKept(String jdbcUrl, int maxLength, String indexNamesSql,
+                                                                    Function<String, SQLQueueDatabase<String>> open)
+            throws Exception {
+        String table = ("queue_long_" + UUID.randomUUID().toString().replace("-", "") + "_" + "x".repeat(60))
+                .substring(0, 60);
+        SQLQueueDatabase<String> queue = open.apply(table);
+        try {
+            queue.initialize();
+            Set<String> indexes = queue.getCreateIndexSQL().keySet();
+            assertEquals(queue instanceof QueuePgSQL ? 6 : 5, indexes.size(), "Each index has its own name");
+            indexes.forEach(index -> assertTrue(index.length() <= maxLength, index));
+
+            Set<String> built = new HashSet<>();
+            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 var statement = connection.prepareStatement(indexNamesSql)) {
+                statement.setString(1, table);
+                try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) {
+                        built.add(result.getString(1));
+                    }
+                }
+            }
+            assertTrue(built.containsAll(indexes), "Built " + built + ", not all of " + indexes);
+            assertNotNull(queue.getQueueId(), "Its info table is created");
+
+            long now = System.currentTimeMillis() / 1000;
+            queue.enqueue(QueueItem.restore("queued", 1, "payload").readyAt(1));
+            assertEquals(1, queue.claimReady(10, now, "node-a", now + 60).size());
+        } finally {
+            queue.close();
+            drop(jdbcUrl, table);
+            drop(jdbcUrl, queue.tableObjectName("_info"));
+        }
     }
 
     /**

@@ -15,7 +15,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * PostgreSQL implementation of QueueDatabase.
@@ -91,8 +94,10 @@ public class QueuePgSQL<T extends Serializable> extends SQLQueueDatabase<T> {
                 }
             }
         }
+        Set<String> queueIndexes = getCreateIndexSQL().keySet().stream()
+                .map(index -> index.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
         for (String index : invalid) {
-            if (index.startsWith(tableName + "_") && index.endsWith("_idx")) {
+            if (queueIndexes.contains(index)) {
                 try (Statement statement = connection.createStatement()) {
                     statement.execute("DROP INDEX CONCURRENTLY IF EXISTS " + index);
                     log.info("Dropped invalid queue index {} to build it again", index);

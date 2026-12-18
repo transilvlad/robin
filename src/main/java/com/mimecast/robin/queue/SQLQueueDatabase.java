@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -179,8 +180,46 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
      * @param definition Indexed columns, and any condition.
      */
     protected void putIndex(Map<String, String> indexes, String name, String definition) {
-        String index = tableName + "_" + name + "_idx";
+        String index = tableObjectName("_" + name + "_idx");
         indexes.put(index, "CREATE INDEX IF NOT EXISTS " + index + " ON " + tableName + " " + definition);
+    }
+
+    /**
+     * Gets the longest identifier, such as an index name, the database takes. PostgreSQL takes 63
+     * characters, cutting longer ones short; backends taking more, as MariaDB does, override this.
+     */
+    protected int maxIdentifierLength() {
+        return 63;
+    }
+
+    /**
+     * Names a database object for the table, {@code <tableName><suffix>}, so that it fits the
+     * database's identifier length; see {@link #objectName(String, String, int)}.
+     *
+     * @param suffix Text after the table name, such as {@code _info}.
+     */
+    protected String tableObjectName(String suffix) {
+        return objectName(tableName, suffix, maxIdentifierLength());
+    }
+
+    /**
+     * Names a database object {@code <prefix><suffix>}, unchanged when it fits. A longer name, which
+     * MariaDB refuses and PostgreSQL cuts short, possibly to the name of another object, instead keeps
+     * as much of the prefix as fits, then a hash of the whole name, then the suffix: it stays distinct,
+     * and the same at every start.
+     *
+     * @param prefix    Name to shorten as needed, such as the table name.
+     * @param suffix    Text kept whole after it, such as {@code _info}.
+     * @param maxLength Longest identifier the database takes.
+     */
+    static String objectName(String prefix, String suffix, int maxLength) {
+        String name = prefix + suffix;
+        if (name.length() <= maxLength) {
+            return name;
+        }
+        // String.hashCode is specified, so it is the same on every node and release.
+        String hash = "_" + HexFormat.of().toHexDigits(name.hashCode());
+        return prefix.substring(0, maxLength - hash.length() - suffix.length()) + hash + suffix;
     }
 
     /**
@@ -973,7 +1012,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     private String infoTable() {
-        return tableName + "_info";
+        return tableObjectName("_info");
     }
 
     /**
