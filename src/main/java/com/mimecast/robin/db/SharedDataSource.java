@@ -26,7 +26,20 @@ public final class SharedDataSource {
         // static utility
     }
 
+    /**
+     * Gets or creates the shared pool of the authSql database.
+     * <p>The pool starts without connecting, so while the database is down each caller waits for a
+     * connection only up to the connection timeout, on its own, rather than behind the others' attempts
+     * to create the pool. Startup checks the database itself when SQL authentication requires it.
+     * <p>The authSql settings are read only to create the pool, not on every call.
+     *
+     * @return Shared pool.
+     */
     public static synchronized HikariDataSource getDataSource() {
+        HikariDataSource existing = DATA_SOURCES.get(DEFAULT_POOL);
+        if (existing != null) {
+            return existing;
+        }
         var dovecot = Config.getServer().getDovecot();
         return getDataSource(
                 DEFAULT_POOL,
@@ -35,7 +48,7 @@ public final class SharedDataSource {
                 dovecot.getAuthSqlPassword(),
                 dovecot.getAuthSqlMaxPoolSize(),
                 dovecot.getAuthSqlConnectionTimeoutMillis(),
-                1,
+                -1,
                 Math.toIntExact(dovecot.getAuthSqlSocketTimeoutSeconds())
         );
     }
