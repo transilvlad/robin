@@ -1,5 +1,10 @@
 package com.mimecast.robin.queue;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -13,6 +18,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -25,7 +31,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * A node starting while other nodes use the queue table waits only so long for the locks its
- * schema changes take, and on PostgreSQL builds missing indexes without holding back writes.
+ * schema changes take, and on PostgreSQL builds missing indexes without holding back writes. It logs
+ * the build of each missing index, which holds up its start.
  * <p>Run alone: a PostgreSQL index build also waits for other tests' open transactions.
  */
 @Tag("integration")
@@ -112,6 +119,86 @@ class SqlQueueSchemaLockIntegrationTest {
             starting.shutdownNow();
             drop(jdbcUrl, table);
         }
+    }
+
+    @Test
+    void postgresLogsTheBuildOfEachMissingIndex() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
+        assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
+        assertLogsTheBuildOfEachMissingIndex(jdbcUrl, table -> new QueuePgSQL<>(new SQLQueueDatabase.DBConfig(jdbcUrl,
+                "robin", "robin", table, 1)));
+    }
+
+    @Test
+    void mariaDbLogsTheBuildOfEachMissingIndex() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.mariadbJdbcUrl");
+        Assumptions.assumeTrue(jdbcUrl != null, "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
+        assertLogsTheBuildOfEachMissingIndex(jdbcUrl, table -> new QueueMariaDB<>(new SQLQueueDatabase.DBConfig(jdbcUrl,
+                "robin", "robin", table, 1)));
+    }
+
+    /**
+     * An upgrade adding an index to a large table holds up startup while it is built, so each build is
+     * logged as it starts and once it is done.
+     */
+    private static void assertLogsTheBuildOfEachMissingIndex(String jdbcUrl,
+                                                             Function<String, SQLQueueDatabase<String>> open)
+            throws Exception {
+        String table = "queue_index_test_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String index = table + "_owner_due_idx";
+        try {
+            List<String> logged = infoLogged(table, () -> start(open.apply(table)));
+            assertTrue(logged.contains("Building queue index " + index
+                    + "; the node starts once it is built, which takes a while on a large table"), logged.toString());
+            assertTrue(logged.stream().anyMatch(line -> line.matches("Built queue index " + index + " in \\d+ ms")),
+                    logged.toString());
+
+            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 var statement = connection.createStatement()) {
+                statement.execute(jdbcUrl.startsWith("jdbc:mariadb:") ? "DROP INDEX " + index + " ON " + table
+                        : "DROP INDEX " + index);
+            }
+            logged = infoLogged(table, () -> start(open.apply(table)));
+            assertEquals(2, logged.size(), "Only the missing index is built: " + logged);
+            assertTrue(logged.getFirst().startsWith("Building queue index " + index + ";"), logged.toString());
+        } finally {
+            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 var statement = connection.createStatement()) {
+                statement.execute("DROP TABLE IF EXISTS " + table);
+            }
+        }
+    }
+
+    private static void start(SQLQueueDatabase<String> queue) {
+        queue.initialize();
+        queue.close();
+    }
+
+    /**
+     * Gets the queue's messages about indexes of the given table logged while the action runs.
+     */
+    private static List<String> infoLogged(String table, Runnable action) {
+        Logger logger = (Logger) LogManager.getLogger(SQLQueueDatabase.class);
+        List<String> logged = new CopyOnWriteArrayList<>();
+        AbstractAppender appender = new AbstractAppender("sql-queue-startup-test-" + table, null, null, true,
+                Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                String message = event.getMessage().getFormattedMessage();
+                if (message.contains("queue index " + table + "_")) {
+                    logged.add(message);
+                }
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            logger.removeAppender(appender);
+            appender.stop();
+        }
+        return logged;
     }
 
     private static void assertAddingTheOwnerColumnGivesUp(String jdbcUrl, String id, String blob,

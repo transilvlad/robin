@@ -357,6 +357,22 @@ for example by the container restarting. PostgreSQL builds missing indexes
 concurrently, without blocking writes; a build that gives up is logged, and its
 index is dropped and built again at the next start.
 
+A node builds the indexes its table is missing before it serves, as its claims
+read the queue through them, and logs each build as it starts and when it is
+done. On a large table, as when an upgrade adds an index, a build can take
+minutes: allow for it in the health check and in the time the service manager
+gives the node to start, as a node stopped during a build starts it over at its
+next start. To start without waiting, build the indexes before upgrading, with
+the queue table's name in place of `queue`; startup then finds them:
+
+```sql
+-- PostgreSQL
+CREATE INDEX CONCURRENTLY IF NOT EXISTS queue_owner_due_idx ON queue (owner_node, state, next_attempt_at, created_epoch);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS queue_unowned_due_idx ON queue (state, next_attempt_at, created_epoch) WHERE owner_node IS NULL;
+-- MariaDB
+CREATE INDEX IF NOT EXISTS queue_owner_due_idx ON queue (owner_node, state, next_attempt_at, created_epoch);
+```
+
 ### InMemory (Default for Tests)
 An in-memory queue database is used when all persistence backends are disabled. This is the default for test environments and provides no persistence across restarts.
 

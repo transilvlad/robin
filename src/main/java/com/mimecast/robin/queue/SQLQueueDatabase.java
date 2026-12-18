@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -156,15 +157,41 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         return TextRange.UNICODE;
     }
 
-    protected List<String> getCreateIndexSQL() {
-        return List.of(
-                "CREATE INDEX IF NOT EXISTS " + tableName + "_state_attempt_idx ON " + tableName + " (state, next_attempt_at, created_epoch)",
-                "CREATE INDEX IF NOT EXISTS " + tableName + "_claim_idx ON " + tableName + " (state, claimed_until)",
-                "CREATE INDEX IF NOT EXISTS " + tableName + "_created_idx ON " + tableName + " (created_epoch)",
-                // Orders each node's due rows, and those of no node, on their own; see dueRowQueries.
-                "CREATE INDEX IF NOT EXISTS " + tableName + "_owner_due_idx ON " + tableName
-                        + " (owner_node, state, next_attempt_at, created_epoch)"
-        );
+    /**
+     * Gets the statements creating the table's indexes, by index name.
+     */
+    protected Map<String, String> getCreateIndexSQL() {
+        Map<String, String> indexes = new LinkedHashMap<>();
+        putIndex(indexes, "state_attempt", "(state, next_attempt_at, created_epoch)");
+        putIndex(indexes, "claim", "(state, claimed_until)");
+        putIndex(indexes, "created", "(created_epoch)");
+        // Orders each node's due rows, and those of no node, on their own; see dueRowQueries.
+        putIndex(indexes, "owner_due", "(owner_node, state, next_attempt_at, created_epoch)");
+        return indexes;
+    }
+
+    /**
+     * Adds the statement creating an index named for the table, when missing.
+     *
+     * @param name       Index name, after the table's.
+     * @param definition Indexed columns, and any condition.
+     */
+    protected void putIndex(Map<String, String> indexes, String name, String definition) {
+        String index = tableName + "_" + name + "_idx";
+        indexes.put(index, "CREATE INDEX IF NOT EXISTS " + index + " ON " + tableName + " " + definition);
+    }
+
+    /**
+     * Checks whether the table has the named index.
+     * <p>Backends override this; without it, startup logs each index as built.
+     *
+     * @param connection Database connection.
+     * @param index      Index name.
+     * @return True when it exists.
+     * @throws SQLException If the database's catalog cannot be read.
+     */
+    protected boolean hasIndex(Connection connection, String index) throws SQLException {
+        return false;
     }
 
     /**
@@ -205,14 +232,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                     log.warn("Queue table {} stores error text in a character set that does not hold every character, "
                             + "so those it does not hold are stored as '?'; convert it to utf8mb4 to keep them", tableName);
                 }
-                for (String sql : getCreateIndexSQL()) {
-                    try {
-                        statement.execute(sql);
-                    } catch (SQLException e) {
-                        log.warn("Queue index not created, to be tried again at the next start: {}: {}", sql,
-                                e.getMessage());
-                    }
-                }
+                getCreateIndexSQL().forEach((index, sql) -> createIndex(connection, statement, index, sql));
             }
             log.info("{} queue database initialized: table={}, nodeId={}, maxPoolSize={}, connectionTimeoutMillis={}, "
                             + "socketTimeoutSeconds={}", getDatabaseType(), tableName, nodeId != null ? nodeId : "(unset)",
@@ -224,6 +244,26 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             }
             log.error("{} queue startup failed: {}", getDatabaseType(), e.getMessage());
             throw new IllegalStateException("Failed to initialize " + getDatabaseType() + " queue database", e);
+        }
+    }
+
+    /**
+     * Creates an index the table is missing, logging when its build starts and how long it took, as
+     * on a large table, such as one an upgrade adds an index to, the build holds up startup a while.
+     * <p>A failure is logged, and the index created at the next start.
+     */
+    private void createIndex(Connection connection, Statement statement, String index, String sql) {
+        try {
+            if (hasIndex(connection, index)) {
+                return;
+            }
+            log.info("Building queue index {}; the node starts once it is built, which takes a while on a large table",
+                    index);
+            long started = System.nanoTime();
+            statement.execute(sql);
+            log.info("Built queue index {} in {} ms", index, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        } catch (SQLException e) {
+            log.warn("Queue index not created, to be tried again at the next start: {}: {}", sql, e.getMessage());
         }
     }
 

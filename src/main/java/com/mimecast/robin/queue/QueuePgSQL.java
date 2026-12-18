@@ -15,6 +15,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * PostgreSQL implementation of QueueDatabase.
@@ -108,13 +109,24 @@ public class QueuePgSQL<T extends Serializable> extends SQLQueueDatabase<T> {
      * index's order past an {@code IS NULL} condition, as MariaDB does.
      */
     @Override
-    protected List<String> getCreateIndexSQL() {
-        List<String> indexes = new ArrayList<>(super.getCreateIndexSQL());
-        indexes.add("CREATE INDEX IF NOT EXISTS " + tableName + "_unowned_due_idx ON " + tableName
-                + " (state, next_attempt_at, created_epoch) WHERE owner_node IS NULL");
-        return indexes.stream()
-                .map(sql -> sql.replace("CREATE INDEX IF NOT EXISTS", "CREATE INDEX CONCURRENTLY IF NOT EXISTS"))
-                .toList();
+    protected Map<String, String> getCreateIndexSQL() {
+        Map<String, String> indexes = super.getCreateIndexSQL();
+        putIndex(indexes, "unowned_due", "(state, next_attempt_at, created_epoch) WHERE owner_node IS NULL");
+        indexes.replaceAll((index, sql) -> sql.replace("CREATE INDEX IF NOT EXISTS", "CREATE INDEX CONCURRENTLY IF NOT EXISTS"));
+        return indexes;
+    }
+
+    /**
+     * Finds an index by its name as created, unquoted.
+     */
+    @Override
+    protected boolean hasIndex(Connection connection, String index) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT to_regclass(?) IS NOT NULL")) {
+            statement.setString(1, index);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next() && rs.getBoolean(1);
+            }
+        }
     }
 
     @Override

@@ -85,6 +85,19 @@ public class QueueMariaDB<T extends Serializable> extends SQLQueueDatabase<T> {
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
     }
 
+    @Override
+    protected boolean hasIndex(Connection connection, String index) throws SQLException {
+        String sql = "SELECT 1 FROM information_schema.STATISTICS"
+                + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tableName);
+            statement.setString(2, index);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
     /**
      * Reads the character set of the {@code last_error} column, as a table created before Robin
      * declared utf8mb4 has its database's default, such as latin1.
