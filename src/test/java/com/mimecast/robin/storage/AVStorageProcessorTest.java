@@ -17,7 +17,6 @@ import org.junit.jupiter.api.parallel.Isolated;
 
 import javax.naming.ConfigurationException;
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -79,12 +78,9 @@ class AVStorageProcessorTest {
 
     @Test
     void scansRecoveredEpilogueOnlyWhenAttachmentScanningIsEnabled() throws Exception {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        ClamAVMockServer server = new ClamAVMockServer(port);
+        ClamAVMockServer server = new ClamAVMockServer(0);
         assertTrue(server.start());
+        int port = server.getPort();
         Map<String, Object> config = Config.getServer().getClamAV().getMap();
         Map<String, Object> original = new HashMap<>(config);
         try {
@@ -126,12 +122,9 @@ class AVStorageProcessorTest {
 
     @Test
     void productionInspectionDetectionsRejectAndIncompleteScanErrorsCannotBecomeClean() throws Exception {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        ClamAVMockServer server = new ClamAVMockServer(port);
+        ClamAVMockServer server = new ClamAVMockServer(0);
         assertTrue(server.start());
+        int port = server.getPort();
         Map<String, Object> config = Config.getServer().getClamAV().getMap();
         Map<String, Object> original = new HashMap<>(config);
         try {
@@ -170,12 +163,9 @@ class AVStorageProcessorTest {
 
     @Test
     void configuredClamavFailOpenRecordsFailureAndContinues() throws Exception {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        ClamAVMockServer server = new ClamAVMockServer(port);
+        ClamAVMockServer server = new ClamAVMockServer(0);
         assertTrue(server.start());
+        int port = server.getPort();
         Map<String, Object> config = Config.getServer().getClamAV().getMap();
         Map<String, Object> original = new HashMap<>(config);
         try {
@@ -201,12 +191,9 @@ class AVStorageProcessorTest {
 
     @Test
     void aScanClamavDropsIsScannedAgainRatherThanDeferringTheMessage() throws Exception {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        ClamAVMockServer server = new ClamAVMockServer(port);
+        ClamAVMockServer server = new ClamAVMockServer(0);
         assertTrue(server.start());
+        int port = server.getPort();
         Map<String, Object> config = Config.getServer().getClamAV().getMap();
         Map<String, Object> original = new HashMap<>(config);
         try {
@@ -239,12 +226,9 @@ class AVStorageProcessorTest {
 
     @Test
     void tagActionAcceptsAndReplacesForgedHeaderWithVerdict() throws Exception {
-        int port;
-        try (ServerSocket socket = new ServerSocket(0)) {
-            port = socket.getLocalPort();
-        }
-        ClamAVMockServer server = new ClamAVMockServer(port);
+        ClamAVMockServer server = new ClamAVMockServer(0);
         assertTrue(server.start());
+        int port = server.getPort();
         Map<String, Object> config = Config.getServer().getClamAV().getMap();
         Map<String, Object> original = new HashMap<>(config);
         try {

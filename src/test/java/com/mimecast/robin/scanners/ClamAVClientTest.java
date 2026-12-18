@@ -57,14 +57,10 @@ class ClamAVClientTest {
 
     @BeforeEach
     void setUp() throws IOException, InterruptedException {
-        // Allocate an ephemeral free port.
-        try (java.net.ServerSocket ss = new java.net.ServerSocket(0)) {
-            serverPort = ss.getLocalPort();
-        }
-
-        // Start the mock ClamAV server on the specified port.
-        mockServer = new ClamAVMockServer(serverPort);
+        // Start the mock ClamAV server on a free port.
+        mockServer = new ClamAVMockServer(0);
         assertTrue(mockServer.start(), "Mock ClamAV server should start successfully");
+        serverPort = mockServer.getPort();
 
         // Brief pause to ensure accept loop started.
         Thread.sleep(100);

@@ -24,7 +24,6 @@ import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -69,12 +68,10 @@ class ScannerProcessingTest {
         originalProcessors = new ArrayList<>(Factories.getStorageProcessors());
         rspamd = new MockWebServer();
         rspamd.start();
-        try (ServerSocket port = new ServerSocket(0)) {
-            clamav = new ClamAVMockServer(port.getLocalPort());
-            Config.getServer().getClamAV().getMap().putAll(Map.of(
-                    "host", "localhost", "port", port.getLocalPort(), "timeout", 1, "enabled", false));
-        }
+        clamav = new ClamAVMockServer(0);
         assertTrue(clamav.start());
+        Config.getServer().getClamAV().getMap().putAll(Map.of(
+                "host", "localhost", "port", clamav.getPort(), "timeout", 1, "enabled", false));
         Config.getServer().getMap().put("chaosHeaders", false);
         Config.getServer().getMap().put("renameHeaderEnabled", false);
         Config.getServer().getMap().put("webhooks", Map.of("raw", Map.of("enabled", true)));
