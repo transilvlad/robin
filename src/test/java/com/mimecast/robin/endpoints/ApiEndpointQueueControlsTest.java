@@ -304,6 +304,17 @@ class ApiEndpointQueueControlsTest {
             assertTrue(html.contains("Payload cannot be read"));
             assertTrue(html.contains(">readable<"), "The other rows are listed");
             assertTrue(html.contains(">corrupt<"), "Its row still shows its session");
+
+            HttpResponse<String> json = httpClient.send(HttpRequest.newBuilder()
+                    .uri(URI.create(BASE_URL + "/client/queue/list"))
+                    .header("Accept", "application/json")
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(200, json.statusCode());
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> rows = (List<Map<String, Object>>) gson.fromJson(json.body(), Map.class).get("items");
+            assertEquals(Map.of("corrupt", true, "readable", false), rows.stream()
+                    .collect(Collectors.toMap(row -> (String) row.get("sessionUid"), row -> row.get("unreadable"))));
         } finally {
             PersistentQueue.getInstance().close();
             Factories.setQueueDatabase(null);

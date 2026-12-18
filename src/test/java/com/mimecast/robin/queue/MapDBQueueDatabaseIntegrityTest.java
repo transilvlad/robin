@@ -4,7 +4,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.InvalidObjectException;
 import java.io.NotSerializableException;
+import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.nio.file.Files;
@@ -101,6 +103,27 @@ class MapDBQueueDatabaseIntegrityTest {
     }
 
     @Test
+    void anItemThatCannotBeReadIsListedAsUnreadable() {
+        MapDBQueueDatabase<Payload> database = new MapDBQueueDatabase<>(tempDir.resolve("unreadable.db").toFile(), 1);
+        database.initialize();
+        try {
+            Payload corrupt = new Payload();
+            corrupt.unreadable = true;
+            database.enqueue(QueueItem.restore("corrupt", 100, corrupt).readyAt(1));
+
+            QueuePage<Payload> page = database.list(0, 10, QueueListFilter.activeOnly());
+
+            assertEquals(1, page.total());
+            QueueItem<Payload> listed = page.items().getFirst();
+            assertEquals("corrupt", listed.getUid());
+            assertEquals(100, listed.getCreatedAtEpochSeconds());
+            assertTrue(listed.isUnreadable());
+        } finally {
+            database.close();
+        }
+    }
+
+    @Test
     void initializeFailsClearlyWhenMapDbFileIsCorrupt() throws Exception {
         Path queueFile = tempDir.resolve("test-corrupt-queue.db");
         Files.writeString(queueFile, "not a mapdb database");
@@ -119,12 +142,20 @@ class MapDBQueueDatabaseIntegrityTest {
 
     private static class Payload implements Serializable {
         transient boolean unwritable;
+        boolean unreadable;
 
         private void writeObject(ObjectOutputStream out) throws IOException {
             if (unwritable) {
                 throw new NotSerializableException("unwritable payload");
             }
             out.defaultWriteObject();
+        }
+
+        private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
+            in.defaultReadObject();
+            if (unreadable) {
+                throw new InvalidObjectException("unreadable payload");
+            }
         }
     }
 }

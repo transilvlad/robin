@@ -157,7 +157,9 @@ Only MariaDB and PostgreSQL queues record owners; on the other backends no item 
 Response:
 - `200`: HTML table with queue items (Session UID, date, protocol, retry count, envelopes, recipients, files)
 - `200` with `Accept: application/json`: the page as JSON. `ownerNode` and `claimOwner` are
-  `null` when not set, and times are epoch seconds.
+  `null` when not set, and times are epoch seconds. An item that cannot be read, as its stored
+  payload is corrupt, is listed with `unreadable` set to `true` and the queue fields that can be
+  read, so it can still be deleted; the HTML table shows "Payload cannot be read" for it.
 
 ```json
 {
@@ -177,7 +179,8 @@ Response:
       "retryCount": 0,
       "protocol": "ESMTP",
       "sessionUid": "def456",
-      "lastError": null
+      "lastError": null,
+      "unreadable": false
     }
   ]
 }

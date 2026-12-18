@@ -549,6 +549,7 @@ public class QueueOperationsHandler {
         row.put("protocol", item.getProtocol());
         row.put("sessionUid", item.getSessionUid());
         row.put("lastError", item.getLastError());
+        row.put("unreadable", item.isUnreadable());
         return row;
     }
 

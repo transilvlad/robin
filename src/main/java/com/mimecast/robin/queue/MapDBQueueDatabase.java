@@ -16,6 +16,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -307,8 +308,8 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     @Override
     public synchronized QueuePage<T> list(int offset, int limit, QueueListFilter filter) {
         List<QueueItem<T>> all = new ArrayList<>();
-        for (String createdKey : createdIndex.keySet()) {
-            QueueItem<T> item = items.get(createdIndex.get(createdKey));
+        for (Map.Entry<String, String> created : createdIndex.entrySet()) {
+            QueueItem<T> item = getListed(created.getValue(), parseEpoch(created.getKey()));
             if (item != null && (filter == null || filter.matches(item))) {
                 all.add(item);
             }
@@ -318,7 +319,22 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
         int safeLimit = Math.max(0, limit);
         int end = Math.min(all.size(), safeOffset + safeLimit);
         List<QueueItem<T>> slice = safeOffset >= all.size() ? List.of() : new ArrayList<>(all.subList(safeOffset, end));
-        return new QueuePage<>(all.size(), slice.stream().map(this::copyItem).toList());
+        return new QueuePage<>(all.size(), slice.stream().map(item -> item.isUnreadable() ? item : copyItem(item)).toList());
+    }
+
+    /**
+     * Gets a listed item, one that cannot be read included, so such an item does not fail every
+     * listing it falls in: it is listed by its UID and creation time. The items stored beside it
+     * in the file cannot be read either.
+     */
+    private QueueItem<T> getListed(String uid, long createdAtEpochSeconds) {
+        try {
+            return items.get(uid);
+        } catch (Exception e) {
+            // MapDB passes on the serializer's exceptions, checked ones included, undeclared.
+            log.warn("Queue item {} listed without its payload, which cannot be read: {}", uid, e.getMessage());
+            return QueueItem.unreadable(uid, createdAtEpochSeconds);
+        }
     }
 
     @Override

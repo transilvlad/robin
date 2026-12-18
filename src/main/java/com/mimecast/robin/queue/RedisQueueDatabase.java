@@ -466,7 +466,12 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
             if (meta == null || meta.isEmpty() || payload == null) {
                 return null;
             }
-            return decodeItem(meta, payload);
+            try {
+                return decodeItem(meta, payload);
+            } catch (IllegalArgumentException e) {
+                // A queue field, such as a count or a time, does not parse.
+                throw new QueuePayloadException("Queue item " + uid + " cannot be read: " + e.getMessage(), e);
+            }
         } catch (QueuePayloadException e) {
             throw e; // Not a queue that does not answer.
         } catch (Exception e) {
@@ -503,17 +508,23 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     /**
-     * Gets a listed item, one whose payload cannot be read included, so such an item does not
-     * fail every listing it falls in and can be found, and deleted, by its UID.
+     * Gets a listed item, one that cannot be read included, so such an item does not fail every
+     * listing it falls in and can be found, and deleted, by its UID. It is listed with the queue
+     * fields that can be read.
      */
     private QueueItem<T> getListed(Jedis jedis, String uid) {
+        Map<String, String> meta = jedis.hgetAll(metaKey(uid));
+        byte[] payload = jedis.get(payloadKey(uid).getBytes());
+        if (meta == null || meta.isEmpty() || payload == null) {
+            return null;
+        }
         try {
-            return getByUID(uid);
-        } catch (QueuePayloadException e) {
-            log.warn("Queue item {} listed without its payload, which cannot be read: {}", uid, e.getMessage());
-            Map<String, String> meta = jedis.hgetAll(metaKey(uid));
-            return meta == null || meta.isEmpty() ? null
-                    : applyMeta(QueueItem.unreadable(meta.get("uid"), parseLong(meta.get("createdAt"))), meta);
+            return decodeItem(meta, payload);
+        } catch (QueuePayloadException | IllegalArgumentException e) {
+            // Its payload, or a queue field such as a count or a time, does not parse.
+            log.warn("Queue item {} listed without its payload, as it cannot be read: {}", uid, e.getMessage());
+            MetaFields fields = new MetaFields(meta, true);
+            return applyMeta(QueueItem.unreadable(uid, fields.number("createdAt")), fields);
         }
     }
 
@@ -677,24 +688,57 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     private QueueItem<T> decodeMeta(Map<String, String> meta, T payload) {
-        return applyMeta(QueueItem.restore(meta.get("uid"), parseLong(meta.get("createdAt")), payload), meta);
+        MetaFields fields = new MetaFields(meta, false);
+        return applyMeta(QueueItem.restore(meta.get("uid"), fields.number("createdAt"), payload), fields);
     }
 
-    private QueueItem<T> applyMeta(QueueItem<T> item, Map<String, String> meta) {
-        item.setState(QueueItemState.valueOf(meta.getOrDefault("state", QueueItemState.READY.name())));
-        item.setUpdatedAtEpochSeconds(parseLong(meta.get("updatedAt")));
-        item.setNextAttemptAtEpochSeconds(parseLong(meta.get("nextAttemptAt")));
-        item.setClaimedUntilEpochSeconds(parseLong(meta.get("claimedUntil")));
-        item.setClaimOwner(blankToNull(meta.get("claimOwner")));
-        item.setRetryCount((int) parseLong(meta.get("retryCount")));
-        item.setProtocol(blankToNull(meta.get("protocol")));
-        item.setSessionUid(blankToNull(meta.get("sessionUid")));
-        item.setLastError(blankToNull(meta.get("lastError")));
+    private QueueItem<T> applyMeta(QueueItem<T> item, MetaFields fields) {
+        item.setState(fields.state());
+        item.setUpdatedAtEpochSeconds(fields.number("updatedAt"));
+        item.setNextAttemptAtEpochSeconds(fields.number("nextAttemptAt"));
+        item.setClaimedUntilEpochSeconds(fields.number("claimedUntil"));
+        item.setClaimOwner(fields.text("claimOwner"));
+        item.setRetryCount((int) fields.number("retryCount"));
+        item.setProtocol(fields.text("protocol"));
+        item.setSessionUid(fields.text("sessionUid"));
+        item.setLastError(fields.text("lastError"));
         return item;
     }
 
-    private static long parseLong(String value) {
-        return value == null || value.isBlank() ? 0L : Long.parseLong(value);
+    /**
+     * An item's metadata fields.
+     *
+     * @param lenient Reads a field that does not parse as unset instead of failing, for an item
+     *                listed as one that cannot be read.
+     */
+    private record MetaFields(Map<String, String> meta, boolean lenient) {
+
+        QueueItemState state() {
+            try {
+                return QueueItemState.valueOf(meta.getOrDefault("state", QueueItemState.READY.name()));
+            } catch (IllegalArgumentException e) {
+                if (lenient) {
+                    return QueueItemState.READY;
+                }
+                throw e;
+            }
+        }
+
+        long number(String field) {
+            String value = meta.get(field);
+            try {
+                return value == null || value.isBlank() ? 0L : Long.parseLong(value);
+            } catch (NumberFormatException e) {
+                if (lenient) {
+                    return 0L;
+                }
+                throw e;
+            }
+        }
+
+        String text(String field) {
+            return blankToNull(meta.get(field));
+        }
     }
 
     private static String blankToNull(String value) {

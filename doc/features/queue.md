@@ -154,7 +154,9 @@ aside for 15 minutes, with the reason as its last error, so it does not hold up
 the items due with it. It stays listed, so an administrator can delete it, and
 a node that can read it, such as one upgraded, delivers it. With Redis, so is
 an item whose queue fields, such as its retry count, were changed to values
-that do not parse; it can be deleted by its UID.
+that do not parse; it is listed with the fields that can be read. With MapDB,
+an item that cannot be read is listed by its UID and creation time, and so are
+the items stored beside it in the file, which cannot be read either.
 
 When a node stops, it first stops accepting SMTP connections and waits up to
 `smtpShutdownGraceSeconds` (default `10`, in `server.json5`) for the sessions

@@ -155,6 +155,33 @@ class RedisQueueDatabaseTest {
     }
 
     @Test
+    void anItemWhoseQueueFieldsCannotBeReadIsListedWithThoseThatCan() {
+        QueueItem<RelaySession> corrupt = database.enqueue(QueueItem.ready(relaySession("session-corrupt")));
+        database.enqueue(QueueItem.ready(relaySession("session-readable")));
+        try (var admin = new redis.clients.jedis.Jedis("localhost", 6379)) {
+            admin.hset("robin:queue:" + corrupt.getUid() + ":meta",
+                    Map.of("retryCount", "many", "updatedAt", "soon", "lastError", "edited by hand"));
+        }
+
+        assertThrows(QueuePayloadException.class, () -> database.getByUID(corrupt.getUid()));
+        List<QueueItem<RelaySession>> listed = database.list(0, 10, QueueListFilter.activeOnly()).items();
+        assertEquals(2, listed.size(), "One unreadable item does not fail the listing");
+        QueueItem<RelaySession> unreadable = listed.stream().filter(QueueItem::isUnreadable).findFirst().orElseThrow();
+        assertEquals(corrupt.getUid(), unreadable.getUid());
+        assertNull(unreadable.getPayload());
+        assertEquals(0, unreadable.getRetryCount(), "A field that does not parse is left unset");
+        assertEquals(0, unreadable.getUpdatedAtEpochSeconds());
+        assertEquals(QueueItemState.READY, unreadable.getState());
+        assertEquals(corrupt.getCreatedAtEpochSeconds(), unreadable.getCreatedAtEpochSeconds());
+        assertEquals(corrupt.getNextAttemptAtEpochSeconds(), unreadable.getNextAttemptAtEpochSeconds());
+        assertEquals("session-corrupt", unreadable.getSessionUid());
+        assertEquals("edited by hand", unreadable.getLastError());
+
+        assertTrue(database.deleteByUID(corrupt.getUid()));
+        assertEquals(1, database.size());
+    }
+
+    @Test
     void anItemThatCannotBeReadStillExists() {
         QueueItem<RelaySession> corrupt = database.enqueue(QueueItem.ready(relaySession("session-corrupt")));
         QueueItem<RelaySession> readable = database.enqueue(QueueItem.ready(relaySession("session-readable")));
