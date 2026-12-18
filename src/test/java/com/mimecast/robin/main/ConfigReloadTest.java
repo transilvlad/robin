@@ -87,8 +87,9 @@ class ConfigReloadTest {
         var originalServer = Config.getServer();
         Files.writeString(directory.resolve("rspamd.json5"), "{dkimSigning:{enabled:true,maxPoolSize:0}}");
 
-        assertThrows(IllegalStateException.class, Config::triggerReload);
+        IllegalStateException reload = assertThrows(IllegalStateException.class, Config::triggerReload);
 
+        assertEquals("rspamd.json5 dkimSigning: maxPoolSize must be between 1 and 16", reload.getCause().getMessage());
         assertSame(originalServer, Config.getServer());
     }
 
@@ -101,7 +102,8 @@ class ConfigReloadTest {
 
         IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                 () -> Config.initServer(directory.resolve("server.json5").toString()));
-        assertTrue(refused.getMessage().contains("robinAdmin.apiKeyFile"), refused.getMessage());
+        assertTrue(refused.getMessage().startsWith("rspamd.json5 dkimSigning: robinAdmin.apiKeyFile cannot be read: "),
+                refused.getMessage());
 
         Files.writeString(apiKey, "secret-api-key\n");
         Config.initServer(directory.resolve("server.json5").toString());

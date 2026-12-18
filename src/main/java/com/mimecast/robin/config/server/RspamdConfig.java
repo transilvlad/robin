@@ -228,9 +228,15 @@ public class RspamdConfig extends ConfigFoundation {
             getConnectionTimeoutMillis();
             getSocketTimeoutSeconds();
             if (KEY_SOURCE_ROBIN_ADMIN.equals(getKeySource())) {
-                getRobinAdmin().validate();
+                try {
+                    getRobinAdmin().validate();
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("robinAdmin." + e.getMessage(), e);
+                }
+            } else if (getJdbcUrl().isBlank()) {
+                throw new IllegalArgumentException("jdbcUrl must be set");
             } else if (getKeyPath().isBlank()) {
-                throw new IllegalArgumentException("dkimSigning keyPath must be set");
+                throw new IllegalArgumentException("keyPath must be set");
             }
         }
 
@@ -249,7 +255,7 @@ public class RspamdConfig extends ConfigFoundation {
         public String getKeySource() {
             String source = getStringProperty("keySource", KEY_SOURCE_FILE);
             if (!KEY_SOURCE_FILE.equals(source) && !KEY_SOURCE_ROBIN_ADMIN.equals(source)) {
-                throw new IllegalArgumentException("dkimSigning keySource must be file or robin-admin");
+                throw new IllegalArgumentException("keySource must be file or robin-admin");
             }
             return source;
         }
@@ -299,11 +305,7 @@ public class RspamdConfig extends ConfigFoundation {
          * @return Pool size between 1 and 16 (default: 4).
          */
         public int getMaxPoolSize() {
-            int size = Math.toIntExact(getLongProperty("maxPoolSize", 4L));
-            if (size < 1 || size > 16) {
-                throw new IllegalArgumentException("dkimSigning maxPoolSize must be between 1 and 16");
-            }
-            return size;
+            return Math.toIntExact(getLongProperty("maxPoolSize", 4L, 1L, 16L));
         }
 
         /**
@@ -312,11 +314,7 @@ public class RspamdConfig extends ConfigFoundation {
          * @return Timeout in milliseconds between 250 and 60000 (default: 5000).
          */
         public long getConnectionTimeoutMillis() {
-            long timeout = getLongProperty("connectionTimeoutMillis", 5000L);
-            if (timeout < 250 || timeout > 60000) {
-                throw new IllegalArgumentException("dkimSigning connectionTimeoutMillis must be between 250 and 60000");
-            }
-            return timeout;
+            return getLongProperty("connectionTimeoutMillis", 5000L, 250L, 60000L);
         }
 
         /**
@@ -325,11 +323,7 @@ public class RspamdConfig extends ConfigFoundation {
          * @return Timeout in seconds between 0 and 600, 0 leaving the driver's default (default: 10).
          */
         public int getSocketTimeoutSeconds() {
-            long timeout = getLongProperty("socketTimeoutSeconds", 10L);
-            if (timeout < 0 || timeout > 600) {
-                throw new IllegalArgumentException("dkimSigning socketTimeoutSeconds must be between 0 and 600");
-            }
-            return (int) timeout;
+            return Math.toIntExact(getLongProperty("socketTimeoutSeconds", 10L, 0L, 600L));
         }
 
         /**
@@ -405,17 +399,17 @@ public class RspamdConfig extends ConfigFoundation {
             HttpUrl url = HttpUrl.parse(getUrl().strip());
             if (url == null || url.query() != null || url.fragment() != null) {
                 throw new IllegalArgumentException(
-                        "dkimSigning robinAdmin.url must be an http or https URL without a query");
+                        "url must be an http or https URL without a query");
             }
 
             String apiKeyFile = getApiKeyFile();
             if (apiKeyFile.isBlank()) {
-                throw new IllegalArgumentException("dkimSigning robinAdmin.apiKeyFile must be set");
+                throw new IllegalArgumentException("apiKeyFile must be set");
             }
             try {
                 readApiKey(apiKeyFile);
             } catch (IOException e) {
-                throw new IllegalArgumentException("dkimSigning robinAdmin." + e.getMessage());
+                throw new IllegalArgumentException(e.getMessage(), e);
             }
 
             getTimeoutMillis();
@@ -467,11 +461,7 @@ public class RspamdConfig extends ConfigFoundation {
          * @return Timeout in milliseconds between 250 and 60000 (default: 5000).
          */
         public long getTimeoutMillis() {
-            long timeout = getLongProperty("timeoutMillis", 5000L);
-            if (timeout < 250 || timeout > 60000) {
-                throw new IllegalArgumentException("dkimSigning robinAdmin.timeoutMillis must be between 250 and 60000");
-            }
-            return timeout;
+            return getLongProperty("timeoutMillis", 5000L, 250L, 60000L);
         }
 
         /**
@@ -480,11 +470,7 @@ public class RspamdConfig extends ConfigFoundation {
          * @return Seconds between 0 and 3600, 0 asking for every message (default: 60).
          */
         public int getCacheSeconds() {
-            long seconds = getLongProperty("cacheSeconds", 60L);
-            if (seconds < 0 || seconds > 3600) {
-                throw new IllegalArgumentException("dkimSigning robinAdmin.cacheSeconds must be between 0 and 3600");
-            }
-            return (int) seconds;
+            return Math.toIntExact(getLongProperty("cacheSeconds", 60L, 0L, 3600L));
         }
 
         /**
@@ -494,11 +480,7 @@ public class RspamdConfig extends ConfigFoundation {
          * @return Seconds between 0 and 604800, 0 deferring the message whenever Robin Admin fails (default: 86400).
          */
         public int getStaleSeconds() {
-            long seconds = getLongProperty("staleSeconds", 86400L);
-            if (seconds < 0 || seconds > 604800) {
-                throw new IllegalArgumentException("dkimSigning robinAdmin.staleSeconds must be between 0 and 604800");
-            }
-            return (int) seconds;
+            return Math.toIntExact(getLongProperty("staleSeconds", 86400L, 0L, 604800L));
         }
     }
 }

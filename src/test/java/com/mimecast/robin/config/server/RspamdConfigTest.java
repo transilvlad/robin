@@ -185,8 +185,15 @@ class RspamdConfigTest {
         assertEquals("", new RspamdConfig(Map.of("dkimSigning", Map.of("keyPath", ""))).getDkimSigning().getKeyPath());
         // An emptied keyPath no longer turns signing off: enabled, it stops startup instead of sending unsigned.
         IllegalArgumentException empty = assertThrows(IllegalArgumentException.class, () -> new RspamdConfig(
-                Map.of("dkimSigning", Map.of("enabled", true, "keyPath", " "))).getDkimSigning().validate());
-        assertEquals("dkimSigning keyPath must be set", empty.getMessage());
+                Map.of("dkimSigning", Map.of("enabled", true, "jdbcUrl", "jdbc:postgresql://db/robin", "keyPath", " ")))
+                .getDkimSigning().validate());
+        assertEquals("keyPath must be set", empty.getMessage());
+        // Nor does it sign without a database to look selectors up in, which would defer every message.
+        IllegalArgumentException noLookup = assertThrows(IllegalArgumentException.class, () -> new RspamdConfig(
+                Map.of("dkimSigning", Map.of("enabled", true))).getDkimSigning().validate());
+        assertEquals("jdbcUrl must be set", noLookup.getMessage());
+        new RspamdConfig(Map.of("dkimSigning", Map.of("enabled", true, "jdbcUrl", "jdbc:postgresql://db/robin")))
+                .getDkimSigning().validate();
         new RspamdConfig(Map.of("dkimSigning", Map.of("keyPath", ""))).getDkimSigning().validate();
     }
 
@@ -206,12 +213,14 @@ class RspamdConfigTest {
 
     @Test
     void dkimSigningTimeoutsOutOfBoundsFailValidation() {
-        new RspamdConfig(Map.of("dkimSigning", Map.of("enabled", true))).getDkimSigning().validate();
+        new RspamdConfig(Map.of("dkimSigning", Map.of("enabled", true, "jdbcUrl", "jdbc:postgresql://db/robin")))
+                .getDkimSigning().validate();
         for (Map<String, Object> timeouts : List.<Map<String, Object>>of(Map.of("connectionTimeoutMillis", 0),
                 Map.of("connectionTimeoutMillis", 60001), Map.of("socketTimeoutSeconds", -1),
                 Map.of("socketTimeoutSeconds", 601))) {
             Map<String, Object> signing = new HashMap<>(timeouts);
             signing.put("enabled", true);
+            signing.put("jdbcUrl", "jdbc:postgresql://db/robin");
             assertThrows(IllegalArgumentException.class,
                     () -> new RspamdConfig(Map.of("dkimSigning", signing)).getDkimSigning().validate(),
                     timeouts.toString());
@@ -254,12 +263,12 @@ class RspamdConfigTest {
                 Map.of("staleSeconds", -1), Map.of("staleSeconds", 604801))) {
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                     () -> robinAdmin(merge(valid, invalid)).validate(), invalid.toString());
-            assertTrue(refused.getMessage().startsWith("dkimSigning robinAdmin."), refused.getMessage());
+            assertTrue(refused.getMessage().startsWith("robinAdmin."), refused.getMessage());
         }
 
         // Checked only when it is used.
-        new RspamdConfig(Map.of("dkimSigning", Map.of("enabled", true, "robinAdmin", Map.of("url", "ftp://x"))))
-                .getDkimSigning().validate();
+        new RspamdConfig(Map.of("dkimSigning", Map.of("enabled", true, "jdbcUrl", "jdbc:postgresql://db/robin",
+                "robinAdmin", Map.of("url", "ftp://x")))).getDkimSigning().validate();
         new RspamdConfig(Map.of("dkimSigning", Map.of("keySource", "robin-admin"))).getDkimSigning().validate();
     }
 

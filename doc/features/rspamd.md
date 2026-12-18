@@ -137,7 +137,8 @@ Robin's configuration directory, where Robin Admin's fleet agent delivers keys.
 > before upgrading: until then Robin sends its mail without those signatures and
 > logs an ERROR for each, counted as `key_missing`. An empty `keyPath` no longer
 > turns signing off: with signing enabled it stops startup and a reload with an
-> error; turn signing off with `enabled: false`.
+> error, as an empty `jdbcUrl` does with `keySource: "file"`; turn signing off
+> with `enabled: false`.
 
 Every node that signs needs every key. With key files and several nodes, mount
 them from one source: a Kubernetes or Docker secret, Vault Agent or OpenBao Agent
