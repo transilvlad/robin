@@ -384,7 +384,9 @@ walks through it for the suite:
 
 - Rows a node creates, including notifications, record its ID in `owner_node`.
 - A node claims, and releases expired claims on, only its own rows and rows with
-  no owner.
+  no owner. Its claims read only those rows' indexes, so a node with a large
+  backlog, as one overloaded, down or retired, does not slow the claims of the
+  others.
 - A node without `nodeId` uses only rows with no owner, which keeps single-node
   installations unchanged. It logs a warning when other nodes own rows of its
   table, as any node may claim the rows it queues though their message files are

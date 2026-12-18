@@ -161,8 +161,9 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                 "CREATE INDEX IF NOT EXISTS " + tableName + "_state_attempt_idx ON " + tableName + " (state, next_attempt_at, created_epoch)",
                 "CREATE INDEX IF NOT EXISTS " + tableName + "_claim_idx ON " + tableName + " (state, claimed_until)",
                 "CREATE INDEX IF NOT EXISTS " + tableName + "_created_idx ON " + tableName + " (created_epoch)",
-                "CREATE INDEX IF NOT EXISTS " + tableName + "_owner_attempt_idx ON " + tableName
-                        + " (owner_node, state, next_attempt_at)"
+                // Orders each node's due rows, and those of no node, on their own; see dueRowQueries.
+                "CREATE INDEX IF NOT EXISTS " + tableName + "_owner_due_idx ON " + tableName
+                        + " (owner_node, state, next_attempt_at, created_epoch)"
         );
     }
 
@@ -421,21 +422,22 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             return claimReadyLegacy(limit, nowEpochSeconds, consumerId, claimUntilEpochSeconds);
         }
 
-        String sql = "WITH claimed AS ("
-                + " SELECT queue_uid FROM " + tableName
-                + " WHERE state = ? AND next_attempt_at <= ?" + ownerCondition()
-                + " ORDER BY next_attempt_at, created_epoch LIMIT ? FOR UPDATE SKIP LOCKED"
-                + "), updated AS ("
-                + " UPDATE " + tableName + " q SET state = ?, claim_owner = ?, claimed_until = ?, updated_epoch = ?"
-                + " FROM claimed WHERE q.queue_uid = claimed.queue_uid"
-                + " RETURNING q.*"
-                + ") SELECT * FROM updated ORDER BY next_attempt_at, created_epoch";
+        // Each group's rows are locked in a query of its own, as PostgreSQL locks none in a union.
+        List<String> groups = dueRowQueries(" FOR UPDATE SKIP LOCKED");
+        StringBuilder sql = new StringBuilder("WITH ");
+        List<String> locked = new ArrayList<>();
+        for (int group = 0; group < groups.size(); group++) {
+            sql.append("due").append(group).append(" AS (").append(groups.get(group)).append("), ");
+            locked.add("SELECT * FROM due" + group);
+        }
+        sql.append("claimed AS (").append(firstDueRows(locked)).append("), updated AS (")
+                .append(" UPDATE ").append(tableName).append(" q SET state = ?, claim_owner = ?, claimed_until = ?, updated_epoch = ?")
+                .append(" FROM claimed WHERE q.queue_uid = claimed.queue_uid")
+                .append(" RETURNING q.*")
+                .append(") SELECT * FROM updated ORDER BY next_attempt_at, created_epoch");
         try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, QueueItemState.READY.name());
-            statement.setLong(2, nowEpochSeconds);
-            int index = bindOwner(statement, 3);
-            statement.setInt(index++, limit);
+             PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+            int index = bindDueRows(statement, 1, nowEpochSeconds, limit);
             statement.setString(index++, QueueItemState.CLAIMED.name());
             statement.setString(index++, consumerId);
             statement.setLong(index++, claimUntilEpochSeconds);
@@ -1037,9 +1039,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     private List<QueueItem<T>> claimReadyLegacy(int limit, long nowEpochSeconds, String consumerId,
                                                 long claimUntilEpochSeconds, boolean readCommitted)
             throws SQLException {
-        String selectSql = "SELECT queue_uid FROM " + tableName
-                + " WHERE state = ? AND next_attempt_at <= ?" + ownerCondition()
-                + " ORDER BY next_attempt_at, created_epoch LIMIT ?";
+        String selectSql = firstDueRows(dueRowQueries("").stream().map(group -> "(" + group + ")").toList());
 
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
@@ -1049,9 +1049,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
 
             List<String> dueUids = new ArrayList<>();
             try (PreparedStatement select = connection.prepareStatement(selectSql)) {
-                select.setString(1, QueueItemState.READY.name());
-                select.setLong(2, nowEpochSeconds);
-                select.setInt(bindOwner(select, 3), limit);
+                bindDueRows(select, 1, nowEpochSeconds, limit);
                 try (ResultSet rs = select.executeQuery()) {
                     while (rs.next()) {
                         dueUids.add(rs.getString(1));
@@ -1144,6 +1142,50 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
      */
     private String ownerCondition() {
         return nodeId == null ? " AND owner_node IS NULL" : " AND (owner_node = ? OR owner_node IS NULL)";
+    }
+
+    /**
+     * Selects the due rows of each group of rows this node may claim, at most {@code limit} of each,
+     * oldest due first: its own rows and rows with no owner, or only the latter without a node ID.
+     * <p>Each group is read in due order from an index of its own, so the claim reads none of the
+     * rows of other nodes. One query over both groups would read them in due order from an index of
+     * every node's rows, and pass over the due rows of each other node, as of one overloaded, down
+     * or retired, at every claim of every node.
+     *
+     * @param lock Appended to each group's query, such as a row lock.
+     * @return The groups' queries.
+     * @see #bindDueRows(PreparedStatement, int, long, int)
+     */
+    private List<String> dueRowQueries(String lock) {
+        String select = "SELECT queue_uid, next_attempt_at, created_epoch FROM " + tableName + " WHERE owner_node";
+        String due = " AND state = ? AND next_attempt_at <= ? ORDER BY next_attempt_at, created_epoch LIMIT ?" + lock;
+        return nodeId == null ? List.of(select + " IS NULL" + due)
+                : List.of(select + " = ?" + due, select + " IS NULL" + due);
+    }
+
+    /**
+     * Selects the UIDs of the first {@code limit} rows the given groups' queries select, oldest due first.
+     */
+    private static String firstDueRows(List<String> groups) {
+        return "SELECT queue_uid FROM (" + String.join(" UNION ALL ", groups) + ") due"
+                + " ORDER BY next_attempt_at, created_epoch LIMIT ?";
+    }
+
+    /**
+     * Binds the values of {@link #firstDueRows} over {@link #dueRowQueries}.
+     *
+     * @return Next parameter index.
+     */
+    private int bindDueRows(PreparedStatement statement, int index, long nowEpochSeconds, int limit) throws SQLException {
+        int groups = nodeId == null ? 1 : 2;
+        index = bindOwner(statement, index);
+        for (int group = 0; group < groups; group++) {
+            statement.setString(index++, QueueItemState.READY.name());
+            statement.setLong(index++, nowEpochSeconds);
+            statement.setInt(index++, limit);
+        }
+        statement.setInt(index, limit);
+        return index + 1;
     }
 
     /**

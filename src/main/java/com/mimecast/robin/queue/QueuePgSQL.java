@@ -104,10 +104,15 @@ public class QueuePgSQL<T extends Serializable> extends SQLQueueDatabase<T> {
 
     /**
      * Builds the indexes without blocking writes to the table, as other nodes may be using it.
+     * <p>Also orders the due rows no node owns on their own: PostgreSQL does not read rows in an
+     * index's order past an {@code IS NULL} condition, as MariaDB does.
      */
     @Override
     protected List<String> getCreateIndexSQL() {
-        return super.getCreateIndexSQL().stream()
+        List<String> indexes = new ArrayList<>(super.getCreateIndexSQL());
+        indexes.add("CREATE INDEX IF NOT EXISTS " + tableName + "_unowned_due_idx ON " + tableName
+                + " (state, next_attempt_at, created_epoch) WHERE owner_node IS NULL");
+        return indexes.stream()
                 .map(sql -> sql.replace("CREATE INDEX IF NOT EXISTS", "CREATE INDEX CONCURRENTLY IF NOT EXISTS"))
                 .toList();
     }

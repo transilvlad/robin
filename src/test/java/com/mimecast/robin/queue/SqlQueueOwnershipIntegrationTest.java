@@ -5,16 +5,20 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -39,6 +43,111 @@ class SqlQueueOwnershipIntegrationTest {
         String jdbcUrl = System.getProperty("robin.integration.mariadbJdbcUrl");
         Assumptions.assumeTrue(jdbcUrl != null, "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
         assertNodesClaimOnlyTheirOwnRows(jdbcUrl, "MariaDB", "BIGINT AUTO_INCREMENT PRIMARY KEY", "LONGBLOB");
+    }
+
+    @Test
+    void postgresClaimsReadNoDueRowsOfOtherNodes() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
+        assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
+        // Plans the claim for any node, as PostgreSQL does once a connection has run it a few times.
+        String generic = jdbcUrl + (jdbcUrl.contains("?") ? "&" : "?") + "options=-c%20plan_cache_mode%3Dforce_generic_plan";
+        String table = "queue_due_test_" + UUID.randomUUID().toString().replace("-", "");
+        QueuePgSQL<String> queue = new QueuePgSQL<>(new SQLQueueDatabase.DBConfig(generic, "robin", "robin", table, 1, "node-a"));
+        try {
+            assertClaimsReadNoDueRowsOfOtherNodes(jdbcUrl, table, queue, () -> {
+                queue.close(); // Its connection reports the rows it read as it closes.
+                return postgresRowsRead(jdbcUrl, table);
+            });
+        } finally {
+            queue.close();
+        }
+    }
+
+    /**
+     * Gets the rows PostgreSQL read from a table once a write to it is reported.
+     */
+    private static long postgresRowsRead(String jdbcUrl, String table) throws Exception {
+        try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+             var statement = connection.prepareStatement("SELECT seq_tup_read + COALESCE(idx_tup_fetch, 0)"
+                     + " FROM pg_stat_user_tables WHERE relname = ? AND n_tup_upd > 0")) {
+            statement.setString(1, table);
+            connection.setAutoCommit(false); // Each transaction reads the statistics anew.
+            long until = System.currentTimeMillis() + 10_000;
+            while (true) {
+                try (var result = statement.executeQuery()) {
+                    if (result.next()) {
+                        return result.getLong(1);
+                    }
+                } finally {
+                    connection.commit();
+                }
+                assertTrue(System.currentTimeMillis() < until, "The rows read were not reported");
+                Thread.sleep(100);
+            }
+        }
+    }
+
+    @Test
+    void mariaDbClaimsReadNoDueRowsOfOtherNodes() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.mariadbJdbcUrl");
+        Assumptions.assumeTrue(jdbcUrl != null, "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
+        String table = "queue_due_test_" + UUID.randomUUID().toString().replace("-", "");
+        AtomicLong rowsRead = new AtomicLong();
+        QueueMariaDB<String> queue = new QueueMariaDB<>(new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, 1, "node-a")) {
+            @Override
+            protected QueueItem<String> readItem(ResultSet rs) throws SQLException {
+                // Read on the claim's own connection, which has run nothing else.
+                try (var statement = rs.getStatement().getConnection().createStatement();
+                     var result = statement.executeQuery("SHOW SESSION STATUS LIKE 'Handler_read_next'")) {
+                    result.next();
+                    rowsRead.accumulateAndGet(result.getLong(2), Math::max);
+                }
+                return super.readItem(rs);
+            }
+        };
+        try {
+            assertClaimsReadNoDueRowsOfOtherNodes(jdbcUrl, table, queue, rowsRead::get);
+        } finally {
+            queue.close();
+        }
+    }
+
+    /**
+     * Claims as a node whose one due row comes after many due rows of a node that is gone.
+     *
+     * @param rowsRead Gets the rows the claim read.
+     */
+    private static void assertClaimsReadNoDueRowsOfOtherNodes(String jdbcUrl, String table, SQLQueueDatabase<String> queue,
+                                                             Callable<Long> rowsRead) throws Exception {
+        int otherRows = 20_000;
+        try {
+            queue.initialize();
+            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 var statement = connection.prepareStatement("INSERT INTO " + table + " (queue_uid, state, next_attempt_at,"
+                         + " owner_node, created_epoch, updated_epoch, data) VALUES (?, 'READY', ?, ?, ?, 0, ?)")) {
+                connection.setAutoCommit(false);
+                for (int row = 0; row <= otherRows; row++) {
+                    boolean own = row == otherRows;
+                    statement.setString(1, own ? "own" : "gone-" + row);
+                    statement.setLong(2, row + 1);
+                    statement.setString(3, own ? "node-a" : "node-gone");
+                    statement.setLong(4, row + 1);
+                    statement.setBytes(5, QueuePayloadCodec.serialize("payload"));
+                    statement.addBatch();
+                }
+                statement.executeBatch();
+                connection.commit();
+            }
+
+            assertEquals(List.of("own"), uids(queue.claimReady(10, otherRows + 10, "worker-a", otherRows + 100)));
+            long read = rowsRead.call();
+            assertTrue(read < 1000, "Read " + read + " rows, not the due rows of the node that is gone");
+        } finally {
+            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 var statement = connection.createStatement()) {
+                statement.execute("DROP TABLE IF EXISTS " + table);
+            }
+        }
     }
 
     private static void assertNodesClaimOnlyTheirOwnRows(String jdbcUrl, String type, String id, String blob)

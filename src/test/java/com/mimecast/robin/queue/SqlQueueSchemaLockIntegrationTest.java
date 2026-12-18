@@ -56,7 +56,7 @@ class SqlQueueSchemaLockIntegrationTest {
         assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
         // Short enough for PostgreSQL to keep its index names whole.
         String table = "queue_lock_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        String index = table + "_owner_attempt_idx";
+        String index = table + "_owner_due_idx";
         List<String> lockTimeouts = new ArrayList<>();
         Function<Integer, QueuePgSQL<String>> open = poolSize -> new QueuePgSQL<>(
                 new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, poolSize, "node-a")) {
