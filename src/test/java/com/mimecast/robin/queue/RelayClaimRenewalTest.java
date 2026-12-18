@@ -1,6 +1,7 @@
 package com.mimecast.robin.queue;
 
 import com.mimecast.robin.config.ConfigLoader;
+import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.metrics.MetricsRegistry;
 import com.mimecast.robin.smtp.session.Session;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -278,6 +280,44 @@ class RelayClaimRenewalTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void aDeliveryWaitingForAWorkerWhoseClaimEndedIsNotStarted() throws Exception {
+        // Not renewed while it waited, as while the queue cannot be reached, so another node may claim it.
+        QueueItem<RelaySession> waiting = claimed("waiting", now - 1);
+        AtomicInteger started = new AtomicInteger();
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+            RelayDequeue worker = new RelayDequeue(null) {
+                @Override public RelayQueueWorkResult processClaimedItem(QueueItem<RelaySession> item, long time) {
+                    started.incrementAndGet();
+                    return null;
+                }
+            };
+            assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, worker, waiting, now, 0).isEmpty());
+            assertNull(completion.poll(5, TimeUnit.SECONDS).get());
+            assertEquals(0, started.get(), "The delivery whose claim ended is not started");
+        }
+    }
+
+    @Test
+    void expiredClaimsAreReleasedWhileStorageIsShortOfSpace() {
+        QueueItem<RelaySession> item = claimed("expired", now - 1);
+        Object diskSafety = Config.getServer().getQueue().getMap().get("diskSafety");
+        Config.getServer().getQueue().getMap().put("diskSafety", Map.of("enabled", true, "minUsableBytes", Long.MAX_VALUE));
+        try {
+            RelayQueueService.releaseExpiredClaims(queue, now);
+        } finally {
+            if (diskSafety == null) {
+                Config.getServer().getQueue().getMap().remove("diskSafety");
+            } else {
+                Config.getServer().getQueue().getMap().put("diskSafety", diskSafety);
+            }
+        }
+        assertEquals(QueueItemState.READY, queue.getByUID(item.getUid()).getState(),
+                "Its item is delivered again, which frees space");
+        assertEquals(1.0, metrics.get("robin.queue.claim.released").counter().count());
     }
 
     @Test

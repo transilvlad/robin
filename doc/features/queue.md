@@ -535,7 +535,7 @@ configure the continuous dispatcher. Use the canonical keys above.
 
 ### Disk Safety
 
-Robin checks available disk space before MapDB startup, during queue housekeeping, and before accepting message data into durable storage. When usable space is below the configured threshold, SMTP DATA receives a temporary `451` so senders retry instead of Robin accepting mail it cannot safely persist.
+Robin checks available disk space before MapDB startup, during queue housekeeping, and before accepting message data into durable storage. When usable space is below the configured threshold, SMTP DATA receives a temporary `451` so senders retry instead of Robin accepting mail it cannot safely persist. Housekeeping still releases expired claims meanwhile, as delivering their items frees space.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|

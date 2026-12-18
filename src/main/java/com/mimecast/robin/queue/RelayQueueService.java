@@ -133,20 +133,10 @@ public class RelayQueueService {
                 Config.getServer().getQueue().getLongProperty("destinationDeferSeconds", 5L));
 
         Runnable housekeepingTask = () -> {
-            try {
-                long now = Instant.now().getEpochSecond();
-                lastHousekeepingEpochSeconds = now;
-                nextHousekeepingEpochSeconds = now + HOUSEKEEPING_INTERVAL_SECONDS;
-
-                QueueDiskSpaceGuard.requireWritableStorageAndQueueSpace();
-                int released = queue.releaseExpiredClaims(now);
-                if (released > 0) {
-                    log.info("Released {} expired queue claims", released);
-                    QueueMetrics.incrementReleasedClaims(released);
-                }
-            } catch (Exception e) {
-                log.error("RelayQueueService housekeeping error: {}", e.getMessage(), e);
-            }
+            long started = Instant.now().getEpochSecond();
+            lastHousekeepingEpochSeconds = started;
+            nextHousekeepingEpochSeconds = started + HOUSEKEEPING_INTERVAL_SECONDS;
+            releaseExpiredClaims(queue, started);
             // Recorded even when storage checks fail, when the counts matter most.
             reportQueue(queue);
             // Hourly, and even when storage is short of space, which it frees.
@@ -349,7 +339,7 @@ public class RelayQueueService {
                 try (var context = QueueLogContext.enter(item); var acquired = lease.orElseThrow()) {
                     long begun = Instant.now().getEpochSecond();
                     if (!delivery.begin(begun)) {
-                        return null; // The node is stopping, or it waited too long, and gave up its claim.
+                        return null; // The node is stopping, or it waited too long, and its claim is given up or ended.
                     }
                     acquired.begin(begun);
                     if (expired) {
@@ -379,6 +369,24 @@ public class RelayQueueService {
             }
             return Optional.of(new RelayQueueWorkResult(limits.defer(item, now, maximumAge,
                     "Queue worker capacity unavailable"), List.of(), List.of()));
+        }
+    }
+
+    /**
+     * Releases expired claims during housekeeping, then checks the storage's free space, logging
+     * when it is short.
+     * <p>Claims are released whatever the space left, as delivering their items frees it.
+     */
+    static void releaseExpiredClaims(PersistentQueue<RelaySession> relayQueue, long now) {
+        try {
+            int released = relayQueue.releaseExpiredClaims(now);
+            if (released > 0) {
+                log.info("Released {} expired queue claims", released);
+                QueueMetrics.incrementReleasedClaims(released);
+            }
+            QueueDiskSpaceGuard.requireWritableStorageAndQueueSpace();
+        } catch (Exception e) {
+            log.error("RelayQueueService housekeeping error: {}", e.getMessage(), e);
         }
     }
 
@@ -1052,10 +1060,11 @@ public class RelayQueueService {
          * Begins the delivery, from when {@code queue.maxDeliverySeconds} counts, for the outcome
          * it makes too.
          *
-         * @return False when the node stopped it first, so it must not be delivered.
+         * @return False when the node stopped it first, or its claim ended while it waited, as when
+         * the queue could not be reached to extend it, so it must not be delivered.
          */
         synchronized boolean begin(long nowEpochSeconds) {
-            begun = !cancelled;
+            begun = !cancelled && !(item.hasHeldClaim() && item.getHeldClaimUntilEpochSeconds() <= nowEpochSeconds);
             if (begun) {
                 begunAtEpochSeconds = nowEpochSeconds;
                 item.beginHeldClaimDelivery(nowEpochSeconds);
