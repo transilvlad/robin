@@ -440,16 +440,22 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             statement.setString(index++, consumerId);
             statement.setLong(index++, claimUntilEpochSeconds);
             statement.setLong(index, nowEpochSeconds);
+            List<QueueItem<T>> items = new ArrayList<>();
+            Map<String, String> unreadable = new LinkedHashMap<>();
             try (ResultSet rs = statement.executeQuery()) {
-                List<QueueItem<T>> items = new ArrayList<>();
                 while (rs.next()) {
-                    items.add(readItem(rs).holdClaim());
+                    try {
+                        items.add(readItem(rs).holdClaim());
+                    } catch (QueuePayloadException e) {
+                        unreadable.put(rs.getString("queue_uid"), e.getMessage());
+                    }
                 }
-                if (!items.isEmpty()) {
-                    cachedStats = null;
-                }
-                return items;
             }
+            setAsideUnreadable(connection, unreadable, nowEpochSeconds, consumerId, claimUntilEpochSeconds);
+            if (!items.isEmpty()) {
+                cachedStats = null;
+            }
+            return items;
         } catch (SQLException e) {
             log.error("Failed to claim ready items: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to claim ready items", e);
@@ -1078,11 +1084,13 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             }
 
             // Only the rows this claim took.
-            List<QueueItem<T>> items = fetchByUIDs(connection, dueUids).stream()
+            Map<String, String> unreadable = new LinkedHashMap<>();
+            List<QueueItem<T>> items = fetchByUIDs(connection, dueUids, unreadable).stream()
                     .filter(item -> item.getState() == QueueItemState.CLAIMED
                             && consumerId.equals(item.getClaimOwner())
                             && item.getClaimedUntilEpochSeconds() == claimUntilEpochSeconds)
                     .toList();
+            setAsideUnreadable(connection, unreadable, nowEpochSeconds, consumerId, claimUntilEpochSeconds);
             connection.commit();
             if (!items.isEmpty()) {
                 cachedStats = null;
@@ -1090,6 +1098,38 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             items.forEach(QueueItem::holdClaim);
             return items;
         }
+    }
+
+    /**
+     * Hands back the claims of rows whose payload cannot be read and sets them aside for
+     * {@link #UNREADABLE_RETRY_SECONDS}, so they do not fail the claims of the rows due with them.
+     * Only rows still under this claim change.
+     *
+     * @param unreadable Reasons, by UID.
+     */
+    private void setAsideUnreadable(Connection connection, Map<String, String> unreadable, long nowEpochSeconds,
+                                    String consumerId, long claimUntilEpochSeconds) throws SQLException {
+        if (unreadable.isEmpty()) {
+            return;
+        }
+        String sql = "UPDATE " + tableName + " SET state = ?, claim_owner = NULL, claimed_until = 0,"
+                + " next_attempt_at = ?, updated_epoch = ?, last_error = ?"
+                + " WHERE queue_uid = ?" + CLAIM_FENCE;
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (Map.Entry<String, String> entry : unreadable.entrySet()) {
+                statement.setString(1, QueueItemState.READY.name());
+                statement.setLong(2, nowEpochSeconds + UNREADABLE_RETRY_SECONDS);
+                statement.setLong(3, nowEpochSeconds);
+                setErrorText(statement, 4, "Queue payload cannot be read: " + entry.getValue());
+                statement.setString(5, entry.getKey());
+                bindClaimFence(statement, 6, consumerId, claimUntilEpochSeconds);
+                if (statement.executeUpdate() > 0) {
+                    log.error("Queue item {} is set aside for {}s, as its payload cannot be read: {}",
+                            entry.getKey(), UNREADABLE_RETRY_SECONDS, entry.getValue());
+                }
+            }
+        }
+        cachedStats = null;
     }
 
     private String insertSql() {
@@ -1237,9 +1277,14 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     private void bindClaimFence(PreparedStatement statement, int index, QueueItem<T> item) throws SQLException {
+        bindClaimFence(statement, index, item.getHeldClaimOwner(), item.getHeldClaimUntilEpochSeconds());
+    }
+
+    private static void bindClaimFence(PreparedStatement statement, int index, String owner, long claimUntilEpochSeconds)
+            throws SQLException {
         statement.setString(index, QueueItemState.CLAIMED.name());
-        statement.setString(index + 1, item.getHeldClaimOwner());
-        statement.setLong(index + 2, item.getHeldClaimUntilEpochSeconds());
+        statement.setString(index + 1, owner);
+        statement.setLong(index + 2, claimUntilEpochSeconds);
     }
 
     /**
@@ -1319,6 +1364,17 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     private List<QueueItem<T>> fetchByUIDs(Connection connection, List<String> uids) throws SQLException {
+        return fetchByUIDs(connection, uids, null);
+    }
+
+    /**
+     * Fetches rows by UID, in the order given.
+     *
+     * @param unreadable Collects the rows whose payload cannot be read, by UID, with the reason,
+     *                   leaving them out; null to fail on them instead.
+     */
+    private List<QueueItem<T>> fetchByUIDs(Connection connection, List<String> uids, Map<String, String> unreadable)
+            throws SQLException {
         if (uids.isEmpty()) {
             return List.of();
         }
@@ -1331,7 +1387,16 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             try (ResultSet rs = statement.executeQuery()) {
                 Map<String, QueueItem<T>> items = new LinkedHashMap<>();
                 while (rs.next()) {
-                    QueueItem<T> item = readItem(rs);
+                    QueueItem<T> item;
+                    try {
+                        item = readItem(rs);
+                    } catch (QueuePayloadException e) {
+                        if (unreadable == null) {
+                            throw e;
+                        }
+                        unreadable.put(rs.getString("queue_uid"), e.getMessage());
+                        continue;
+                    }
                     items.put(item.getUid(), item);
                 }
                 List<QueueItem<T>> ordered = new ArrayList<>(uids.size());

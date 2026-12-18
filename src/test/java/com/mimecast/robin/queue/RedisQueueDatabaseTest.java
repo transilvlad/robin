@@ -155,6 +155,53 @@ class RedisQueueDatabaseTest {
     }
 
     @Test
+    void aClaimSetsAsideAnItemWhosePayloadCannotBeRead() {
+        QueueItem<RelaySession> corrupt = database.enqueue(QueueItem.ready(relaySession("session-corrupt")));
+        QueueItem<RelaySession> readable = database.enqueue(QueueItem.ready(relaySession("session-readable")));
+        try (var admin = new redis.clients.jedis.Jedis("localhost", 6379)) {
+            admin.set(("robin:queue:" + corrupt.getUid() + ":payload").getBytes(), new byte[]{9});
+        }
+        long now = Instant.now().getEpochSecond();
+
+        List<QueueItem<RelaySession>> claimed = database.claimReady(10, now, "redis-test", now + 60);
+
+        assertEquals(List.of(readable.getUid()), claimed.stream().map(QueueItem::getUid).toList(),
+                "The items due with it are still claimed");
+        QueueItem<RelaySession> setAside = database.list(0, 10, QueueListFilter.activeOnly()).items().stream()
+                .filter(QueueItem::isUnreadable).findFirst().orElseThrow();
+        assertEquals(QueueItemState.READY, setAside.getState(), "Its claim is handed back");
+        assertEquals(now + QueueDatabase.UNREADABLE_RETRY_SECONDS, setAside.getNextAttemptAtEpochSeconds(),
+                "Set aside, so it is not claimed again at once");
+        assertTrue(setAside.getLastError().contains("cannot be read"), setAside.getLastError());
+        assertEquals(List.of(), database.claimReady(10, now, "redis-test", now + 60));
+    }
+
+    @Test
+    void aClaimSetsAsideAnItemWhoseQueueFieldsCannotBeRead() {
+        QueueItem<RelaySession> corrupt = database.enqueue(QueueItem.ready(relaySession("session-corrupt")));
+        QueueItem<RelaySession> readable = database.enqueue(QueueItem.ready(relaySession("session-readable")));
+        String metaKey = "robin:queue:" + corrupt.getUid() + ":meta";
+        try (var admin = new redis.clients.jedis.Jedis("localhost", 6379)) {
+            admin.hset(metaKey, "retryCount", "many");
+        }
+        long now = Instant.now().getEpochSecond();
+
+        List<QueueItem<RelaySession>> claimed = database.claimReady(10, now, "redis-test", now + 60);
+
+        assertEquals(List.of(readable.getUid()), claimed.stream().map(QueueItem::getUid).toList(),
+                "The items due with it are still claimed");
+        try (var admin = new redis.clients.jedis.Jedis("localhost", 6379)) {
+            Map<String, String> meta = admin.hgetAll(metaKey);
+            assertEquals(QueueItemState.READY.name(), meta.get("state"), "Its claim is handed back");
+            assertEquals("", meta.get("claimOwner"));
+            assertEquals(String.valueOf(now + QueueDatabase.UNREADABLE_RETRY_SECONDS), meta.get("nextAttemptAt"),
+                    "Set aside, so it is not claimed again at once");
+            assertTrue(meta.get("lastError").contains("cannot be read"), meta.get("lastError"));
+        }
+        assertEquals(List.of(), database.claimReady(10, now, "redis-test", now + 60));
+    }
+
+    @Test
     void testRescheduleMakesClaimedItemReadyAgain() {
         RelaySession relaySession = relaySession("retry");
         QueueItem<RelaySession> item = database.enqueue(QueueItem.ready(relaySession));

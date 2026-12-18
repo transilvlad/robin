@@ -38,7 +38,17 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
     Set<String> applyMutations(QueueMutationBatch<T> batch);
 
     /**
+     * How long a claimed item whose payload cannot be read waits before it is claimed again.
+     */
+    long UNREADABLE_RETRY_SECONDS = 900L;
+
+    /**
      * Claims ready items for the given consumer until the lease expires.
+     *
+     * <p>An item whose payload cannot be read is not returned: its claim is handed back and it is
+     * set aside for {@link #UNREADABLE_RETRY_SECONDS}, with the reason as its last error, so it does
+     * not fail the claims of the items due with it. Another node, or this one once upgraded, may read
+     * it later; until then it stays listed, so an administrator can delete it.
      */
     List<QueueItem<T>> claimReady(int limit, long nowEpochSeconds, String consumerId, long claimUntilEpochSeconds);
 

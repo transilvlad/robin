@@ -32,6 +32,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase<T> {
     private static final Logger log = LogManager.getLogger(RedisQueueDatabase.class);
     private static final int MAX_MUTATION_ATTEMPTS = 5;
+    // Opens a script that changes an item only while it is under the claim given by ARGV[1] to
+    // ARGV[3], see claimFence: KEYS[1] is the item's meta hash.
+    private static final String CLAIM_FENCE = """
+            local meta = KEYS[1]
+            if redis.call('HGET', meta, 'state') ~= ARGV[1]
+                or redis.call('HGET', meta, 'claimOwner') ~= ARGV[2]
+                or redis.call('HGET', meta, 'claimedUntil') ~= ARGV[3] then
+              return 0
+            end
+            """;
 
     private Pool<Jedis> jedisPool;
     private final RedisConfig redisConfig;
@@ -225,16 +235,67 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
             for (int i = 0; i < ids.size(); i++) {
                 Map<String, String> meta = metaResponses.get(i).get();
                 byte[] payload = payloadResponses.get(i).get();
-                if (meta == null || meta.isEmpty() || payload == null) {
+                if (meta == null || meta.isEmpty()) {
                     continue;
                 }
-                claimed.add(decodeItem(meta, payload).holdClaim());
+                if (payload == null) {
+                    setAsideUnreadable(jedis, ids.get(i), "payload is missing", nowEpochSeconds, consumerId,
+                            claimUntilEpochSeconds);
+                    continue;
+                }
+                try {
+                    claimed.add(decodeItem(meta, payload).holdClaim());
+                } catch (QueuePayloadException e) {
+                    setAsideUnreadable(jedis, ids.get(i), e.getMessage(), nowEpochSeconds, consumerId,
+                            claimUntilEpochSeconds);
+                } catch (IllegalArgumentException e) {
+                    // A queue field, such as a count or a time, that does not parse.
+                    setAsideUnreadable(jedis, ids.get(i), "its queue fields are invalid: " + e.getMessage(),
+                            nowEpochSeconds, consumerId, claimUntilEpochSeconds);
+                }
             }
             return claimed;
         } catch (Exception e) {
             log.error("Failed to claim ready items: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to claim ready items", e);
         }
+    }
+
+    /**
+     * Hands back the claim of an item that cannot be read, as its payload is missing or corrupt or a
+     * queue field does not parse, and sets it aside for {@link #UNREADABLE_RETRY_SECONDS}, so it does
+     * not fail the claims of the items due with it. Only an item still under this claim changes.
+     */
+    private void setAsideUnreadable(Jedis jedis, String uid, String reason, long nowEpochSeconds, String consumerId,
+                                    long claimUntilEpochSeconds) {
+        String script = CLAIM_FENCE + """
+                redis.call('ZREM', KEYS[2], ARGV[8])
+                redis.call('ZADD', KEYS[3], ARGV[5], ARGV[8])
+                redis.call('HSET', meta,
+                  'state', ARGV[4],
+                  'claimOwner', '',
+                  'claimedUntil', '0',
+                  'nextAttemptAt', ARGV[5],
+                  'updatedAt', ARGV[6],
+                  'lastError', ARGV[7])
+                return 1
+                """;
+        long next = nowEpochSeconds + UNREADABLE_RETRY_SECONDS;
+        List<String> args = new ArrayList<>(claimFence(consumerId, claimUntilEpochSeconds));
+        args.addAll(List.of(QueueItemState.READY.name(), String.valueOf(next), String.valueOf(nowEpochSeconds),
+                "Queue item cannot be read: " + reason, uid));
+        Object result = jedis.eval(script, List.of(metaKey(uid), claimedKey(), readyKey()), args);
+        if (((Number) result).intValue() > 0) {
+            log.error("Queue item {} is set aside for {}s, as it cannot be read: {}",
+                    uid, UNREADABLE_RETRY_SECONDS, reason);
+        }
+    }
+
+    /**
+     * The arguments {@link #CLAIM_FENCE} checks, for an item under the given claim.
+     */
+    private static List<String> claimFence(String owner, long claimUntilEpochSeconds) {
+        return List.of(QueueItemState.CLAIMED.name(), owner, String.valueOf(claimUntilEpochSeconds));
     }
 
     @Override
@@ -316,22 +377,16 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
         if (!item.hasHeldClaim()) {
             return false;
         }
-        String script = """
-                local meta = KEYS[1]
-                if redis.call('HGET', meta, 'state') ~= ARGV[1]
-                    or redis.call('HGET', meta, 'claimOwner') ~= ARGV[2]
-                    or redis.call('HGET', meta, 'claimedUntil') ~= ARGV[3] then
-                  return 0
-                end
+        String script = CLAIM_FENCE + """
                 redis.call('HSET', meta, 'claimedUntil', ARGV[4], 'updatedAt', ARGV[5])
                 redis.call('ZADD', KEYS[2], ARGV[4], ARGV[6])
                 return 1
                 """;
+        List<String> args = new ArrayList<>(claimFence(item.getHeldClaimOwner(), item.getHeldClaimUntilEpochSeconds()));
+        args.addAll(List.of(String.valueOf(claimUntilEpochSeconds), String.valueOf(System.currentTimeMillis() / 1000),
+                item.getUid()));
         try (Jedis jedis = jedisPool.getResource()) {
-            Object result = jedis.eval(script, List.of(metaKey(item.getUid()), claimedKey()),
-                    List.of(QueueItemState.CLAIMED.name(), item.getHeldClaimOwner(),
-                            String.valueOf(item.getHeldClaimUntilEpochSeconds()), String.valueOf(claimUntilEpochSeconds),
-                            String.valueOf(System.currentTimeMillis() / 1000), item.getUid()));
+            Object result = jedis.eval(script, List.of(metaKey(item.getUid()), claimedKey()), args);
             if (((Number) result).intValue() == 0) {
                 return false;
             }

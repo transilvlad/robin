@@ -147,6 +147,14 @@ tries it instead of being suspended. A delivery still waiting that long for a
 free worker, as when the workers hang, is not started, and its claim is left to
 expire the same way.
 
+An item whose stored payload cannot be read, as when it is corrupt or was
+written by a newer Robin, is not delivered: a claim hands it back and sets it
+aside for 15 minutes, with the reason as its last error, so it does not hold up
+the items due with it. It stays listed, so an administrator can delete it, and
+a node that can read it, such as one upgraded, delivers it. With Redis, so is
+an item whose queue fields, such as its retry count, were changed to values
+that do not parse; it can be deleted by its UID.
+
 When a node stops, it first stops accepting SMTP connections and waits up to
 `smtpShutdownGraceSeconds` (default `10`, in `server.json5`) for the sessions
 already open, so mail they are sending is still queued; it then closes the
