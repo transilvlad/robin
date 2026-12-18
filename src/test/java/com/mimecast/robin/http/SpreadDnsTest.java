@@ -1,5 +1,6 @@
 package com.mimecast.robin.http;
 
+import com.mimecast.robin.util.FailoverOrder;
 import okhttp3.ConnectionPool;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -8,6 +9,7 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.SocketPolicy;
 import okio.BufferedSink;
 import org.junit.jupiter.api.Test;
 
@@ -48,45 +50,10 @@ class SpreadDnsTest {
     }
 
     @Test
-    void oneAddressIsLeftAsItIs() throws Exception {
-        InetAddress a = InetAddress.getByName("192.0.2.1");
-        assertEquals(List.of(a), new SpreadDns(host -> List.of(a)).lookup("single.example"));
-    }
-
-    @Test
-    void anAddressThatTimedOutIsTriedLastForAMinute() throws Exception {
-        InetAddress a = InetAddress.getByName("192.0.2.1");
-        InetAddress b = InetAddress.getByName("192.0.2.2");
-        InetAddress c = InetAddress.getByName("192.0.2.3");
-        AtomicLong now = new AtomicLong(1_000);
-        SpreadDns dns = new SpreadDns(host -> List.of(a, b, c), now::get);
-
-        dns.slow(b);
-        assertEquals(List.of(a, c, b), dns.lookup("pool.example"));
-        assertEquals(List.of(c, a, b), dns.lookup("pool.example"), "Still spread over the others");
-        assertEquals(List.of(c, a, b), dns.lookup("pool.example"));
-
-        now.addAndGet(SpreadDns.SLOW_MILLIS);
-        assertEquals(List.of(a, b, c), dns.lookup("pool.example"), "Back in turn after a minute");
-    }
-
-    @Test
-    void whenEveryAddressTimedOutAllAreStillTried() throws Exception {
-        InetAddress a = InetAddress.getByName("192.0.2.1");
-        InetAddress b = InetAddress.getByName("192.0.2.2");
-        SpreadDns dns = new SpreadDns(host -> List.of(a, b), () -> 1_000);
-
-        dns.slow(a);
-        dns.slow(b);
-        assertEquals(List.of(a, b), dns.lookup("pool.example"));
-        assertEquals(List.of(b, a), dns.lookup("pool.example"));
-    }
-
-    @Test
     void anAddressThatDidNotConnectInTimeIsTriedLast() throws Exception {
         InetAddress a = InetAddress.getByName("192.0.2.1");
         InetAddress b = InetAddress.getByName("192.0.2.2");
-        SpreadDns dns = new SpreadDns(host -> List.of(a, b), () -> 1_000);
+        SpreadDns dns = new SpreadDns(host -> List.of(a, b));
         var call = new OkHttpClient().newCall(new Request.Builder().url("http://pool.example/").build());
         var listener = dns.listeners(new ConnectionPool()).create(call);
 
@@ -228,6 +195,41 @@ class SpreadDnsTest {
     }
 
     @Test
+    void anAddressTakesNewConnectionsAgainOnceItsMinuteIsOver() throws Exception {
+        InetAddress v4 = InetAddress.getByName("127.0.0.1");
+        InetAddress v6 = InetAddress.getByName("::1");
+        try (MockWebServer answering = new MockWebServer(); MockWebServer recovering = new MockWebServer()) {
+            start(answering, v4, 0);
+            start(recovering, v6, answering.getPort());
+            // Takes its first request and does not answer it, then answers.
+            recovering.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+            for (int i = 0; i < 6; i++) {
+                // Each call opens a new connection, so each resolves the name again.
+                answering.enqueue(new MockResponse().setBody("answered").setHeader("Connection", "close"));
+                recovering.enqueue(new MockResponse().setBody("answered").setHeader("Connection", "close"));
+            }
+            AtomicLong clock = new AtomicLong();
+            SpreadDns dns = new SpreadDns(host -> List.of(v4, v6), clock::get);
+            ConnectionPool pool = new ConnectionPool();
+            Request request = new Request.Builder().url("http://scanner.test:" + answering.getPort() + "/").build();
+
+            perUse(dns, pool).newCall(request).execute().close();
+            assertThrows(InterruptedIOException.class, () -> perUse(dns, pool).newCall(request).execute().close());
+            assertEquals(1, recovering.getRequestCount());
+            for (int i = 0; i < 2; i++) {
+                perUse(dns, pool).newCall(request).execute().close();
+            }
+            assertEquals(1, recovering.getRequestCount(), "Tried last for its minute");
+
+            clock.addAndGet(FailoverOrder.FAILED_NANOS + 1);
+            for (int i = 0; i < 4; i++) {
+                perUse(dns, pool).newCall(request).execute().close();
+            }
+            assertEquals(3, recovering.getRequestCount(), "Then it takes its share of the new connections again");
+        }
+    }
+
+    @Test
     void aCallOnAKeptConnectionDoesNotResolveTheNameAgain() throws Exception {
         try (MockWebServer answering = new MockWebServer()) {
             answering.start(InetAddress.getLoopbackAddress(), 0);
@@ -248,6 +250,21 @@ class SpreadDnsTest {
             assertEquals(1, answering.takeRequest().getSequenceNumber() + answering.takeRequest().getSequenceNumber(),
                     "The second call used the kept connection");
             assertEquals(resolved, lookups.get(), "So a resolver that stopped answering does not hold it up");
+        }
+    }
+
+    /**
+     * Builds a client for one call, as one that scans a message does.
+     */
+    private static OkHttpClient perUse(SpreadDns dns, ConnectionPool pool) {
+        return dns.clientBuilder(pool).callTimeout(1, TimeUnit.SECONDS).build();
+    }
+
+    private static void start(MockWebServer server, InetAddress address, int port) {
+        try {
+            server.start(address, port);
+        } catch (IOException e) {
+            abort("Needs the IPv4 and IPv6 loopback addresses");
         }
     }
 

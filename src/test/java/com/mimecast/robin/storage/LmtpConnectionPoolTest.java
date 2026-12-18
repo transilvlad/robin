@@ -114,17 +114,7 @@ class LmtpConnectionPoolTest {
                     "The server that did not accept is tried last");
             second.getConnection().close();
             lmtp.join();
-
-            long later = System.nanoTime() + LmtpConnectionPool.FAILED_NANOS;
-            assertEquals(List.of("::1", "127.0.0.1"), pool.servers(later), "Then in order again");
         }
-    }
-
-    @Test
-    void eachServerHasAShareOfTheWaitForANewConnection() {
-        assertEquals(LmtpConnectionPool.CONNECT_BUDGET_MILLIS, LmtpConnectionPool.connectTimeout(1));
-        assertEquals(LmtpConnectionPool.CONNECT_BUDGET_MILLIS / 3, LmtpConnectionPool.connectTimeout(3));
-        assertEquals(1000, LmtpConnectionPool.connectTimeout(100), "At least a second each");
     }
 
     private static MessageEnvelope envelope() {

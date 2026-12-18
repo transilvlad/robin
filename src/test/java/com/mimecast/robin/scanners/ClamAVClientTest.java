@@ -1,5 +1,6 @@
 package com.mimecast.robin.scanners;
 
+import com.mimecast.robin.util.FailoverOrder;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -122,7 +123,7 @@ class ClamAVClientTest {
         ClamAVClient named = new ClamAVClient("clamav-pool", serverPort, 5, host -> {
             lookups.incrementAndGet();
             return new InetAddress[]{InetAddress.getByName("127.0.0.1")};
-        });
+        }, new FailoverOrder<>());
         assertEquals(0, lookups.get(), "Creating a client looks up nothing");
 
         assertTrue(named.ping());
@@ -289,9 +290,9 @@ class ClamAVClientTest {
     void scansMoveToTheNextAddressOfTheHostWhenOneIsDown() throws Exception {
         try (var daemon = daemons(0, LOOPBACKS[0])) {
             // Nothing listens on the IPv6 loopback address. Scans start from a different
-            // address each time, so one of the two starts with the address that is down.
+            // address each time, so the first starts with the address that is down.
             ClamAVClient pool = new ClamAVClient("clamav-pool", daemon.getPort(), 5, host ->
-                    new InetAddress[]{LOOPBACKS[1], LOOPBACKS[0]});
+                    new InetAddress[]{LOOPBACKS[1], LOOPBACKS[0]}, new FailoverOrder<>());
             assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
                 assertFalse(pool.isInfected(new byte[]{1}));
                 assertFalse(pool.isInfected(new byte[]{1}));
@@ -301,54 +302,19 @@ class ClamAVClientTest {
     }
 
     @Test
-    void anAddressWhoseScanTimedOutIsTriedLastForAMinute() throws Exception {
-        InetAddress[] addresses = {InetAddress.getByName("127.0.0.1"), InetAddress.getByName("127.0.0.2")};
-        // A port no other test uses, since the marks are shared by all clients.
-        int port = 7;
-        InetSocketAddress first = new InetSocketAddress(addresses[0], port);
-        InetSocketAddress second = new InetSocketAddress(addresses[1], port);
-        long now = System.nanoTime();
-        ClamAVClient.slow(first, now);
-
-        assertEquals(List.of(second, first), ClamAVClient.order(addresses, 0, port, now + 1, null));
-        assertEquals(List.of(second, first), ClamAVClient.order(addresses, 1, port, now + 1, null));
-        assertEquals(List.of(first, second), ClamAVClient.order(addresses, 0, port, now + ClamAVClient.SLOW_NANOS, null),
-                "First again once the minute is over");
-    }
-
-    @Test
-    void marksWhoseMinuteIsOverAreDroppedWhenAnAddressIsMarked() throws Exception {
-        // A port no other test uses, and times a minute and more in the past, since the marks are shared
-        // by all clients and other tests mark addresses at the same time.
-        InetSocketAddress gone = new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 13);
-        InetSocketAddress timedOut = new InetSocketAddress(InetAddress.getByName("127.0.0.2"), 13);
-        long now = System.nanoTime();
-        ClamAVClient.slow(gone, now - 2 * ClamAVClient.SLOW_NANOS);
-        ClamAVClient.slow(timedOut, now - ClamAVClient.SLOW_NANOS / 2);
-
-        assertFalse(ClamAVClient.marked(gone), "No longer kept for an address the host name may not give again");
-        assertTrue(ClamAVClient.marked(timedOut));
-    }
-
-    @Test
     void aDaemonThatStopsAnsweringIsTriedLastWhileTheOtherAnswers() throws Exception {
         try (var answering = daemons(0, LOOPBACKS[0]);
              var hung = daemons(answering.getPort(), LOOPBACKS[1])) {
             // Reads the scan and never answers, like a paused daemon.
             hung.fail(ClamAVMockServer.Fault.STALL);
-            ClamAVClient pool = new ClamAVClient("clamav-pool", answering.getPort(), 1, host -> LOOPBACKS.clone());
+            ClamAVClient pool = new ClamAVClient("clamav-pool", answering.getPort(), 1, host -> LOOPBACKS.clone(),
+                    new FailoverOrder<>());
 
-            // Scans start from each address in turn, so one soon reaches the daemon that does not answer. Other tests
-            // move the shared turn too, so it may not be the first or second.
-            int failed = 0;
-            for (int scan = 0; scan < 20 && failed == 0; scan++) {
-                try {
-                    pool.isInfected(new byte[]{1});
-                } catch (UncheckedIOException e) {
-                    failed++;
-                }
-            }
-            assertEquals(1, failed);
+            // Scans start from each address in turn, so the second reaches the daemon that does not answer.
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                assertFalse(pool.isInfected(new byte[]{1}));
+                assertThrows(UncheckedIOException.class, () -> pool.isInfected(new byte[]{1}));
+            });
             assertEquals(1, hung.getConnections().size());
 
             assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
@@ -432,15 +398,17 @@ class ClamAVClientTest {
             // The first scan is dropped late, and the second is not answered.
             daemons.setScanDelay(3200);
             daemons.fail(ClamAVMockServer.Fault.CLOSE, ClamAVMockServer.Fault.STALL);
-            ClamAVClient pool = client(daemons, 4);
+            FailoverOrder<InetSocketAddress> order = new FailoverOrder<>();
+            ClamAVClient pool = new ClamAVClient("clamav-pool", daemons.getPort(), 4, host -> LOOPBACKS.clone(),
+                    order);
             long start = System.nanoTime();
             assertTimeoutPreemptively(Duration.ofSeconds(8), () ->
                     assertThrows(UncheckedIOException.class, () -> pool.isInfected(new byte[]{1})));
             long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
             assertEquals(2, daemons.getConnections().size());
             assertTrue(elapsed < 5000, "Both scans within the 4 second timeout, took " + elapsed + " ms");
-            assertFalse(ClamAVClient.marked(new InetSocketAddress(daemons.getConnections().get(1), daemons.getPort())),
-                    "The address that ran out of the time the other left is not tried last");
+            assertTrue(order.failed(new InetSocketAddress(daemons.getConnections().get(1), daemons.getPort())),
+                    "The address that ran out of the time the other left was not tried last");
         }
     }
 
@@ -468,7 +436,7 @@ class ClamAVClientTest {
             daemon.fail(ClamAVMockServer.Fault.CLOSE_MID_STREAM, ClamAVMockServer.Fault.CLOSE_MID_STREAM,
                     ClamAVMockServer.Fault.CLOSE_MID_STREAM, ClamAVMockServer.Fault.CLOSE_MID_STREAM);
             ClamAVClient pool = new ClamAVClient("clamav-down-" + UUID.randomUUID(), daemon.getPort(), 5,
-                    host -> new InetAddress[]{LOOPBACKS[1], LOOPBACKS[0]});
+                    host -> new InetAddress[]{LOOPBACKS[1], LOOPBACKS[0]}, new FailoverOrder<>());
             for (int scan = 0; scan < 2; scan++) {
                 assertThrows(UncheckedIOException.class, () -> pool.isInfected(new byte[]{1}));
             }
@@ -492,7 +460,7 @@ class ClamAVClientTest {
             ClamAVClient pool = new ClamAVClient("clamav-pool", daemons.getPort(), 5, host -> {
                 lookups.incrementAndGet();
                 return LOOPBACKS.clone();
-            });
+            }, new FailoverOrder<>());
 
             assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertFalse(pool.isInfected(new byte[]{1})));
             assertEquals(2, daemons.getConnections().size(), "Scanned again");
@@ -515,7 +483,8 @@ class ClamAVClientTest {
         };
         try {
             for (int scan = 0; scan < 2; scan++) {
-                ClamAVClient bounded = new ClamAVClient("clamav-hung-resolver", serverPort, 1, hung);
+                ClamAVClient bounded = new ClamAVClient("clamav-hung-resolver", serverPort, 1, hung,
+                        new FailoverOrder<>());
                 assertTimeoutPreemptively(Duration.ofSeconds(3), () ->
                         assertThrows(UncheckedIOException.class, () -> bounded.isInfected(new byte[]{1})));
             }
@@ -525,7 +494,8 @@ class ClamAVClientTest {
         }
 
         // Once the lookup answers, scans use the addresses it found.
-        ClamAVClient resolved = new ClamAVClient("clamav-hung-resolver", serverPort, 5, hung);
+        ClamAVClient resolved = new ClamAVClient("clamav-hung-resolver", serverPort, 5, hung,
+                new FailoverOrder<>());
         assertTimeoutPreemptively(Duration.ofSeconds(5), () -> assertFalse(resolved.isInfected(new byte[]{1})));
     }
 
@@ -533,19 +503,19 @@ class ClamAVClientTest {
     void anAddressThatDroppedTheScanIsTriedLast() throws Exception {
         InetAddress[] addresses = {InetAddress.getByName("127.0.0.1"), InetAddress.getByName("127.0.0.2"),
                 InetAddress.getByName("127.0.0.3")};
-        // A port no other test uses, since the marks are shared by all clients.
-        int port = 9;
+        int port = 3310;
         InetSocketAddress first = new InetSocketAddress(addresses[0], port);
         InetSocketAddress second = new InetSocketAddress(addresses[1], port);
         InetSocketAddress third = new InetSocketAddress(addresses[2], port);
-        long now = System.nanoTime();
+        FailoverOrder<InetSocketAddress> order = new FailoverOrder<>();
+        ClamAVClient pool = new ClamAVClient("clamav-pool", port, 5, host -> addresses.clone(), order);
 
-        assertEquals(List.of(second, third, first), ClamAVClient.order(addresses, 0, port, now, first));
-        assertEquals(List.of(third, first, second), ClamAVClient.order(addresses, 2, port, now, second));
-        ClamAVClient.slow(third, now);
-        assertEquals(List.of(second, third, first), ClamAVClient.order(addresses, 0, port, now + 1, first),
+        assertEquals(List.of(second, third, first), pool.order(addresses, first));
+        assertEquals(List.of(third, first, second), pool.order(addresses, second));
+        order.failed(third);
+        assertEquals(List.of(second, third, first), pool.order(addresses, first),
                 "After those whose scan timed out");
-        assertEquals(List.of(first, second, third), ClamAVClient.order(addresses, 0, port, now + 1,
+        assertEquals(List.of(first, second, third), pool.order(addresses,
                 new InetSocketAddress(InetAddress.getByName("127.0.0.4"), port)), "Not one of the host's addresses");
     }
 
@@ -571,7 +541,8 @@ class ClamAVClientTest {
      * @return Client.
      */
     private static ClamAVClient client(ClamAVMockServer daemons, int timeoutSeconds) {
-        return new ClamAVClient("clamav-pool", daemons.getPort(), timeoutSeconds, host -> LOOPBACKS.clone());
+        return new ClamAVClient("clamav-pool", daemons.getPort(), timeoutSeconds, host -> LOOPBACKS.clone(),
+                new FailoverOrder<>());
     }
 
     /**

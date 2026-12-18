@@ -1,5 +1,6 @@
 package com.mimecast.robin.http;
 
+import com.mimecast.robin.util.FailoverOrder;
 import okhttp3.Connection;
 import okhttp3.ConnectionPool;
 import okhttp3.Dns;
@@ -15,12 +16,9 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
@@ -40,12 +38,8 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
  * where an address is to take new connections again once its minute is over.
  */
 public final class SpreadDns implements Dns {
-    static final long SLOW_MILLIS = TimeUnit.MINUTES.toMillis(1);
-
     private final Dns delegate;
-    private final LongSupplier clock;
-    private final AtomicInteger next = new AtomicInteger();
-    private final Map<InetAddress, Long> slowUntil = new ConcurrentHashMap<>();
+    private final FailoverOrder<InetAddress> addresses;
 
     // How many addresses each host name had when it was last resolved.
     private final Map<String, Integer> resolved = new ConcurrentHashMap<>();
@@ -63,45 +57,19 @@ public final class SpreadDns implements Dns {
      * @param delegate Resolver of the addresses.
      */
     public SpreadDns(Dns delegate) {
-        this(delegate, System::currentTimeMillis);
+        this(delegate, System::nanoTime);
     }
 
     SpreadDns(Dns delegate, LongSupplier clock) {
         this.delegate = delegate;
-        this.clock = clock;
+        this.addresses = new FailoverOrder<>(clock);
     }
 
     @Override
     public List<InetAddress> lookup(String hostname) throws UnknownHostException {
-        List<InetAddress> addresses = delegate.lookup(hostname);
-        resolved.put(hostname, addresses.size());
-        if (addresses.size() < 2) {
-            return addresses;
-        }
-        int start = Math.floorMod(next.getAndIncrement(), addresses.size());
-        List<InetAddress> spread = new ArrayList<>(addresses.size());
-        spread.addAll(addresses.subList(start, addresses.size()));
-        spread.addAll(addresses.subList(0, start));
-        if (slowUntil.isEmpty()) {
-            return spread;
-        }
-
-        long now = clock.getAsLong();
-        List<InetAddress> answering = new ArrayList<>(spread.size());
-        List<InetAddress> slow = new ArrayList<>();
-        for (InetAddress address : spread) {
-            Long until = slowUntil.get(address);
-            if (until == null) {
-                answering.add(address);
-            } else if (until <= now) {
-                slowUntil.remove(address, until);
-                answering.add(address);
-            } else {
-                slow.add(address);
-            }
-        }
-        answering.addAll(slow);
-        return answering;
+        List<InetAddress> found = delegate.lookup(hostname);
+        resolved.put(hostname, found.size());
+        return addresses.spread(found);
     }
 
     /**
@@ -147,7 +115,7 @@ public final class SpreadDns implements Dns {
             }
             resolved.put(hostname, count);
         }
-        return Math.min(budgetMillis, Math.max(1000, budgetMillis / Math.max(1, count)));
+        return FailoverOrder.connectTimeout(budgetMillis, count);
     }
 
     /**
@@ -239,20 +207,8 @@ public final class SpreadDns implements Dns {
      * @param pool    Connections of the client.
      */
     private void timedOut(InetAddress address, ConnectionPool pool) {
-        if (slow(address)) {
+        if (addresses.failed(address)) {
             pool.evictAll();
         }
-    }
-
-    /**
-     * Tries an address last for a minute.
-     *
-     * @param address Address that did not answer in time.
-     * @return True if it was not tried last already.
-     */
-    boolean slow(InetAddress address) {
-        long now = clock.getAsLong();
-        Long until = slowUntil.put(address, now + SLOW_MILLIS);
-        return until == null || until <= now;
     }
 }

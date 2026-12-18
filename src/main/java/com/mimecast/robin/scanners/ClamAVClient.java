@@ -1,5 +1,6 @@
 package com.mimecast.robin.scanners;
 
+import com.mimecast.robin.util.FailoverOrder;
 import com.mimecast.robin.util.LogThrottle;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -39,7 +40,6 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * ClamAV antivirus scanner client.
@@ -87,22 +87,17 @@ public class ClamAVClient {
         return thread;
     });
 
-    private static final AtomicInteger NEXT_ADDRESS = new AtomicInteger();
-
     /**
-     * How long an address whose scan timed out is tried last.
-     * <p>A daemon that accepts connections but no longer answers then holds up one scan, not one in every few.
+     * Order of the addresses of each scan, shared by all clients. An address whose connection or scan timed out
+     * is tried last, so a daemon that accepts connections but no longer answers holds up one scan, not one in
+     * every few.
      */
-    static final long SLOW_NANOS = TimeUnit.MINUTES.toNanos(1);
-
-    /**
-     * Addresses whose last scan timed out, with the {@link System#nanoTime()} until which they are tried last.
-     */
-    private static final Map<InetSocketAddress, Long> SLOW_UNTIL = new ConcurrentHashMap<>();
+    private static final FailoverOrder<InetSocketAddress> ADDRESS_ORDER = new FailoverOrder<>();
 
     private final String host;
     private final int port;
     private final AddressResolver resolver;
+    private final FailoverOrder<InetSocketAddress> addressOrder;
     private final int timeoutMillis;
     private Map<String, Collection<String>> viruses;
 
@@ -143,18 +138,20 @@ public class ClamAVClient {
      * @param timeoutSeconds Positive scan timeout in seconds.
      */
     public ClamAVClient(String host, int port, int timeoutSeconds) {
-        this(host, port, timeoutSeconds, SYSTEM_RESOLVER);
+        this(host, port, timeoutSeconds, SYSTEM_RESOLVER, ADDRESS_ORDER);
     }
 
     /**
-     * Creates a client that resolves the host name with the given resolver.
+     * Creates a client that resolves the host name with the given resolver, and orders its addresses as given.
      *
      * @param host ClamAV hostname.
      * @param port ClamAV port.
      * @param timeoutSeconds Positive scan timeout in seconds.
      * @param resolver Resolves the host name once for each scan.
+     * @param addressOrder Order of the addresses of each scan.
      */
-    ClamAVClient(String host, int port, int timeoutSeconds, AddressResolver resolver) {
+    ClamAVClient(String host, int port, int timeoutSeconds, AddressResolver resolver,
+                 FailoverOrder<InetSocketAddress> addressOrder) {
         if (timeoutSeconds <= 0) {
             throw new IllegalArgumentException("ClamAV timeout must be positive");
         }
@@ -162,6 +159,7 @@ public class ClamAVClient {
         this.host = host;
         this.port = port;
         this.resolver = resolver;
+        this.addressOrder = addressOrder;
         log.trace("ClamAV client initialized with {}:{}", host, port);
     }
 
@@ -479,8 +477,7 @@ public class ClamAVClient {
      * @throws IOException If no address accepted in time.
      */
     private Socket connect(InetAddress[] addresses, long deadlineNanos, InetSocketAddress dropped) throws IOException {
-        List<InetSocketAddress> order = order(addresses, Math.floorMod(NEXT_ADDRESS.getAndIncrement(), addresses.length),
-                port, System.nanoTime(), dropped);
+        List<InetSocketAddress> order = order(addresses, dropped);
         IOException failure = null;
         for (int i = 0; i < order.size(); i++) {
             long remaining = remainingMillis(deadlineNanos);
@@ -512,33 +509,19 @@ public class ClamAVClient {
     }
 
     /**
-     * Orders the addresses of a scan: in turn from the given one, then those whose scan timed out recently,
-     * then the one that dropped the content's last scan.
+     * Orders the addresses of a scan: in turn from a different one on each scan, then those whose connection or
+     * scan timed out recently, then the one that dropped the content's last scan.
      *
      * @param addresses Addresses of the host name.
-     * @param start     Index of the address to try first.
-     * @param port      ClamAV port.
-     * @param now       Current {@link System#nanoTime()}.
      * @param dropped   Address that dropped the content's last scan, or null.
      * @return Addresses to try, in order.
      */
-    static List<InetSocketAddress> order(InetAddress[] addresses, int start, int port, long now,
-                                         InetSocketAddress dropped) {
+    List<InetSocketAddress> order(InetAddress[] addresses, InetSocketAddress dropped) {
         List<InetSocketAddress> order = new ArrayList<>(addresses.length);
-        List<InetSocketAddress> slow = new ArrayList<>();
-        for (int i = 0; i < addresses.length; i++) {
-            InetSocketAddress address = new InetSocketAddress(addresses[(start + i) % addresses.length], port);
-            Long until = SLOW_UNTIL.get(address);
-            if (until != null && until - now > 0) {
-                slow.add(address);
-            } else {
-                if (until != null) {
-                    SLOW_UNTIL.remove(address, until);
-                }
-                order.add(address);
-            }
+        for (InetAddress address : addresses) {
+            order.add(new InetSocketAddress(address, port));
         }
-        order.addAll(slow);
+        order = addressOrder.spread(order);
         if (dropped != null && order.remove(dropped)) {
             order.add(dropped);
         }
@@ -555,32 +538,9 @@ public class ClamAVClient {
      * @param addresses Number of addresses of the host name.
      */
     private void timedOut(InetSocketAddress address, long since, int addresses) {
-        long now = System.nanoTime();
-        if (now - since >= TimeUnit.MILLISECONDS.toNanos(timeoutMillis) / (2L * addresses)) {
-            slow(address, now);
+        if (System.nanoTime() - since >= TimeUnit.MILLISECONDS.toNanos(timeoutMillis) / (2L * addresses)) {
+            addressOrder.failed(address);
         }
-    }
-
-    /**
-     * Marks an address whose connection or scan timed out, so it is tried last for a minute.
-     * <p>Drops the marks whose minute is over, so those of addresses the host name no longer gives do not stay.
-     *
-     * @param address Address and port.
-     * @param now     {@link System#nanoTime()} of the timeout.
-     */
-    static void slow(InetSocketAddress address, long now) {
-        SLOW_UNTIL.values().removeIf(until -> until - now <= 0);
-        SLOW_UNTIL.put(address, now + SLOW_NANOS);
-    }
-
-    /**
-     * Tells whether an address has a mark, over or not.
-     *
-     * @param address Address and port.
-     * @return True if the address is marked.
-     */
-    static boolean marked(InetSocketAddress address) {
-        return SLOW_UNTIL.containsKey(address);
     }
 
     private static long remainingMillis(long deadlineNanos) {

@@ -6,15 +6,13 @@ import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.connection.SmtpFoundation;
 import com.mimecast.robin.smtp.session.Session;
+import com.mimecast.robin.util.FailoverOrder;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -56,21 +54,16 @@ public class LmtpConnectionPool {
     private final boolean tls;
 
     /**
-     * How long a server that did not accept a connection is tried last.
-     */
-    static final long FAILED_NANOS = TimeUnit.MINUTES.toNanos(1);
-
-    /**
      * How long a new connection may wait for the servers to accept it, all of them together, so
      * servers that are all down do not cost each delivery a timeout for every one in the list.
      */
     static final int CONNECT_BUDGET_MILLIS = SmtpFoundation.DEFAULTTIMEOUT;
 
     /**
-     * Servers that recently did not accept a connection, with the {@link System#nanoTime()} until
-     * which they are tried last. Holds at most the configured servers.
+     * Order of the servers for a new connection: as configured, then those that recently did not accept
+     * one, so a server that is down costs one connection its timeout, not every new one.
      */
-    private final Map<String, Long> failedUntil = new ConcurrentHashMap<>();
+    private final FailoverOrder<String> serverOrder = new FailoverOrder<>();
 
     private volatile boolean closed = false;
 
@@ -281,12 +274,12 @@ public class LmtpConnectionPool {
      * Creates a new LMTP connection.
      */
     protected PooledLmtpConnection createNewConnection(MessageEnvelope envelope) {
-        List<String> order = servers(System.nanoTime());
+        List<String> order = serverOrder.order(servers);
         try {
             // Create session for LMTP
             Session session = Factories.getSession()
                     .setMx(order)
-                    .setConnectTimeout(connectTimeout(order.size()))
+                    .setConnectTimeout(FailoverOrder.connectTimeout(CONNECT_BUDGET_MILLIS, order.size()))
                     .setPort(port)
                     .setTls(tls)
                     .setLhlo(Config.getServer().getHostname());
@@ -299,14 +292,11 @@ public class LmtpConnectionPool {
             try {
                 connection.connect();
             } catch (IOException e) {
-                long now = System.nanoTime();
-                order.forEach(server -> failed(server, now));
+                order.forEach(serverOrder::failed);
                 throw e;
             }
             // Servers before the one that accepted did not.
-            long now = System.nanoTime();
-            order.subList(0, Math.max(0, order.indexOf(connection.getServer())))
-                    .forEach(server -> failed(server, now));
+            order.subList(0, Math.max(0, order.indexOf(connection.getServer()))).forEach(serverOrder::failed);
 
             // Do LHLO handshake
             LmtpBehaviour behaviour = new LmtpBehaviour();
@@ -326,52 +316,6 @@ public class LmtpConnectionPool {
             return null;
         }
     }
-
-    /**
-     * Gets the time each server has to accept a new connection: an equal share of
-     * {@link #CONNECT_BUDGET_MILLIS}, at least a second.
-     *
-     * @param servers Servers to try.
-     */
-    static int connectTimeout(int servers) {
-        return Math.max(1000, CONNECT_BUDGET_MILLIS / Math.max(1, servers));
-    }
-
-    /**
-     * Orders the servers for a new connection: as configured, then those that recently did not
-     * accept one, so a server that is down costs one connection its timeout, not every new one.
-     *
-     * @param now Current {@link System#nanoTime()}.
-     * @return Servers to try, in order.
-     */
-    List<String> servers(long now) {
-        List<String> order = new ArrayList<>(servers.size());
-        List<String> failing = new ArrayList<>();
-        for (String server : servers) {
-            Long until = failedUntil.get(server);
-            if (until != null && until - now > 0) {
-                failing.add(server);
-            } else {
-                if (until != null) {
-                    failedUntil.remove(server, until);
-                }
-                order.add(server);
-            }
-        }
-        order.addAll(failing);
-        return order;
-    }
-
-    /**
-     * Marks a server that did not accept a connection, so it is tried last for a minute.
-     *
-     * @param server Server address.
-     * @param now    {@link System#nanoTime()} of the failure.
-     */
-    void failed(String server, long now) {
-        failedUntil.put(server, now + FAILED_NANOS);
-    }
-
 
     protected PooledLmtpConnection trackNewConnection(Connection connection, String serverKey) {
         totalConnections.incrementAndGet();
