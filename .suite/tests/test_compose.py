@@ -450,6 +450,14 @@ class ComposeModelTest(unittest.TestCase):
                 config = (SUITE / ("cfg-production" if production else "cfg") / "rspamd.json5").read_text()
                 self.assertIn(f'apiKeyFile: "{target}"', config)
 
+    def test_postgres_is_healthy_only_once_its_server_takes_tcp_connections(self):
+        # The image's first start initialises the database with a server on its socket alone.
+        for production in (False, True):
+            with self.subTest(production=production), DockerFixture() as fixture:
+                service = production_model(fixture, production=production)["services"]["suite-postgres"]
+                self.assertEqual(["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d robin"],
+                                 service["healthcheck"]["test"])
+
     def test_demo_defaults_to_loopback_without_production_secret_mounts(self):
         with DockerFixture() as fixture:
             services = production_model(fixture, production=False)["services"]
