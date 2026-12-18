@@ -155,6 +155,19 @@ class RedisQueueDatabaseTest {
     }
 
     @Test
+    void anItemThatCannotBeReadStillExists() {
+        QueueItem<RelaySession> corrupt = database.enqueue(QueueItem.ready(relaySession("session-corrupt")));
+        QueueItem<RelaySession> readable = database.enqueue(QueueItem.ready(relaySession("session-readable")));
+        try (var admin = new redis.clients.jedis.Jedis("localhost", 6379)) {
+            admin.set(("robin:queue:" + corrupt.getUid() + ":payload").getBytes(), new byte[]{9});
+        }
+
+        assertEquals(Set.of(corrupt.getUid(), readable.getUid()),
+                database.existingUIDs(List.of(corrupt.getUid(), readable.getUid(), "absent", readable.getUid())),
+                "Its files are kept, and the check does not fail on it");
+    }
+
+    @Test
     void aClaimSetsAsideAnItemWhosePayloadCannotBeRead() {
         QueueItem<RelaySession> corrupt = database.enqueue(QueueItem.ready(relaySession("session-corrupt")));
         QueueItem<RelaySession> readable = database.enqueue(QueueItem.ready(relaySession("session-readable")));

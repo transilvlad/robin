@@ -16,7 +16,9 @@ import redis.clients.jedis.util.Pool;
 
 import java.io.Serializable;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -470,6 +472,33 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
         } catch (Exception e) {
             log.error("Failed to get queue item {}: {}", uid, e.getMessage(), e);
             throw new RuntimeException("Failed to get queue item", e);
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>Checks only that their keys exist, so an item that cannot be read counts too.
+     */
+    @Override
+    public Set<String> existingUIDs(Collection<String> uids) {
+        List<String> distinct = new ArrayList<>(new LinkedHashSet<>(uids));
+        try (Jedis jedis = jedisPool.getResource()) {
+            Pipeline pipeline = jedis.pipelined();
+            List<Response<Long>> keys = new ArrayList<>(distinct.size());
+            for (String uid : distinct) {
+                keys.add(pipeline.exists(metaKey(uid), payloadKey(uid)));
+            }
+            pipeline.sync();
+            Set<String> existing = new HashSet<>();
+            for (int i = 0; i < distinct.size(); i++) {
+                if (keys.get(i).get() > 0) {
+                    existing.add(distinct.get(i));
+                }
+            }
+            return existing;
+        } catch (Exception e) {
+            log.error("Failed to check queue items: {}", e.getMessage(), e);
+            throw new RuntimeException("Failed to check queue items", e);
         }
     }
 

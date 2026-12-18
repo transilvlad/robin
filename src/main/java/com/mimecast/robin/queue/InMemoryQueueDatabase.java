@@ -2,6 +2,8 @@ package com.mimecast.robin.queue;
 
 import java.io.Serializable;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -221,6 +223,17 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
     public synchronized QueueItem<T> getByUID(String uid) {
         QueueItem<T> item = items.get(uid);
         return item == null ? null : copyItem(item);
+    }
+
+    @Override
+    public synchronized Set<String> existingUIDs(Collection<String> uids) {
+        Set<String> existing = new HashSet<>();
+        for (String uid : uids) {
+            if (items.containsKey(uid)) {
+                existing.add(uid);
+            }
+        }
+        return existing;
     }
 
     @Override

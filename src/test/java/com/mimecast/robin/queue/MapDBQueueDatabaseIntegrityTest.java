@@ -83,6 +83,24 @@ class MapDBQueueDatabaseIntegrityTest {
     }
 
     @Test
+    void itemsInAnyStateExist() {
+        MapDBQueueDatabase<String> database = new MapDBQueueDatabase<>(tempDir.resolve("existing.db").toFile(), 1);
+        database.initialize();
+        try {
+            database.enqueue(QueueItem.restore("ready", 100, "ready payload").readyAt(1));
+            database.enqueue(QueueItem.restore("claimed", 101, "claimed payload").readyAt(1));
+            database.claimByUID("claimed", "consumer", 1000);
+            database.enqueue(QueueItem.restore("dead", 102, "dead payload").readyAt(1));
+            database.markDead("dead", "permanent failure");
+
+            assertEquals(Set.of("ready", "claimed", "dead"),
+                    database.existingUIDs(List.of("ready", "claimed", "dead", "absent")));
+        } finally {
+            database.close();
+        }
+    }
+
+    @Test
     void initializeFailsClearlyWhenMapDbFileIsCorrupt() throws Exception {
         Path queueFile = tempDir.resolve("test-corrupt-queue.db");
         Files.writeString(queueFile, "not a mapdb database");

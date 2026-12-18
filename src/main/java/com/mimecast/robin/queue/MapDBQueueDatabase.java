@@ -12,6 +12,7 @@ import org.mapdb.serializer.SerializerJava;
 import java.io.File;
 import java.io.Serializable;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -324,6 +325,21 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     public synchronized QueueItem<T> getByUID(String uid) {
         QueueItem<T> item = items.get(uid);
         return item == null ? null : copyItem(item);
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>Without copying the items, and with those quarantined, as their files may still be needed.
+     */
+    @Override
+    public synchronized Set<String> existingUIDs(Collection<String> uids) {
+        Set<String> existing = new HashSet<>();
+        for (String uid : uids) {
+            if (quarantinedUids.contains(uid) || items.containsKey(uid)) {
+                existing.add(uid);
+            }
+        }
+        return existing;
     }
 
     @Override
