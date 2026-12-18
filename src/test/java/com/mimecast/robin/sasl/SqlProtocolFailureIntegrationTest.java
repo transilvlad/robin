@@ -61,7 +61,7 @@ class SqlProtocolFailureIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"auth", "domain", "alias", "user"})
-    void backendOutagesReturn451WithoutPermanentFailure(String stage) throws Exception {
+    void backendOutagesReturnTemporaryFailuresWithoutPermanentFailure(String stage) throws Exception {
         var sql = Config.getServer().getDovecot().getMapProperty("authSql");
         if ("domain".equals(stage)) {
             sql.put("domainQuery", "SELECT 1 WHERE CAST(? AS TEXT) IS NOT NULL");
@@ -83,7 +83,9 @@ class SqlProtocolFailureIntegrationTest {
                     assertFalse(new ServerRcpt().process(connection, new Verb("RCPT TO: <user@example.test>")));
                     assertTrue(connection.getSession().getEnvelopes().getLast().getRcpts().isEmpty());
                 }
-                assertEquals(1, connection.getOutput().lines().filter(line -> line.startsWith("451")).count());
+                // AUTH answers a temporary authentication failure; RCPT a temporary local error.
+                String code = "auth".equals(stage) ? "454 4.7.0" : "451";
+                assertEquals(1, connection.getOutput().lines().filter(line -> line.startsWith(code)).count());
                 assertFalse(connection.getOutput().lines().anyMatch(line -> line.startsWith("535") || line.startsWith("550")));
             } finally {
                 connection.getSession().close();

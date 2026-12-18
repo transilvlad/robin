@@ -236,12 +236,17 @@ When SQL authentication is enabled, Robin validates the password query and,
 when user lookup is enabled, the user/domain/alias queries before starting queue
 workers or mail listeners. A blank password query selects the existing default
 pgcrypto query; enabled user lookup requires a non-empty `userQuery`.
-Unavailable tables, queries or database access stop startup rather than leaving
-the authentication providers uninitialized. Empty optional domain/alias queries
-retain their documented skip behavior.
+A query the database refuses, such as one naming a missing table, stops startup
+rather than leaving the authentication providers uninitialized. A database that
+does not answer does not: the node starts without checking the queries, so a
+database outage does not keep restarting every node, and answers as below until
+the database answers. A database that refuses the authSql user or password is
+logged as an error naming the credentials, at startup and at most once a minute
+while AUTH meets it, as the node will not recover until they are fixed. Empty
+optional domain/alias queries retain their documented skip behavior.
 
-At runtime, SQL authentication and directory failures produce temporary SMTP
-`451` responses so clients can retry. A reachable database returning invalid
+At runtime, SQL authentication failures produce `454 4.7.0` and directory
+failures `451` temporary SMTP responses so clients can retry. A reachable database returning invalid
 credentials still produces `535`; a genuinely unknown recipient/domain still
 produces `550`. Programmatic `SqlAuthProvider` and `SqlUserLookup` calls throw
 `IllegalStateException` with the SQL failure as their cause instead of returning

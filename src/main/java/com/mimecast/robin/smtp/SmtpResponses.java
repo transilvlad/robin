@@ -125,6 +125,11 @@ public final class SmtpResponses {
     public static final String INTERNAL_ERROR_451 = "451 4.3.2 Internal server error [%s]";
 
     /**
+     * 454 Temporary authentication failure, such as while the authentication backend is unavailable.
+     */
+    public static final String AUTH_TEMPORARY_FAILURE_454 = "454 4.7.0 Temporary authentication failure [%s]";
+
+    /**
      * 452 Envelope limit exceeded.
      */
     public static final String ENVELOPE_LIMIT_EXCEEDED_452 = "452 4.5.3 Envelope limit exceeded [%s]";

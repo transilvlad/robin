@@ -102,8 +102,8 @@ public class ServerAuth extends ServerProcessor {
                             return SubmissionLimits.authenticationFailed(connection);
                         }
                     } catch (Exception e) {
-                        log.error("SQL authentication error: {}", e.getMessage());
-                        connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
+                        SqlAuthManager.logUnavailable(e);
+                        connection.write(String.format(SmtpResponses.AUTH_TEMPORARY_FAILURE_454, connection.getSession().getUID()));
                         return false;
                     }
                 } else if (Config.getServer().getDovecot().isAuthSocketEnabled()) {

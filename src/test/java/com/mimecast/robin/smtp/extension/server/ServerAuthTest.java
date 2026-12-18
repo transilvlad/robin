@@ -436,6 +436,29 @@ class ServerAuthTest {
         }
     }
 
+    @Test
+    void sqlAuthAnswersATemporaryFailureWhileItsDatabaseIsDown() throws IOException {
+        Config.getServer().getMap().put("dovecot", Map.of("userLookup", false,
+                "authSql", Map.of("enabled", true, "passwordQuery", "SELECT password FROM users WHERE email=?")));
+        SqlAuthManager.close();
+        try (var source = new HikariDataSource() {
+            @Override
+            public java.sql.Connection getConnection() throws java.sql.SQLException {
+                throw new java.sql.SQLException("database unavailable", "08006");
+            }
+        }) {
+            SqlAuthManager.init(source);
+            ConnectionMock connection = auditedConnection(new StringBuilder());
+            assertFalse(new ServerAuth().process(connection,
+                    new Verb("AUTH PLAIN " + plainPayload("tony@example.com", "stark"))));
+            assertTrue(connection.getOutput().contains("454 4.7.0 Temporary authentication failure"), connection.getOutput());
+            assertFalse(connection.getSession().isAuth());
+            assertTrue(audit.messages.isEmpty());
+        } finally {
+            SqlAuthManager.close();
+        }
+    }
+
     private ConnectionMock auditedConnection(StringBuilder input) {
         ConnectionMock connection = new ConnectionMock(input);
         connection.enableSmtpAudit("submission");
