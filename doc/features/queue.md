@@ -215,7 +215,7 @@ MapDB is a lightweight, file-based embedded database. It is the default backend 
 ```
 
 ### Redis
-Redis provides high-performance in-memory queue persistence with optional disk persistence. Fully compatible with AWS Elasticache for Redis and standard Redis instances. Uses Redis LIST operations for FIFO queue behavior with Java serialization.
+Redis provides high-performance in-memory queue persistence with optional disk persistence. Fully compatible with AWS Elasticache for Redis and standard Redis instances. Each item is a hash of its queue fields and a string holding its payload, under the queue key; sorted sets index the items by creation time, by when they are next due, by when their claim expires, and the dead ones, and Lua scripts change an item and its indexes together.
 
 **Configuration:**
 ```json5
@@ -642,7 +642,7 @@ reset its original age.
 | `queueRedis.sentinel.master` | String | (none) | Name of the master Redis Sentinel monitors; reaches Redis through Sentinel instead of `host` and `port`, and follows the master when it fails over |
 | `queueRedis.sentinel.nodes` | List | (none) | Sentinels as `host:port`; required with `sentinel.master` |
 | `queueRedis.sentinel.user`, `queueRedis.sentinel.password` | String | (none) | ACL user and password of the sentinels |
-| `queueRedis.queueKey` | String | `robin:queue` | Redis key name for the queue LIST |
+| `queueRedis.queueKey` | String | `robin:queue` | Prefix of the queue's Redis keys |
 
 ### MariaDB Options
 | Option | Type | Default | Description |
@@ -879,8 +879,9 @@ All queue backends implement the `QueueDatabase` interface, providing:
 
 ### Redis Backend
 The Redis backend uses Jedis client library and provides:
-- FIFO queue operations using Redis LIST (LPUSH for enqueue, RPOP for dequeue)
-- Java object serialization for queue items
+- Each item as a hash of its queue fields and a payload string, indexed by sorted sets of creation time, due time, claim expiry and dead items
+- Claims and their fences as Lua scripts, and outcomes as transactions that watch each item's claim
+- A compact encoding of relay sessions as payloads, with Java serialization for other payloads
 - Connection pooling for high performance
 - Compatible with AWS Elasticache and standard Redis instances
 - Configurable queue key for multi-tenant scenarios

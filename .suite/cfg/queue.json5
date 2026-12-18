@@ -52,7 +52,7 @@
     host: "localhost",
     // Redis server port (default: 6379).
     port: 6379,
-    // Redis key name for the queue LIST.
+    // Prefix of the queue's Redis keys.
     queueKey: "robin:robin_queue"
   },
 

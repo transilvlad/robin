@@ -95,7 +95,7 @@
     // poolMaxTotal: 10,
     // Reach Redis through Sentinel instead of host and port, following the master when it fails over.
     // sentinel: { master: "robin-queue", nodes: ["sentinel-1:26379", "sentinel-2:26379", "sentinel-3:26379"] },
-    // Redis key name for the queue LIST.
+    // Prefix of the queue's Redis keys.
     queueKey: "robin:robin_queue"
   },
 
