@@ -145,7 +145,8 @@ another worker can deliver the item. If it was trying a destination that does
 not answer, it is treated as failed, and the next attempt to that destination
 tries it instead of being suspended. A delivery still waiting that long for a
 free worker, as when the workers hang, is not started, and its claim is left to
-expire the same way.
+expire the same way. Nor is one whose claim was lost while it waited, as the
+item may already be claimed again.
 
 An item whose stored payload cannot be read, as when it is corrupt or was
 written by a newer Robin, is not delivered: a claim hands it back and sets it

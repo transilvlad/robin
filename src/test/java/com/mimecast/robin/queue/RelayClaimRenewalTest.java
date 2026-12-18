@@ -243,6 +243,44 @@ class RelayClaimRenewalTest {
     }
 
     @Test
+    void aDeliveryWaitingForAWorkerWhoseClaimWasLostIsNotStarted() throws Exception {
+        QueueItem<RelaySession> running = claimed("running", now + 300);
+        QueueItem<RelaySession> waiting = claimed("waiting", now + 10);
+        CountDownLatch finish = new CountDownLatch(1);
+        CountDownLatch begun = new CountDownLatch(1);
+        AtomicInteger started = new AtomicInteger();
+        var executor = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(2));
+        try {
+            var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
+            RelayDequeue worker = new RelayDequeue(null) {
+                @Override public RelayQueueWorkResult processClaimedItem(QueueItem<RelaySession> item, long time) {
+                    started.incrementAndGet();
+                    begun.countDown();
+                    return blockingWorker(finish).processClaimedItem(item, time);
+                }
+            };
+            try {
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, worker, running, now, 0).isEmpty());
+                assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, worker, waiting, now, 0).isEmpty());
+                assertTrue(begun.await(5, TimeUnit.SECONDS));
+                // The claim expired, as while the dispatcher stalled, and the item was claimed again.
+                assertEquals(1, queue.releaseExpiredClaims(now + 10));
+                assertEquals(1, queue.claimReady(1, now + 10, "other-node", now + 300).size());
+
+                RelayQueueService.renewClaims(queue, List.of(), now + 10);
+                assertEquals(1.0, metrics.get("robin.queue.claim.lost").counter().count());
+            } finally {
+                finish.countDown();
+            }
+            assertEquals(QueueMutationType.RESCHEDULE, completion.poll(5, TimeUnit.SECONDS).get().mutation().type());
+            assertNull(completion.poll(5, TimeUnit.SECONDS).get(), "The delivery whose claim was lost is not started");
+            assertEquals(1, started.get(), "Only the delivery already running was tried");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void aStoppingNodeReleasesTheClaimsOfDeliveriesStillRunning() throws Exception {
         QueueItem<RelaySession> running = claimed("running", now + 300);
         QueueItem<RelaySession> finished = claimed("finished", now + 300);

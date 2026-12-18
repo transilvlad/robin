@@ -458,6 +458,9 @@ public class RelayQueueService {
      * checked against the claim as last extended. The worker is still changing the item's session,
      * so only its UID and held claim are read here.
      *
+     * <p>A delivery whose claim was lost before it began, as when the dispatcher stalled, is not
+     * started either: the item may already be claimed again, here or on another node.
+     *
      * <p>Once the queue does not answer an extension, the others wait for the next round, so a
      * database that is down holds the dispatcher for one timeout, not one for each delivery.
      */
@@ -486,8 +489,13 @@ public class RelayQueueService {
             Renewal renewal = renewClaim(relayQueue, item, now);
             if (renewal == Renewal.LOST) {
                 DELIVERING.remove(item.getUid(), delivery);
-                log.warn("Queue claim expired during delivery, the item may be delivered again: item={}",
-                        item.getUid());
+                if (delivery.cancel()) {
+                    log.warn("Queue claim expired while its delivery waited for a free worker, it is not started: item={}",
+                            item.getUid());
+                } else {
+                    log.warn("Queue claim expired during delivery, the item may be delivered again: item={}",
+                            item.getUid());
+                }
                 QueueMetrics.incrementLostClaim();
             }
             unreachable = renewal == Renewal.UNREACHABLE;
