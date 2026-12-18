@@ -322,11 +322,14 @@ public final class SmtpMetrics {
     }
 
     /**
-     * Generic helper to increment a two-tag counter, registering it lazily on first use.
+     * Generic helper to increment a tagged counter, registering it lazily on first use.
+     *
+     * @param name        Counter name.
+     * @param description Counter description.
+     * @param logLabel    Counter label for the warning logged when it cannot be incremented.
+     * @param tags        Tag keys and values, alternately.
      */
-    private static void incrementTaggedCounter(
-            String name, String description, String logLabel,
-            String tagKeyA, String tagValueA, String tagKeyB, String tagValueB) {
+    public static void incrementTaggedCounter(String name, String description, String logLabel, String... tags) {
         try {
             MeterRegistry registry = MetricsRegistry.getCompositeRegistry();
             if (registry == null) {
@@ -336,15 +339,13 @@ public final class SmtpMetrics {
             try {
                 Counter.builder(name)
                         .description(description)
-                        .tag(tagKeyA, tagValueA)
-                        .tag(tagKeyB, tagValueB)
+                        .tags(tags)
                         .register(registry)
                         .increment();
             } catch (IllegalArgumentException e) {
                 // Counter with these tags already exists, find and increment it.
                 Counter counter = registry.find(name)
-                        .tag(tagKeyA, tagValueA)
-                        .tag(tagKeyB, tagValueB)
+                        .tags(tags)
                         .counter();
                 if (counter != null) {
                     counter.increment();

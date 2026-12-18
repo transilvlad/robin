@@ -156,6 +156,10 @@ fails Robin keeps it in the store folder and tries again on the relay queue's
 retry schedule; it is held in memory, so a restart drops it. A missing key
 queues it without that signature at once, as it does other outbound mail.
 
+Robin counts the messages it signs as `robin_dkim_signed_total{domain}` and each
+signature it cannot make as `robin_dkim_signing_failures_total{domain,reason}`;
+see [DKIM signing metrics](prometheus.md#dkim-signing-metrics).
+
 ### Authentication-Results and spam headers
 
 Robin prepends its own trace headers to inbound messages, in the same rewrite as Rspamd's

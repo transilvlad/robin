@@ -1,13 +1,18 @@
 package com.mimecast.robin.signing;
 
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.metrics.MetricsRegistry;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.scanners.DkimSigningLookup;
 import com.mimecast.robin.scanners.DkimSigningLookupStub;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.Session;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
@@ -27,15 +32,29 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@Isolated // Replaces the DKIM signing configuration, lookup and signer.
+@Isolated // Replaces the DKIM signing configuration, lookup and signer, and the metrics registry.
 class DkimSigningHelperTest {
     private static final String MESSAGE = "From: author@example.com\r\nSubject: test\r\n\r\nbody\r\n";
 
     @TempDir
     Path directory;
+
+    private PrometheusMeterRegistry metrics;
+
+    @BeforeEach
+    void setUp() {
+        metrics = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        MetricsRegistry.register(metrics, null);
+    }
+
+    @AfterEach
+    void tearDown() {
+        MetricsRegistry.register(null, null);
+    }
 
     @Test
     void signingOneQueueFileLeavesTheFilesItIsLinkedToUnchanged() throws Exception {
@@ -90,6 +109,7 @@ class DkimSigningHelperTest {
             assertTrue(failure.getMessage().contains("example.com"), failure.getMessage());
             assertTrue(System.nanoTime() - started < 5_000_000_000L, "Bounded by the connection timeout");
             assertEquals(MESSAGE, read(message), "Left unsigned, for its sender to retry");
+            assertEquals(1.0, failures("example.com", "lookup_failed"));
         } finally {
             DkimSigningLookup.close();
             if (rspamd == null) {
@@ -128,6 +148,8 @@ class DkimSigningHelperTest {
                             () -> DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession));
                     assertTrue(unreachable.getMessage().contains("Connection refused"), unreachable.getMessage());
                     assertEquals(MESSAGE, read(message), "Left unsigned, for its sender to retry");
+                    assertEquals(2.0, failures("example.com", "signer_failed"));
+                    assertNull(metrics.find("robin.dkim.signed").counter());
                 });
     }
 
@@ -147,6 +169,8 @@ class DkimSigningHelperTest {
                     DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
 
                     assertEquals("DKIM-Signature: v=1; d=example.com; s=present\r\n" + MESSAGE, read(message));
+                    assertEquals(2.0, failures("example.com", "key_missing"), "One for each key left out");
+                    assertEquals(1.0, metrics.get("robin.dkim.signed").tag("domain", "example.com").counter().count());
                 });
     }
 
@@ -162,6 +186,7 @@ class DkimSigningHelperTest {
                 List.<String[]>of(new String[]{"example.com", "s1"}), () -> {
                     DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
                     assertEquals(MESSAGE, read(message), "Sent unsigned rather than held");
+                    assertEquals(1.0, failures("example.com", "key_missing"));
 
                     Files.writeString(directory.resolve("example.com.s1.key"), pem(rsaKey()));
                     DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
@@ -222,6 +247,10 @@ class DkimSigningHelperTest {
     @FunctionalInterface
     private interface SigningTest {
         void run() throws Exception;
+    }
+
+    private double failures(String domain, String reason) {
+        return metrics.get("robin.dkim.signing.failures").tag("domain", domain).tag("reason", reason).counter().count();
     }
 
     private static RelaySession relaySession(Path message) {

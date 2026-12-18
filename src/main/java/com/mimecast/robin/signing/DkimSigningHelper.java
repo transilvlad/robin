@@ -5,6 +5,7 @@ import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.scanners.DkimSigningLookup;
+import com.mimecast.robin.signing.DkimSigningMetrics.Reason;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -23,8 +24,11 @@ import java.security.spec.PKCS8EncodedKeySpec;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Applies DKIM signatures to outbound {@link RelaySession} envelope files.
@@ -96,6 +100,7 @@ public final class DkimSigningHelper {
                 signingOptions = DkimSigningLookup.getInstance(signingConfig).lookup(senderDomain);
             } catch (SQLException e) {
                 // Sent unsigned, it could fail the domain's DMARC policy; refused, its sender retries it.
+                DkimSigningMetrics.incrementFailure(senderDomain, Reason.LOOKUP_FAILED);
                 throw new IOException("DKIM signing lookup failed for " + senderDomain + ": " + e.getMessage(), e);
             }
             log.debug("DKIM signing: {} option(s) for domain {}", signingOptions.size(), senderDomain);
@@ -109,6 +114,7 @@ public final class DkimSigningHelper {
             // A key that is missing, unreadable or invalid does not: only an administrator can fix it, and mail
             // held for it would wait out the retry schedule and bounce. That signature is left out instead.
             List<String> signatures = new ArrayList<>();
+            Set<String> signedDomains = new LinkedHashSet<>();
             for (String[] opt : signingOptions) {
                 String domain = opt[0];
                 String selector = opt[1];
@@ -117,6 +123,7 @@ public final class DkimSigningHelper {
                 try {
                     privateKey = privateKey(Files.readString(Path.of(keyPath)), signer);
                 } catch (IOException e) {
+                    DkimSigningMetrics.incrementFailure(domain, Reason.KEY_MISSING);
                     log.error("Sending without the DKIM signature of domain={} selector={}, its key at {} is missing,"
                             + " unreadable or invalid: {}", domain, selector, keyPath, e.getMessage());
                     continue;
@@ -125,18 +132,22 @@ public final class DkimSigningHelper {
                 try {
                     sig = signer.sign(emailBytes, domain, selector, privateKey);
                 } catch (IOException | RuntimeException e) {
+                    DkimSigningMetrics.incrementFailure(domain, Reason.SIGNER_FAILED);
                     throw new IOException("DKIM signing failed: domain=" + domain + " selector=" + selector
                             + ": " + e.getMessage(), e);
                 }
                 if (sig.isEmpty()) {
+                    DkimSigningMetrics.incrementFailure(domain, Reason.SIGNER_FAILED);
                     throw new IOException("No DKIM signature returned: domain=" + domain + " selector=" + selector);
                 }
                 signatures.add(sig.get());
+                signedDomains.add(domain.toLowerCase(Locale.ROOT));
                 log.debug("DKIM signature obtained: domain={} selector={}", domain, selector);
             }
 
             if (!signatures.isEmpty()) {
                 prependDkimSignatures(emailFile, emailBytes, signatures);
+                signedDomains.forEach(DkimSigningMetrics::incrementSigned);
             }
         }
     }
