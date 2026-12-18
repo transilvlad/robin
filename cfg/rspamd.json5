@@ -91,11 +91,12 @@
     // connectionTimeoutMillis: 5000,
     // socketTimeoutSeconds: 10,
 
-    // Filesystem path template for DKIM private key files (PKCS8 PEM, produced by rspamd dkim_keygen).
+    // Filesystem path template for DKIM private key files (PKCS8 PEM), for keySource "file".
+    // Default: Robin's own configuration directory, where Robin Admin's fleet agent delivers keys.
     // $domain and $selector are replaced at runtime. Must be readable by the Robin process: a key that
     // is missing, unreadable or invalid sends the message without that signature and logs an ERROR,
-    // while a signer that fails or returns no signature defers the message.
-    keyPath: "/var/lib/rspamd/dkim/$domain.$selector.key",
+    // while a signer that fails or returns no signature defers the message. Must not be empty.
+    keyPath: "/usr/local/robin/cfg/dkim/$domain.$selector.key",
 
     // Query returning signing domain and selector pairs for the given sender domain.
     // Parameters: sender domain (?)

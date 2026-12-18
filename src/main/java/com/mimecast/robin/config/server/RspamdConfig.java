@@ -195,6 +195,11 @@ public class RspamdConfig extends ConfigFoundation {
         public static final String KEY_SOURCE_ROBIN_ADMIN = "robin-admin";
 
         /**
+         * Key path template used when {@code keyPath} is not set.
+         */
+        public static final String DEFAULT_KEY_PATH = "/usr/local/robin/cfg/dkim/$domain.$selector.key";
+
+        /**
          * Constructs a new DkimSigningConfig instance.
          *
          * @param map Configuration map.
@@ -215,7 +220,7 @@ public class RspamdConfig extends ConfigFoundation {
         /**
          * Validates the settings the signing lookup pool and the key source read only when first used.
          *
-         * @throws IllegalArgumentException If DKIM signing is enabled and a setting is out of bounds.
+         * @throws IllegalArgumentException If DKIM signing is enabled and a setting is missing or out of bounds.
          */
         public void validate() {
             if (!isEnabled()) return;
@@ -224,6 +229,8 @@ public class RspamdConfig extends ConfigFoundation {
             getSocketTimeoutSeconds();
             if (KEY_SOURCE_ROBIN_ADMIN.equals(getKeySource())) {
                 getRobinAdmin().validate();
+            } else if (getKeyPath().isBlank()) {
+                throw new IllegalArgumentException("dkimSigning keyPath must be set");
             }
         }
 
@@ -342,14 +349,15 @@ public class RspamdConfig extends ConfigFoundation {
          * <p>
          * The template may contain {@code $domain} and {@code $selector} placeholders which are
          * replaced at runtime. The resolved path must be readable by the Robin process.
-         * The key file must be in PKCS8 PEM format (produced by {@code rspamadm dkim_keygen}).
+         * The key file must be a PEM private key, PKCS8 (or PKCS1 RSA with the Rspamd backend).
          * <p>
-         * Example: {@code /var/lib/rspamd/dkim/$domain.$selector.key}
+         * Defaults to {@value #DEFAULT_KEY_PATH}, inside Robin's configuration directory, where Robin
+         * Admin's fleet agent delivers keys.
          *
-         * @return Key path template string, or empty string if not configured.
+         * @return Key path template string, or empty string if set empty.
          */
         public String getKeyPath() {
-            return getStringProperty("keyPath", "");
+            return getStringProperty("keyPath", DEFAULT_KEY_PATH);
         }
 
         /**

@@ -180,7 +180,14 @@ class RspamdConfigTest {
     @Test
     void testGetDkimSigningKeyPathDefault() {
         RspamdConfig config = new RspamdConfig(new HashMap<>());
-        assertEquals("", config.getDkimSigning().getKeyPath(), "Default keyPath should be empty");
+        assertEquals("/usr/local/robin/cfg/dkim/$domain.$selector.key", config.getDkimSigning().getKeyPath(),
+                "Default keyPath is in Robin's configuration directory");
+        assertEquals("", new RspamdConfig(Map.of("dkimSigning", Map.of("keyPath", ""))).getDkimSigning().getKeyPath());
+        // An emptied keyPath no longer turns signing off: enabled, it stops startup instead of sending unsigned.
+        IllegalArgumentException empty = assertThrows(IllegalArgumentException.class, () -> new RspamdConfig(
+                Map.of("dkimSigning", Map.of("enabled", true, "keyPath", " "))).getDkimSigning().validate());
+        assertEquals("dkimSigning keyPath must be set", empty.getMessage());
+        new RspamdConfig(Map.of("dkimSigning", Map.of("keyPath", ""))).getDkimSigning().validate();
     }
 
     @Test

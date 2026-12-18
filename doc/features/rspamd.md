@@ -126,6 +126,19 @@ with the selectors and keys of the sender domain that `keySource` gives:
 - `"robin-admin"`: Robin asks Robin Admin for the key, see below. It runs no
   `signingQuery` and reads no key file.
 
+`keyPath` defaults to `/usr/local/robin/cfg/dkim/$domain.$selector.key`, inside
+Robin's configuration directory, where Robin Admin's fleet agent delivers keys.
+
+> **Upgrading:** `keyPath` used to be `/var/lib/rspamd/dkim/$domain.$selector.key`
+> in the shipped `cfg/rspamd.json5`, and empty, which turned signing off, when not
+> set. An install that sets `keyPath` itself keeps its keys where they are. One that
+> took the shipped value, as the Docker image does with its built-in configuration,
+> must move its key files to the new directory or set `keyPath` to the old path
+> before upgrading: until then Robin sends its mail without those signatures and
+> logs an ERROR for each, counted as `key_missing`. An empty `keyPath` no longer
+> turns signing off: with signing enabled it stops startup and a reload with an
+> error; turn signing off with `enabled: false`.
+
 Every node that signs needs every key. With key files and several nodes, mount
 them from one source: a Kubernetes or Docker secret, Vault Agent or OpenBao Agent
 templates, or a read-only network share. Robin Admin as the key source, or Rspamd

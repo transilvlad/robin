@@ -42,9 +42,9 @@
     user: "robin",
     password: "robin",
 
-    // Filesystem path template for DKIM private key files (PKCS8 PEM, produced by rspamadm dkim_keygen).
+    // Filesystem path template for DKIM private key files (PKCS8 PEM).
     // $domain and $selector are replaced at runtime. Must be readable by the Robin process.
-    keyPath: "/var/lib/rspamd/dkim/$domain.$selector.key",
+    keyPath: "/usr/local/robin/cfg/dkim/$domain.$selector.key",
 
     // Query returning signing domain and selector pairs for the given sender domain.
     // Parameters: sender domain (?)

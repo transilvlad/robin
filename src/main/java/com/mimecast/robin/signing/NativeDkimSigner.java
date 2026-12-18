@@ -22,8 +22,7 @@ import java.util.Optional;
  * <p>
  * Signs with {@code rsa-sha256} using relaxed/simple canonicalization.
  * The private key must be PKCS8 DER content encoded as base64 (no PEM
- * headers, no whitespace) — the same format stored on disk by {@code rspamadm dkim_keygen}
- * and read by {@link com.mimecast.robin.queue.relay.RelayMessage}.
+ * headers, no whitespace), as {@link DkimSigningHelper} reads it from a PKCS8 PEM key.
  */
 public class NativeDkimSigner implements DkimSigner {
     private static final Logger log = LogManager.getLogger(NativeDkimSigner.class);

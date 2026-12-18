@@ -59,9 +59,8 @@ public final class DkimSigningHelper {
 
     /**
      * Signs each envelope file in the session (replacing it on disk) with every key the
-     * configured {@link DkimKeySource} returns for the envelope's sender domain. Idempotent per call: skips when DKIM signing is not enabled, when
-     * no signing key is configured, when the sender domain has no lookup rows, or when
-     * the envelope has no file.
+     * configured {@link DkimKeySource} returns for the envelope's sender domain. Idempotent per call: skips when DKIM signing is not enabled,
+     * when the sender domain has no keys, or when the envelope has no file.
      *
      * @param relaySession Session whose envelope files should be signed prior to enqueue.
      * @throws IOException When the signing lookup or the signer fails, so the message is not queued unsigned;
@@ -72,15 +71,9 @@ public final class DkimSigningHelper {
         RspamdConfig.DkimSigningConfig signingConfig = rspamdConfig.getDkimSigning();
         if (!signingConfig.isEnabled()) return;
 
-        DkimKeySource keySource;
-        if (DkimSigningConfig.KEY_SOURCE_ROBIN_ADMIN.equals(signingConfig.getKeySource())) {
-            keySource = RobinAdminDkimKeySource.getInstance(signingConfig.getRobinAdmin());
-        } else if (signingConfig.getKeyPath().isEmpty()) {
-            log.warn("DKIM signing enabled but keyPath not configured; skipping signing");
-            return;
-        } else {
-            keySource = new FileDkimKeySource(signingConfig);
-        }
+        DkimKeySource keySource = DkimSigningConfig.KEY_SOURCE_ROBIN_ADMIN.equals(signingConfig.getKeySource())
+                ? RobinAdminDkimKeySource.getInstance(signingConfig.getRobinAdmin())
+                : new FileDkimKeySource(signingConfig);
 
         // Resolve signer: plugin override takes precedence over config-based backend selection.
         DkimSigner signer = Factories.getDkimSigner();
