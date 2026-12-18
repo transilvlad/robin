@@ -4,6 +4,7 @@
 import argparse
 from fractions import Fraction
 import hashlib
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -123,6 +124,88 @@ ROLLBACK;
     return json.loads(result.stdout)
 
 
+def private_postgres_listener(name, service, port):
+    """docker-compose.postgres-remote-standby.yaml publishes the primary to its standby on a
+    private address; written client authentication takes only TLS and never the superuser there."""
+    environment = service.get("environment") or {}
+    try:
+        address = ipaddress.ip_address(port.get("host_ip", ""))
+    except ValueError:
+        return False
+    return (name == "suite-postgres" and int(port.get("target", 0)) == 5432
+            and environment.get("POSTGRES_WAL_ARCHIVE") == "true"
+            and environment.get("POSTGRES_TLS_REQUIRED") == "true"
+            and not address.is_unspecified and not address.is_global)
+
+
+def service_failures(name, service, image_lock, containers):
+    """Image, budget, runtime and exposure evidence for one service and each deployed replica."""
+    failures = []
+
+    def require(condition, message):
+        if not condition:
+            failures.append(message)
+
+    lock = image_lock.get("images", {}).get(name, {})
+    reference = service.get("image", "")
+    require(bool(SHA256.fullmatch(lock.get("id", ""))) and lock.get("reference") == reference,
+            f"{name}: reviewed release image lock missing/mismatched")
+    require(bool(re.search(r"@sha256:[0-9a-f]{64}$", reference))
+            or bool(re.fullmatch(r"[0-9a-f]{40,64}", lock.get("sourceRevision", "")))
+            and not reference.endswith((":latest", ":main", ":master")),
+            f"{name}: image is neither digest-pinned nor a reviewed local build")
+    for field in ("mem_limit", "cpus", "pids_limit"):
+        value = service.get(field)
+        valid = (cpu_budget(value) is not None if field == "cpus"
+                 else memory_budget(value) is not None if field == "mem_limit" else positive_integer(value))
+        require(valid, f"{name}: {field} budget is missing/invalid")
+    matching = [item for item in containers
+                if item.get("Config", {}).get("Labels", {}).get("com.docker.compose.service") == name]
+    for item in matching or [{}]:
+        require(item.get("Image") == lock.get("id"), f"{name}: deployed image differs from reviewed lock")
+        state = item.get("State", {})
+        require(state.get("Running") is True and not state.get("Paused") and not state.get("OOMKilled")
+                and state.get("Health", {}).get("Status", "healthy") == "healthy",
+                f"{name}: runtime is absent, unhealthy, stopped, paused or OOM-killed")
+        failures.extend(f"{name}: {message}" for message in deployed_budget_failures(service, item))
+    if name in ("suite-postgres", "suite-postgres-standby"):
+        require(lock.get("version", "").startswith("18."), "PostgreSQL release must be reviewed major 18")
+    for port in service.get("ports", []):
+        target = int(port.get("target", 0))
+        if target not in (25, 465, 587, 993):
+            require(port.get("host_ip") in ("127.0.0.1", "::1") or private_postgres_listener(name, service, port),
+                    f"{name}: non-mail listener is publicly published")
+    for mount in service.get("volumes", []):
+        if "docker.sock" in mount.get("source", ""):
+            require("host-control" in service.get("profiles", []),
+                    f"{name}: host-root-equivalent Docker socket is not explicit opt-in")
+    return failures
+
+
+def audit_standby_host(compose, image_lock, containers):
+    """A host that runs only the standby of a primary on another host
+    (docker-compose.postgres-remote-standby.yaml): no mail, configuration or database of its own."""
+    services = compose.get("services", {})
+    standby = services.get("suite-postgres-standby")
+    environment = (standby or {}).get("environment") or {}
+    failures = []
+    if standby is None or environment.get("PGSSLMODE") != "verify-full":
+        failures.append("suite-postgres-standby: the remote standby overlay is not applied")
+    else:
+        failures.extend(service_failures("suite-postgres-standby", standby, image_lock, containers))
+    running = sorted({record.get("Config", {}).get("Labels", {}).get("com.docker.compose.service")
+                      for record in containers if record.get("State", {}).get("Running") is True}
+                     - {"suite-postgres-standby"})
+    if running:
+        # Above all suite-postgres: a second primary would take mail and write to the same S3 repository.
+        failures.append("Only suite-postgres-standby may run on the standby's host, not " + ", ".join(map(str, running)))
+    return {
+        "status": "blocked" if failures else "local-state-accepted",
+        "failures": failures,
+        "writesPerformed": False,
+    }
+
+
 def audit(compose, inventory, runtime, image_lock, containers, server_id):
     failures = []
 
@@ -211,32 +294,10 @@ def audit(compose, inventory, runtime, image_lock, containers, server_id):
             continue
         if service.get("profiles") and name not in deployed:
             continue
-        lock = image_lock.get("images", {}).get(name, {})
-        reference = service.get("image", "")
-        require(bool(SHA256.fullmatch(lock.get("id", ""))) and lock.get("reference") == reference,
-                f"{name}: reviewed release image lock missing/mismatched")
-        require(bool(re.search(r"@sha256:[0-9a-f]{64}$", reference))
-                or bool(re.fullmatch(r"[0-9a-f]{40,64}", lock.get("sourceRevision", "")))
-                and not reference.endswith((":latest", ":main", ":master")),
-                f"{name}: image is neither digest-pinned nor a reviewed local build")
-        for field in ("mem_limit", "cpus", "pids_limit"):
-            value = service.get(field)
-            valid = (cpu_budget(value) is not None if field == "cpus"
-                     else memory_budget(value) is not None if field == "mem_limit" else positive_integer(value))
-            require(valid, f"{name}: {field} budget is missing/invalid")
-        matching = [item for item in containers
-                    if item.get("Config", {}).get("Labels", {}).get("com.docker.compose.service") == name]
-        for item in matching or [{}]:
-            require(item.get("Image") == lock.get("id"), f"{name}: deployed image differs from reviewed lock")
-            state = item.get("State", {})
-            require(state.get("Running") is True and not state.get("Paused") and not state.get("OOMKilled")
-                    and state.get("Health", {}).get("Status", "healthy") == "healthy",
-                    f"{name}: runtime is absent, unhealthy, stopped, paused or OOM-killed")
-            failures.extend(f"{name}: {message}" for message in deployed_budget_failures(service, item))
-        if name == "suite-postgres":
-            require(lock.get("version", "").startswith("18."), "PostgreSQL release must be reviewed major 18")
+        failures.extend(service_failures(name, service, image_lock, containers))
         if name == "suite-dovecot":
-            require(lock.get("version", "").startswith("2.4."), "Dovecot release must be reviewed 2.4")
+            require(image_lock.get("images", {}).get(name, {}).get("version", "").startswith("2.4."),
+                    "Dovecot release must be reviewed 2.4")
             postmaster = service.get("environment", {}).get("POSTMASTER_ADDRESS")
             require(isinstance(postmaster, str)
                     and bool(re.fullmatch(
@@ -245,17 +306,10 @@ def audit(compose, inventory, runtime, image_lock, containers, server_id):
                         r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*", postmaster))
                     and postmaster.rsplit("@", 1)[-1].lower() != "localhost",
                     "Dovecot requires a configured non-localhost POSTMASTER_ADDRESS")
-            for item in matching:
-                require(f"POSTMASTER_ADDRESS={postmaster}" in item.get("Config", {}).get("Env", []),
-                        "Dovecot deployed POSTMASTER_ADDRESS differs from reviewed configuration")
-        for port in service.get("ports", []):
-            target = int(port.get("target", 0))
-            if target not in (25, 465, 587, 993):
-                require(port.get("host_ip") in ("127.0.0.1", "::1"), f"{name}: non-mail listener is publicly published")
-        for mount in service.get("volumes", []):
-            if "docker.sock" in mount.get("source", ""):
-                require("host-control" in service.get("profiles", []),
-                        f"{name}: host-root-equivalent Docker socket is not explicit opt-in")
+            for item in containers:
+                if item.get("Config", {}).get("Labels", {}).get("com.docker.compose.service") == name:
+                    require(f"POSTMASTER_ADDRESS={postmaster}" in item.get("Config", {}).get("Env", []),
+                            "Dovecot deployed POSTMASTER_ADDRESS differs from reviewed configuration")
     return {
         "status": "blocked" if failures else "local-state-accepted",
         "failures": failures,
@@ -268,19 +322,29 @@ def audit(compose, inventory, runtime, image_lock, containers, server_id):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compose-json", type=Path, required=True, help="Private rendered Compose JSON; may contain secrets")
-    source = parser.add_mutually_exclusive_group(required=True)
+    source = parser.add_mutually_exclusive_group()
     source.add_argument("--database-json", type=Path)
     source.add_argument("--postgres-container", help="Explicit deployment PostgreSQL container ID/name; read-only SQL only")
-    parser.add_argument("--runtime-status", type=Path, required=True, help="Authenticated GET /config/status response")
+    parser.add_argument("--runtime-status", type=Path, help="Authenticated GET /config/status response")
     parser.add_argument("--image-lock", type=Path, required=True, help="Reviewed immutable release image inventory")
     parser.add_argument("--containers-json", type=Path, required=True, help="Read-only docker inspect of this deployment")
     parser.add_argument("--server-id", default="robin1")
+    parser.add_argument("--standby-host", action="store_true",
+                        help="Audit a host that runs only suite-postgres-standby, for a primary on another host")
     arguments = parser.parse_args()
+    if not arguments.standby_host and not (
+            (arguments.database_json or arguments.postgres_container) and arguments.runtime_status):
+        parser.error("--database-json or --postgres-container, and --runtime-status, are required"
+                     " unless --standby-host")
     try:
         read = lambda path: json.loads(path.read_text(encoding="utf-8-sig"))
-        inventory = read(arguments.database_json) if arguments.database_json else database_inventory(arguments.postgres_container, arguments.server_id)
-        report = audit(read(arguments.compose_json), inventory, read(arguments.runtime_status),
-                       read(arguments.image_lock), read(arguments.containers_json), arguments.server_id)
+        if arguments.standby_host:
+            report = audit_standby_host(read(arguments.compose_json), read(arguments.image_lock),
+                                        read(arguments.containers_json))
+        else:
+            inventory = read(arguments.database_json) if arguments.database_json else database_inventory(arguments.postgres_container, arguments.server_id)
+            report = audit(read(arguments.compose_json), inventory, read(arguments.runtime_status),
+                           read(arguments.image_lock), read(arguments.containers_json), arguments.server_id)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         # Never echo subprocess output or raw config/secret values.
         print(json.dumps({"status": "blocked", "errorType": type(error).__name__, "writesPerformed": False}))

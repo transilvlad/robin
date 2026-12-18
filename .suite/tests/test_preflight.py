@@ -1,6 +1,10 @@
 import copy
 import importlib.util
+import io
+import json
 from pathlib import Path
+import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -292,3 +296,107 @@ class ProductionPreflightTest(unittest.TestCase):
         self.assertEqual("blocked", report["status"])
         self.assertIn("suite-robin: runtime is absent, unhealthy, stopped, paused or OOM-killed",
                       report["failures"])
+
+
+class PostgresLayoutPreflightTest(unittest.TestCase):
+    """Layouts of the documented PostgreSQL overlays, which preflight must neither refuse nor wave through."""
+
+    def service(self, name, environment=None, ports=None):
+        service = {"image": f"{name}@sha256:" + "a" * 64, "mem_limit": 1024, "cpus": 1, "pids_limit": 128,
+                   "environment": environment or {}, "ports": ports or []}
+        lock = {"reference": service["image"], "id": "sha256:" + "b" * 64, "version": "18.3"}
+        container = {"Image": lock["id"], "State": {"Running": True},
+                     "HostConfig": {"Memory": 1024, "NanoCpus": 1000000000, "CpuQuota": 0, "CpuPeriod": 0,
+                                    "PidsLimit": 128},
+                     "Config": {"Labels": {"com.docker.compose.service": name}}}
+        return service, lock, container
+
+    def primary(self, host_ip, environment=None):
+        environment = {"POSTGRES_WAL_ARCHIVE": "true", "POSTGRES_TLS_REQUIRED": "true"} \
+            if environment is None else environment
+        service, lock, container = self.service(
+            "suite-postgres", environment, [{"target": 5432, "published": "5432", "host_ip": host_ip}])
+        compose = {"services": {"suite-postgres": service}}
+        return compose, {"images": {"suite-postgres": lock}}, [container]
+
+    def test_the_primary_may_publish_postgresql_to_a_remote_standby_on_a_private_address(self):
+        for address in ("10.0.0.5", "192.168.10.5", "100.64.0.5", "fd00::5", "127.0.0.1"):
+            with self.subTest(address=address):
+                compose, lock, containers = self.primary(address)
+                self.assertEqual([], preflight.service_failures(
+                    "suite-postgres", compose["services"]["suite-postgres"], lock, containers))
+
+    def test_postgresql_is_refused_on_a_public_or_wildcard_address_or_without_the_standby_overlays(self):
+        for address, environment in (
+                ("0.0.0.0", None), ("::", None), ("8.8.8.8", None), ("", None), ("db1.example.test", None),
+                # Without TLS required, or without the written client authentication, of the overlays.
+                ("10.0.0.5", {"POSTGRES_WAL_ARCHIVE": "true"}), ("10.0.0.5", {"POSTGRES_TLS_REQUIRED": "true"})):
+            with self.subTest(address=address, environment=environment):
+                compose, lock, containers = self.primary(address, environment)
+                self.assertIn("suite-postgres: non-mail listener is publicly published", preflight.service_failures(
+                    "suite-postgres", compose["services"]["suite-postgres"], lock, containers))
+
+    def test_other_services_never_publish_on_a_private_address(self):
+        service, lock, container = self.service(
+            "suite-robin", {"POSTGRES_WAL_ARCHIVE": "true", "POSTGRES_TLS_REQUIRED": "true"},
+            [{"target": 5432, "published": "5432", "host_ip": "10.0.0.5"}])
+        self.assertIn("suite-robin: non-mail listener is publicly published", preflight.service_failures(
+            "suite-robin", service, {"images": {"suite-robin": lock}}, [container]))
+
+    def standby_host(self):
+        standby, standby_lock, standby_container = self.service(
+            "suite-postgres-standby", {"PGSSLMODE": "verify-full", "PGBACKREST_REPO": "2"})
+        primary, primary_lock, primary_container = self.service("suite-postgres")
+        robin, robin_lock, robin_container = self.service("suite-robin")
+        compose = {"services": {"suite-postgres-standby": standby, "suite-postgres": primary, "suite-robin": robin}}
+        lock = {"images": {"suite-postgres-standby": standby_lock, "suite-postgres": primary_lock,
+                           "suite-robin": robin_lock}}
+        return compose, lock, [standby_container], (primary_container, robin_container)
+
+    def test_a_standby_host_runs_only_the_standby(self):
+        compose, lock, containers, others = self.standby_host()
+        report = preflight.audit_standby_host(compose, lock, containers)
+        self.assertEqual([], report["failures"])
+        self.assertEqual("local-state-accepted", report["status"])
+        self.assertFalse(report["writesPerformed"])
+        # A primary here would take mail and write to the same S3 repository as the real one.
+        for other in others:
+            name = other["Config"]["Labels"]["com.docker.compose.service"]
+            with self.subTest(other=name):
+                report = preflight.audit_standby_host(compose, lock, [*containers, other])
+                self.assertEqual("blocked", report["status"])
+                self.assertEqual([f"Only suite-postgres-standby may run on the standby's host, not {name}"],
+                                 report["failures"])
+        stopped = copy.deepcopy(others[0])
+        stopped["State"]["Running"] = False
+        self.assertEqual([], preflight.audit_standby_host(compose, lock, [*containers, stopped])["failures"])
+
+    def test_a_standby_host_requires_the_overlay_and_the_standby_running_as_reviewed(self):
+        compose, lock, containers, _ = self.standby_host()
+        self.assertIn("suite-postgres-standby: runtime is absent, unhealthy, stopped, paused or OOM-killed",
+                      preflight.audit_standby_host(compose, lock, [])["failures"])
+        lock["images"]["suite-postgres-standby"]["version"] = "17.6"
+        self.assertIn("PostgreSQL release must be reviewed major 18",
+                      preflight.audit_standby_host(compose, lock, containers)["failures"])
+        compose["services"]["suite-postgres-standby"]["environment"].pop("PGSSLMODE")
+        self.assertEqual(["suite-postgres-standby: the remote standby overlay is not applied"],
+                         preflight.audit_standby_host(compose, lock, containers)["failures"])
+
+    def test_only_a_standby_host_audit_goes_without_database_and_runtime_evidence(self):
+        compose, lock, containers, _ = self.standby_host()
+        with tempfile.TemporaryDirectory() as directory:
+            paths = {}
+            for name, value in (("compose", compose), ("lock", lock), ("containers", containers)):
+                paths[name] = Path(directory) / f"{name}.json"
+                paths[name].write_text(json.dumps(value), encoding="utf-8")
+            arguments = ["preflight.py", "--compose-json", str(paths["compose"]), "--image-lock", str(paths["lock"]),
+                         "--containers-json", str(paths["containers"])]
+            with patch.object(sys, "argv", arguments), self.assertRaises(SystemExit) as refused, \
+                    patch.object(sys, "stderr", io.StringIO()) as error:
+                preflight.main()
+            self.assertEqual(2, refused.exception.code)
+            self.assertIn("unless --standby-host", error.getvalue())
+            with patch.object(sys, "argv", [*arguments, "--standby-host"]), \
+                    patch.object(sys, "stdout", io.StringIO()) as output:
+                self.assertEqual(0, preflight.main())
+            self.assertEqual("local-state-accepted", json.loads(output.getvalue())["status"])

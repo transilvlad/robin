@@ -610,7 +610,10 @@ no copy of the primary's local one.
 
    `suite_standby | replicator | streaming | t` means it follows the primary
    over TLS. This standby reads older WAL only from S3, so while S3 cannot be
-   reached, it takes minutes after each start before it streams.
+   reached, it takes minutes after each start before it streams. On the
+   standby's host, run preflight with `--standby-host` and no database or
+   runtime evidence: it checks the standby alone, and that nothing else of the
+   suite, above all no `suite-postgres`, runs there.
 
 When the primary's host is lost, promote the standby and run PostgreSQL there.
 Docker restarts the old primary's containers when its host comes back, so first

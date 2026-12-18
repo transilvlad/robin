@@ -119,6 +119,12 @@ conflicting CPU representations and drift in any deployed replica block
 acceptance. Every replica must also use the reviewed image and be running,
 unpaused, healthy and not OOM-killed. CPU shares/reservations are not hard limits. These offline
 regressions do not prove that host cgroups actually enforce captured settings.
+Only `suite-postgres` may listen beyond loopback on a non-mail port, and only
+as `docker-compose.postgres-remote-standby.yaml` publishes it: on a private,
+non-wildcard address, with required TLS and the written client authentication
+of the standby overlays. `--standby-host` audits a host that runs only that
+overlay's standby, without database or runtime evidence, and blocks when any
+other suite service, above all a second primary, runs there.
 
 ### Assembled production mail path
 
