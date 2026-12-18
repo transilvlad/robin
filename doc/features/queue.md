@@ -425,9 +425,10 @@ curl -s -X POST -H "Content-Type: application/json" \
 
 A node's rows wait for that node. Its expired claims are released only when it
 runs again, so keep its `nodeId` and storage across restarts and container
-replacements. At startup and during housekeeping, each node warns when other
-nodes' rows have waited over 15 minutes past their due time, or their expired
-claim, while those nodes hold no live claim, and names them: rows left by a node
+replacements. At startup and every 5 minutes during housekeeping, each node
+warns when other nodes' rows have waited over 15 minutes past their due time, or
+their expired claim, while those nodes hold no live claim, and names them: rows
+left by a node
 whose ID changed, or that was retired without handing them over, wait until a
 node adopts them as below. Nothing adopts them on its own, as only the node
 holding their message files can take them. To retire a node, drain its queue
@@ -493,8 +494,8 @@ Each node publishes these on `/metrics/prometheus` and to Graphite:
 
 | Metric | Meaning |
 |--------|---------|
-| `robin_queue_rows{node,state}` | Rows by owning node and state (`ready`, `claimed`, `dead`), counted during housekeeping across every node sharing the queue; rows no node owns have `node="none"`. A node left with no rows is shown at `0` once, then removed. |
-| `robin_queue_info{queue}` | `1`, tagged with the [ID](#queue-id) of the queue the node uses, read during housekeeping. Nodes reporting the same ID share a queue. |
+| `robin_queue_rows{node,state}` | Rows by owning node and state (`ready`, `claimed`, `dead`), counted every 5 minutes during housekeeping across every node sharing the queue; rows no node owns have `node="none"`. A node left with no rows is shown at `0` once, then removed. |
+| `robin_queue_info{queue}` | `1`, tagged with the [ID](#queue-id) of the queue the node uses, read every 5 minutes during housekeeping. Nodes reporting the same ID share a queue. |
 | `robin_queue_outcome_discarded_total` | Delivery outcomes not applied because their claim expired or the item was set aside. |
 | `robin_queue_claim_lost_total` | Claims that expired while their item was being delivered; the item may be delivered twice. |
 | `robin_queue_delivery_overdue_total` | Deliveries still running after `maxDeliverySeconds`, whose claim is no longer extended. |

@@ -60,6 +60,9 @@ public class RelayQueueService {
     private static final long DISPATCHER_STOP_SECONDS = 10L;
     // How long other nodes' rows wait with no live claim by their node before a warning names them.
     static final long IDLE_OWNER_SECONDS = 900L;
+    // How often housekeeping counts the queue's rows by node and checks its node ID, which reads
+    // the whole table every node shares.
+    static final long QUEUE_REPORT_INTERVAL_SECONDS = 300L;
     private static final long DISPATCH_IDLE_MIN_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMinMillis", 5L);
     private static final long DISPATCH_IDLE_MAX_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMaxMillis", 250L);
     // Longest wait after dispatcher errors in a row.
@@ -92,6 +95,7 @@ public class RelayQueueService {
     private static volatile long lastHousekeepingEpochSeconds = 0L;
     private static volatile long nextHousekeepingEpochSeconds = 0L;
     private static volatile long nextFileSweepEpochSeconds = 0L;
+    private static volatile long nextQueueReportEpochSeconds = 0L;
     private static volatile long currentDispatchIdleMillis = DISPATCH_IDLE_MIN_MILLIS;
     private static volatile int currentOutcomeQueueDepth = 0;
     private static volatile int currentInFlight = 0;
@@ -138,7 +142,9 @@ public class RelayQueueService {
             nextHousekeepingEpochSeconds = started + HOUSEKEEPING_INTERVAL_SECONDS;
             releaseExpiredClaims(queue, started);
             // Recorded even when storage checks fail, when the counts matter most.
-            reportQueue(queue);
+            if (queueReportDue(started)) {
+                reportQueue(queue);
+            }
             // Hourly, and even when storage is short of space, which it frees.
             long now = Instant.now().getEpochSecond();
             if (FILE_SWEEP && now >= nextFileSweepEpochSeconds) {
@@ -391,8 +397,19 @@ public class RelayQueueService {
     }
 
     /**
-     * Gauges the queue's rows by owner and its ID, and checks this node's node ID, during
-     * housekeeping.
+     * Whether housekeeping reports the queue, as it does once every {@link #QUEUE_REPORT_INTERVAL_SECONDS}.
+     */
+    static boolean queueReportDue(long now) {
+        if (now < nextQueueReportEpochSeconds) {
+            return false;
+        }
+        nextQueueReportEpochSeconds = now + QUEUE_REPORT_INTERVAL_SECONDS;
+        return true;
+    }
+
+    /**
+     * Gauges the queue's rows by owner and its ID, and checks this node's node ID, every
+     * {@link #QUEUE_REPORT_INTERVAL_SECONDS} during housekeeping.
      * <p>None of them stops housekeeping when the queue does not answer.
      */
     static void reportQueue(PersistentQueue<RelaySession> relayQueue) {

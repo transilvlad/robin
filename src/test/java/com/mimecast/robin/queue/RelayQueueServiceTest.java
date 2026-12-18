@@ -9,12 +9,14 @@ import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 // The node ID warning last logged is kept for the process.
@@ -31,6 +33,17 @@ class RelayQueueServiceTest {
     @Test
     void calculateClaimBudgetNeverReturnsNegativeValues() {
         assertEquals(0, RelayQueueService.calculateClaimBudget(64, 8, 20));
+    }
+
+    @Test
+    void housekeepingReportsTheQueueEveryFewMinutes() {
+        // Later than any housekeeping run by other tests.
+        long now = Instant.now().getEpochSecond() + 1_000_000;
+        long interval = RelayQueueService.QUEUE_REPORT_INTERVAL_SECONDS;
+        assertTrue(RelayQueueService.queueReportDue(now));
+        assertFalse(RelayQueueService.queueReportDue(now + interval - 1),
+                "Counting the rows of a table every node shares is not repeated each housekeeping run");
+        assertTrue(RelayQueueService.queueReportDue(now + interval));
     }
 
     @Test
