@@ -200,6 +200,44 @@ class AVStorageProcessorTest {
     }
 
     @Test
+    void aScanClamavDropsIsScannedAgainRatherThanDeferringTheMessage() throws Exception {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            port = socket.getLocalPort();
+        }
+        ClamAVMockServer server = new ClamAVMockServer(port);
+        assertTrue(server.start());
+        Map<String, Object> config = Config.getServer().getClamAV().getMap();
+        Map<String, Object> original = new HashMap<>(config);
+        try {
+            config.putAll(Map.of("enabled", true, "host", "localhost", "port", port,
+                    "onFailure", "defer", "scanAttachments", false));
+            server.fail(ClamAVMockServer.Fault.CLOSE);
+            var connection = new ConnectionMock(new StringBuilder());
+            var envelope = new MessageEnvelope().setBytes(TEST_EMAIL_CONTENT.getBytes(StandardCharsets.US_ASCII));
+            connection.getSession().addEnvelope(envelope);
+            try (EmailParser parser = new EmailParser(envelope.openMessageStream()).parse()) {
+                assertTrue(new AVStorageProcessor().process(connection, parser));
+            }
+            assertFalse(connection.isSmtpResponseSent());
+            assertEquals(false, envelope.getScanResults().getFirst().get("infected"));
+
+            server.fail(ClamAVMockServer.Fault.CLOSE, ClamAVMockServer.Fault.CLOSE);
+            connection = new ConnectionMock(new StringBuilder());
+            envelope = new MessageEnvelope().setBytes(TEST_EMAIL_CONTENT.getBytes(StandardCharsets.US_ASCII));
+            connection.getSession().addEnvelope(envelope);
+            try (EmailParser parser = new EmailParser(envelope.openMessageStream()).parse()) {
+                assertFalse(new AVStorageProcessor().process(connection, parser), "Deferred when it is dropped twice");
+            }
+            assertTrue(connection.isSmtpResponseSent());
+        } finally {
+            config.clear();
+            config.putAll(original);
+            server.stop();
+        }
+    }
+
+    @Test
     void tagActionAcceptsAndReplacesForgedHeaderWithVerdict() throws Exception {
         int port;
         try (ServerSocket socket = new ServerSocket(0)) {

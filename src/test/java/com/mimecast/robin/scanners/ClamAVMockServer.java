@@ -4,10 +4,16 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.*;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -22,9 +28,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * - VERSION: responds with mock version string followed by null byte
  * - INSTREAM: handles binary data chunks and responds with scan results
  * - SCAN: handles file path scan requests
- * - nZSCAN: handles network socket scanning (zero-copy)
+ * <p>It can listen at several addresses on one port, as the daemons one host name fronts, and fail scans the
+ * ways a daemon does.
  */
-public class ClamAVMockServer {
+public class ClamAVMockServer implements AutoCloseable {
     private static final Logger log = LogManager.getLogger(ClamAVMockServer.class);
 
     private static final String EICAR_TEST_SIGNATURE = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
@@ -32,6 +39,33 @@ public class ClamAVMockServer {
     private volatile String VERSION_RESPONSE = "ClamAV 0.103.9"; // Must end with null terminator when sent.
     private static final String SIMULATED_VIRUS_MARKER = "SIMULATED_VIRUS";
     private volatile String scanResponse;
+    private volatile long scanDelayMillis;
+    private final Queue<Fault> faults = new ConcurrentLinkedQueue<>();
+    private final List<InetAddress> connections = new CopyOnWriteArrayList<>();
+    private final List<Integer> scanned = new CopyOnWriteArrayList<>();
+    private final CountDownLatch stopped = new CountDownLatch(1);
+
+    /**
+     * What a daemon does with a scan instead of answering it.
+     */
+    public enum Fault {
+        /**
+         * Closes the connection after the first chunk of content, as a daemon restarted mid-scan does.
+         */
+        CLOSE_MID_STREAM,
+        /**
+         * Closes the connection once the content is read, without a verdict.
+         */
+        CLOSE,
+        /**
+         * Answers with the protocol error a daemon that is stopping may send, having misread the stream.
+         */
+        PROTOCOL_ERROR,
+        /**
+         * Reads the content and never answers, as a daemon that is paused does, until the server stops.
+         */
+        STALL
+    }
 
     // Command names used by the ClamAV protocol.
     private static final String CMD_PING = "PING";
@@ -39,7 +73,6 @@ public class ClamAVMockServer {
     private static final String CMD_INSTREAM = "INSTREAM";
     private static final String CMD_SCAN = "SCAN";
     private static final String CMD_SHUTDOWN = "SHUTDOWN";
-    private static final String CMD_NZSCAN = "zINSTREAM"; // Zero-copy INSTREAM.
     private static final String CMD_RELOAD = "RELOAD";
     private static final String CMD_MULTISCAN = "MULTISCAN";
     private static final String CMD_STREAM = "STREAM";
@@ -54,18 +87,30 @@ public class ClamAVMockServer {
     private static final String CMD_N_VERSION_COMMANDS = "nVERSIONCOMMANDS";
     private static final String CMD_STATS = "STATS";
 
-    private final int port;
-    private ServerSocket serverSocket;
+    private volatile int port;
+    private final InetAddress[] addresses;
+    private final List<ServerSocket> serverSockets = new ArrayList<>();
     private ExecutorService executor;
     private final AtomicBoolean running = new AtomicBoolean(false);
 
     /**
      * Create a mock ClamAV server.
      *
-     * @param port The port to listen on.
+     * @param port      The port to listen on, or 0 for a free one.
+     * @param addresses The addresses to listen at, all on the same port; none for every address.
      */
-    public ClamAVMockServer(int port) {
+    public ClamAVMockServer(int port, InetAddress... addresses) {
         this.port = port;
+        this.addresses = addresses.length == 0 ? new InetAddress[]{null} : addresses;
+    }
+
+    /**
+     * Gets the port the server listens on.
+     *
+     * @return Port.
+     */
+    public int getPort() {
+        return port;
     }
 
     /**
@@ -85,20 +130,67 @@ public class ClamAVMockServer {
     }
 
     /**
+     * Fails the next scans, one fault for each, in turn; the scans after them are answered.
+     *
+     * @param faults What each scan gets instead of an answer.
+     */
+    public void fail(Fault... faults) {
+        this.faults.addAll(List.of(faults));
+    }
+
+    /**
+     * Waits after reading the content of each scan before answering or failing it.
+     *
+     * @param millis Delay in milliseconds.
+     */
+    public void setScanDelay(long millis) {
+        scanDelayMillis = millis;
+    }
+
+    /**
+     * Gets the address each connection was accepted at, in turn.
+     *
+     * @return Live list; clear it to count afresh.
+     */
+    public List<InetAddress> getConnections() {
+        return connections;
+    }
+
+    /**
+     * Gets the bytes of content of each scan answered, in turn; a protocol error is not an answer.
+     *
+     * @return Live list; clear it to count afresh.
+     */
+    public List<Integer> getScanned() {
+        return scanned;
+    }
+
+    /**
      * Start the mock server.
      *
      * @return True if server started successfully, false otherwise.
      */
     public boolean start() {
         try {
-            serverSocket = new ServerSocket(port);
-            running.set(true);
-            executor = Executors.newCachedThreadPool();
+            for (InetAddress address : addresses) {
+                ServerSocket serverSocket = new ServerSocket(port, 50, address);
+                serverSockets.add(serverSocket);
+                port = serverSocket.getLocalPort();
+            }
+        } catch (IOException e) {
+            log.error("Failed to start ClamAV mock server: {}", e.getMessage());
+            stop();
+            return false;
+        }
+        running.set(true);
+        executor = Executors.newCachedThreadPool();
 
+        for (ServerSocket serverSocket : serverSockets) {
             executor.submit(() -> {
                 while (running.get() && !serverSocket.isClosed()) {
                     try {
                         Socket clientSocket = serverSocket.accept();
+                        connections.add(clientSocket.getLocalAddress());
                         executor.submit(() -> handleClient(clientSocket));
                     } catch (IOException e) {
                         if (running.get()) {
@@ -107,13 +199,10 @@ public class ClamAVMockServer {
                     }
                 }
             });
-
-            log.info("ClamAV mock server started on port {}", port);
-            return true;
-        } catch (IOException e) {
-            log.error("Failed to start ClamAV mock server: {}", e.getMessage());
-            return false;
         }
+
+        log.info("ClamAV mock server started on port {}", port);
+        return true;
     }
 
     /**
@@ -121,13 +210,14 @@ public class ClamAVMockServer {
      */
     public void stop() {
         running.set(false);
-        try {
-            if (serverSocket != null && !serverSocket.isClosed()) {
+        for (ServerSocket serverSocket : serverSockets) {
+            try {
                 serverSocket.close();
+            } catch (IOException e) {
+                log.error("Error closing server socket: {}", e.getMessage());
             }
-        } catch (IOException e) {
-            log.error("Error closing server socket: {}", e.getMessage());
         }
+        stopped.countDown();
 
         if (executor != null) {
             executor.shutdownNow();
@@ -141,6 +231,11 @@ public class ClamAVMockServer {
         }
 
         log.info("ClamAV mock server stopped");
+    }
+
+    @Override
+    public void close() {
+        stop();
     }
 
     /**
@@ -169,13 +264,9 @@ public class ClamAVMockServer {
                     handlePing(os);
                 } else if (CMD_VERSION.equals(normalized) || CMD_N_VERSION.equals(normalized)) {
                     handleVersion(os);
-                } else if (CMD_INSTREAM.equals(normalized) || CMD_NZSCAN.equals(normalized)) {
-                    // Choose appropriate handler: if original had 'z' prefix treat as zero-copy.
-                    if (commandLine.startsWith("z")) {
-                        handleZeroStream(is, os);
-                    } else {
-                        handleInstream(is, os);
-                    }
+                } else if (CMD_INSTREAM.equals(normalized)) {
+                    // The 'z' prefix only ends the command with a null byte; the content is chunked either way.
+                    handleInstream(is, os);
                 } else if (normalized.startsWith(CMD_SCAN + " ")) {
                     handleScan(normalized.substring(CMD_SCAN.length() + 1), os);
                 } else if (CMD_STATS.equals(normalized)) {
@@ -305,80 +396,46 @@ public class ClamAVMockServer {
     }
 
     /**
-     * Handle the INSTREAM command for streaming data.
+     * Handle the INSTREAM command for streaming data, failing the scan with the next fault if there is one.
      *
      * @param is Input stream to read data chunks
      * @param os Output stream to write response
      * @throws IOException If an I/O error occurs
      */
     private void handleInstream(InputStream is, OutputStream os) throws IOException {
-        ByteArrayOutputStream contentBuffer = new ByteArrayOutputStream();
-        byte[] transferBuffer = new byte[8192];
-        while (true) {
-            byte[] sizeBytes = new byte[4];
-            int readSizeHeader = is.read(sizeBytes);
-            if (readSizeHeader != 4) {
-                log.debug("INSTREAM: Expected 4 bytes size header, got {} - terminating", readSizeHeader);
-                break; // abort
-            }
-            int chunkSize = ByteBuffer.wrap(sizeBytes).getInt();
-            if (chunkSize == 0) {
-                log.debug("INSTREAM: Received terminating zero-size chunk");
-                break; // End of stream.
-            }
-            int remaining = chunkSize;
-            while (remaining > 0) {
-                int toRead = Math.min(remaining, transferBuffer.length);
-                int r = is.read(transferBuffer, 0, toRead);
-                if (r == -1) {
-                    log.debug("INSTREAM: Unexpected EOF inside chunk");
-                    remaining = 0;
-                    break;
-                }
-                contentBuffer.write(transferBuffer, 0, r);
-                remaining -= r;
+        Fault fault = faults.poll();
+        DataInputStream input = new DataInputStream(is);
+        ByteArrayOutputStream content = new ByteArrayOutputStream();
+        int chunkSize;
+        while ((chunkSize = input.readInt()) != 0) {
+            content.write(input.readNBytes(chunkSize));
+            if (fault == Fault.CLOSE_MID_STREAM) {
+                log.debug("INSTREAM: Dropping the connection mid-stream");
+                return;
             }
         }
-        String contentStr = contentBuffer.toString(StandardCharsets.UTF_8);
+        try {
+            Thread.sleep(scanDelayMillis);
+            if (fault == Fault.STALL) {
+                stopped.await();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        if (fault == Fault.CLOSE || fault == Fault.STALL) {
+            log.debug("INSTREAM: Dropping the connection without a verdict");
+            return;
+        }
+        String contentStr = content.toString(StandardCharsets.UTF_8);
         String response = (contentStr.contains(EICAR_TEST_SIGNATURE) || contentStr.contains(SIMULATED_VIRUS_MARKER)) ?
                 "stream: Eicar-Test-Signature FOUND\0" : "stream: OK\0";
         if (scanResponse != null) response = scanResponse;
-        os.write(response.getBytes(StandardCharsets.UTF_8));
-        os.flush();
-    }
-
-    /**
-     * Handle the zINSTREAM command for zero-copy streaming.
-     *
-     * @param is Input stream to read data
-     * @param os Output stream to write response
-     * @throws IOException If an I/O error occurs
-     */
-    private void handleZeroStream(InputStream is, OutputStream os) throws IOException {
-        // Similar to INSTREAM but with different protocol details.
-        ByteArrayOutputStream contentBuffer = new ByteArrayOutputStream();
-        byte[] buffer = new byte[4096];
-        int bytesRead;
-
-        // Just read all available data (simplified for testing).
-        while ((bytesRead = is.read(buffer)) != -1) {
-            contentBuffer.write(buffer, 0, bytesRead);
-            // If we detect the end marker, stop.
-            if (contentBuffer.size() >= 4) {
-                byte[] lastFour = contentBuffer.toByteArray();
-                int len = lastFour.length;
-                if (lastFour[len - 4] == 0 && lastFour[len - 3] == 0 &&
-                        lastFour[len - 2] == 0 && lastFour[len - 1] == 0) {
-                    break;
-                }
-            }
+        if (fault == Fault.PROTOCOL_ERROR) {
+            response = "PROTOCOL ERROR: ancillary data sent without FILDES. ERROR\0";
+        } else {
+            scanned.add(content.size());
         }
-
-        String contentStr = contentBuffer.toString(StandardCharsets.UTF_8);
-
-        String response = (contentStr.contains(EICAR_TEST_SIGNATURE) || contentStr.contains(SIMULATED_VIRUS_MARKER)) ?
-                "stream: Eicar-Test-Signature FOUND\0" : "stream: OK\0";
-        if (scanResponse != null) response = scanResponse;
         os.write(response.getBytes(StandardCharsets.UTF_8));
         os.flush();
     }

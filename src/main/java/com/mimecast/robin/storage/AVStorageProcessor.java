@@ -63,15 +63,17 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
             var envelope = connection.getSession().getEnvelopes().getLast();
             Set<String> signatures = new LinkedHashSet<>();
             try {
-                // Scan the entire email with ClamAV, streaming to avoid buffering it in memory.
-                try (InputStream messageStream = envelope.openMessageStream()) {
+                // Scan the entire email with ClamAV, streaming to avoid buffering it in memory. The message is
+                // opened again for a second scan when ClamAV drops the first, as one that is restarted does.
+                boolean rawInfected = clamAVClient.isInfected(() -> {
+                    InputStream messageStream = envelope.openMessageStream();
                     if (messageStream == null) {
                         throw new IOException("No message source available for antivirus scanning");
                     }
-                    if (!isClean(clamAVClient, clamAVClient.isInfected(messageStream), "RAW", onVirus,
-                            connection, signatures)) {
-                        return false;
-                    }
+                    return messageStream;
+                });
+                if (!isClean(clamAVClient, rawInfected, "RAW", onVirus, connection, signatures)) {
+                    return false;
                 }
                 if (envelope.isBlackholed()) {
                     return true;
