@@ -20,6 +20,16 @@ import java.util.Map;
 public class EndpointConfig extends BasicConfig {
 
     /**
+     * Default number of workers serving requests.
+     */
+    public static final int DEFAULT_THREADS = 16;
+
+    /**
+     * Default number of requests that may wait for a worker.
+     */
+    public static final int DEFAULT_QUEUE = 64;
+
+    /**
      * Constructs a new EndpointConfig instance with given map.
      *
      * @param map Configuration map.
@@ -36,6 +46,25 @@ public class EndpointConfig extends BasicConfig {
      */
     public int getPort(int defaultPort) {
         return Math.toIntExact(getLongProperty("port", (long) defaultPort));
+    }
+
+    /**
+     * Gets the number of workers serving requests.
+     * <p>A slow client holds one worker until it finishes or times out, so the others keep serving.
+     *
+     * @return Workers (default: 16).
+     */
+    public int getThreads() {
+        return Math.toIntExact(getLongProperty("threads", DEFAULT_THREADS, 1, 1024));
+    }
+
+    /**
+     * Gets the number of requests that may wait for a worker; further connections are closed.
+     *
+     * @return Queued requests (default: 64).
+     */
+    public int getQueue() {
+        return Math.toIntExact(getLongProperty("queue", DEFAULT_QUEUE, 1, 65536));
     }
 
     /**

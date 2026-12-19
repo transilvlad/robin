@@ -109,6 +109,19 @@ When both authentication and an allow list are configured:
 
 When authentication is enabled, all endpoints except `/health` require valid credentials or an allowed IP address.
 
+### Request handling
+
+The service and API endpoints each serve requests on a bounded pool of workers, so a client that is slow
+to send its request or to read the answer holds one worker rather than the whole port. Both take these keys:
+
+- `threads` - Workers serving requests (default: 16).
+- `queue` - Requests that may wait for a worker (default: 64). When every worker is busy and the queue is full,
+  new connections are closed until a worker is free.
+
+A client must send its whole request within 60 seconds, and the answer must be sent within 600 seconds of the
+request being read, or the connection is closed. These are JVM-wide settings of the JDK HTTP server; set
+`-Dsun.net.httpserver.maxReqTime=<seconds>` and `-Dsun.net.httpserver.maxRspTime=<seconds>` to change them.
+
 Endpoints
 ---------
 
@@ -352,6 +365,8 @@ curl -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..." \
 ```
 
 When authentication is enabled, all endpoints except `/health` require valid credentials or an allowed IP address.
+
+The API endpoint takes the same request handling keys as the service endpoint, see [Request handling](#request-handling).
 
 Endpoints
 ---------

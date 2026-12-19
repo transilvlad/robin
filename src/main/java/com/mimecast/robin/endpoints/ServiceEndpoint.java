@@ -58,7 +58,7 @@ public class ServiceEndpoint extends HttpEndpoint {
         bindJvmMetrics();
 
         int metricsPort = config.getPort(8080);
-        server = createServer(metricsPort);
+        server = createServer(metricsPort, config.getThreads(), config.getQueue());
         createContexts();
         shutdownHooks();
 

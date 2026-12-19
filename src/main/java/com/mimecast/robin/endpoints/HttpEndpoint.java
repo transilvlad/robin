@@ -2,6 +2,7 @@ package com.mimecast.robin.endpoints;
 
 import com.mimecast.robin.config.server.EndpointConfig;
 import com.mimecast.robin.smtp.session.Session;
+import com.mimecast.robin.util.LogThrottle;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.logging.log4j.LogManager;
@@ -10,6 +11,14 @@ import org.apache.logging.log4j.Logger;
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 /**
@@ -25,6 +34,19 @@ import java.util.stream.Collectors;
  */
 public abstract class HttpEndpoint {
     private static final Logger log = LogManager.getLogger(HttpEndpoint.class);
+
+    /**
+     * Logs a busy port at most once a minute.
+     */
+    private static final LogThrottle REJECTED_LOG = new LogThrottle(Duration.ofMinutes(1));
+
+    static {
+        // The JDK server reads these once, when the first server is made: a client that stalls while
+        // sending its request, or while reading the answer, is cut off rather than holding a worker.
+        // A -D setting on the command line wins.
+        setDefaultProperty("sun.net.httpserver.maxReqTime", "60");
+        setDefaultProperty("sun.net.httpserver.maxRspTime", "600");
+    }
 
     /**
      * HTTP Authentication handler for securing endpoints.
@@ -45,33 +67,92 @@ public abstract class HttpEndpoint {
     public abstract void start(EndpointConfig config) throws IOException;
 
     /**
-     * Creates the HTTP server.
-     * <p>Each request runs with a clean log context.
+     * Creates the HTTP server with the default worker pool.
      *
      * @param port Port to listen on.
      * @return HttpServer instance.
      * @throws IOException If the port cannot be bound.
      */
     protected static HttpServer createServer(int port) throws IOException {
+        return createServer(port, EndpointConfig.DEFAULT_THREADS, EndpointConfig.DEFAULT_QUEUE);
+    }
+
+    /**
+     * Creates the HTTP server.
+     * <p>Requests run on a bounded pool of workers, so a slow client holds one worker rather than the
+     * thread that accepts connections. When every worker is busy and the queue is full, the connection
+     * is closed.
+     * <p>Each request runs with a clean log context.
+     *
+     * @param port    Port to listen on.
+     * @param threads Workers serving requests.
+     * @param queue   Requests that may wait for a worker.
+     * @return HttpServer instance.
+     * @throws IOException If the port cannot be bound.
+     */
+    protected static HttpServer createServer(int port, int threads, int queue) throws IOException {
         HttpServer httpServer = HttpServer.create(new InetSocketAddress(port), 10);
-        httpServer.setExecutor(task -> {
-            Session.clearLogContext();
-            try {
-                task.run();
-            } finally {
-                Session.clearLogContext();
-            }
-        });
+        AtomicInteger number = new AtomicInteger();
+        ThreadPoolExecutor workers = new ThreadPoolExecutor(threads, threads, 60, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(queue),
+                task -> {
+                    Thread thread = new Thread(task, "http-" + port + "-" + number.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                (task, executor) -> {
+                    if (REJECTED_LOG.due(String.valueOf(port))) {
+                        log.warn("HTTP port {} is busy: {} workers and {} queued requests; closing new connections",
+                                port, threads, queue);
+                    }
+                    throw new RejectedExecutionException("HTTP workers busy");
+                });
+        workers.allowCoreThreadTimeOut(true);
+        httpServer.setExecutor(new CleanLogContextExecutor(workers));
         return httpServer;
     }
 
     /**
-     * Stops the HTTP endpoint if it is running.
+     * Stops the HTTP endpoint if it is running, and its workers.
      */
     public void stop() {
         if (server != null) {
             server.stop(0);
+            if (server.getExecutor() instanceof CleanLogContextExecutor executor) {
+                executor.workers.shutdownNow();
+            }
             server = null;
+        }
+    }
+
+    /**
+     * Sets a system property unless it is already set.
+     *
+     * @param name  Property name.
+     * @param value Default value.
+     */
+    private static void setDefaultProperty(String name, String value) {
+        if (System.getProperty(name) == null) {
+            System.setProperty(name, value);
+        }
+    }
+
+    /**
+     * Runs each request on the workers with a clean log context.
+     *
+     * @param workers Worker pool.
+     */
+    private record CleanLogContextExecutor(ExecutorService workers) implements Executor {
+        @Override
+        public void execute(Runnable task) {
+            workers.execute(() -> {
+                Session.clearLogContext();
+                try {
+                    task.run();
+                } finally {
+                    Session.clearLogContext();
+                }
+            });
         }
     }
 

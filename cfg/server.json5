@@ -259,7 +259,13 @@
       // "::1",
       // "192.168.1.0/24",
       // "10.0.0.0/8"
-    ]
+    ],
+
+    // Workers serving requests (default: 16) and requests that may wait for one (default: 64).
+    // A client that stalls holds one worker until it is cut off; when every worker is busy and
+    // the queue is full, new connections are closed.
+    threads: 16,
+    queue: 64
   },
 
   // API endpoint configuration.
@@ -281,7 +287,13 @@
       // "::1",
       // "192.168.1.0/24",
       // "10.0.0.0/8"
-    ]
+    ],
+
+    // Workers serving requests (default: 16) and requests that may wait for one (default: 64).
+    // A client that stalls holds one worker until it is cut off; when every worker is busy and
+    // the queue is full, new connections are closed.
+    threads: 16,
+    queue: 64
   },
 
   // RBL (Realtime Blackhole List) configuration.

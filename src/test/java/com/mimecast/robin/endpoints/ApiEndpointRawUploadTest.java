@@ -20,10 +20,20 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -80,6 +90,36 @@ class ApiEndpointRawUploadTest {
         }
         if (previousStoragePath != null) {
             Config.getServer().getStorage().getMap().put("path", previousStoragePath);
+        }
+    }
+
+    @Test
+    void uploadsStoredAtTheSameMomentUnderOneNameEachKeepTheirOwnMessage() throws Exception {
+        int uploads = 16;
+        ExecutorService pool = Executors.newFixedThreadPool(uploads);
+        try {
+            for (int round = 0; round < 20; round++) {
+                String name = "same-" + round + ".eml";
+                CountDownLatch start = new CountDownLatch(1);
+                List<Future<String>> stored = new ArrayList<>();
+                for (int i = 0; i < uploads; i++) {
+                    byte[] message = ("Subject: Upload " + i + "\r\n\r\n").getBytes(StandardCharsets.UTF_8);
+                    stored.add(pool.submit(() -> {
+                        start.await();
+                        return ApiEndpointUtils.persistUploadedEml("tony@example.com", message, name);
+                    }));
+                }
+                start.countDown();
+
+                Set<String> paths = new HashSet<>();
+                for (int i = 0; i < uploads; i++) {
+                    String path = stored.get(i).get(30, TimeUnit.SECONDS);
+                    assertTrue(paths.add(path), "Two uploads were stored in " + path);
+                    assertEquals("Subject: Upload " + i + "\r\n\r\n", Files.readString(Path.of(path)));
+                }
+            }
+        } finally {
+            pool.shutdownNow();
         }
     }
 

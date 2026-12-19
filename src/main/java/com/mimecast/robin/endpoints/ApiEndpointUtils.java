@@ -18,9 +18,11 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -299,11 +301,13 @@ public final class ApiEndpointUtils {
 
         Files.createDirectories(targetDir);
         Path target = targetDir.resolve(fileName);
-        if (Files.exists(target)) {
+        try {
+            // Created, not overwritten: requests run in parallel and two can ask for one name.
+            Files.write(target, emlBytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        } catch (FileAlreadyExistsException e) {
             target = targetDir.resolve("eml-" + UUID.randomUUID() + ".eml");
+            Files.write(target, emlBytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
         }
-
-        Files.write(target, emlBytes);
         return target.toString();
     }
 

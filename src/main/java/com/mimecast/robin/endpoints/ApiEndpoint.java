@@ -60,7 +60,7 @@ public class ApiEndpoint extends HttpEndpoint {
 
         // Bind the HTTP server to the configured API port.
         int apiPort = config.getPort(8090);
-        this.server = createServer(apiPort);
+        this.server = createServer(apiPort, config.getThreads(), config.getQueue());
 
         // Register endpoints.
 
