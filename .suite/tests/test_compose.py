@@ -552,6 +552,30 @@ class ProductionHardeningModelTest(unittest.TestCase):
             self.assertEqual(["ALL"], robin["cap_drop"])
             self.assertEqual({"NET_BIND_SERVICE", "DAC_OVERRIDE"}, set(robin["cap_add"]))
 
+    def test_one_mailbox_user_cannot_take_most_imap_processes(self):
+        etc = SUITE / "etc"
+        imapd = dict(re.findall(r"^(\w+):\s*(\S+)", (etc / "cyrus" / "imapd.conf").read_text(), re.M))
+        per_user = int(imapd.get("maxlogins_per_user", 0))
+        self.assertGreater(per_user, 0)
+        # The JMAP release reads the same imapd.conf under its own process list.
+        children = 0
+        for master in ("cyrus.conf", "cyrus-jmap.conf"):
+            services = {name: int(value) for name, value in re.findall(
+                r"^\s*(\w+)\s+cmd=.*maxchild=(\d+)", (etc / "cyrus" / master).read_text(), re.M)}
+            self.assertLessEqual(per_user * 4, services["imap"], master)
+            children = max(children, sum(services.values()))
+        # Every login arrives from the IMAP proxy's address: a host cap would cap everyone.
+        self.assertEqual(0, int(imapd.get("maxlogins_per_host", 0)))
+        mail = (etc / "dovecot" / "conf.d" / "10-mail.conf").read_text()
+        master = (etc / "dovecot" / "conf.d" / "10-master.conf").read_text()
+        userip = int(re.search(r"^mail_max_userip_connections = (\d+)", mail, re.M).group(1))
+        imap = int(re.search(r"service imap \{\s*process_limit = (\d+)", master).group(1))
+        self.assertLessEqual(userip * 4, imap)
+        for backend, services in self.each_backend():
+            if backend == "cyrus":
+                # Cyrus master, saslauthd, rsyslog and daemons need headroom beyond the children.
+                self.assertGreaterEqual(services["suite-cyrus"]["pids_limit"], children + 64)
+
     def test_postgres_reserves_connections_for_robin_and_caps_webmail_and_admin(self):
         limits = (SUITE / "db-init" / "04-connection-limits.sql").read_text(encoding="utf-8")
         caps = {role: int(value) for role, value in

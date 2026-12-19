@@ -15,7 +15,7 @@ services:
     mem_limit: 1g
     memswap_limit: 1g
     cpus: 2
-    pids_limit: 256
+    pids_limit: 384
     stop_grace_period: 60s
     environment:
       - ROBIN_API_AUTH=${ROBIN_API_AUTH:?Set the shared Robin API credential}

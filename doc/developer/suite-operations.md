@@ -939,7 +939,7 @@ ceilings, not reservations or a proven user/message capacity:
 | ClamAV | 4 GiB | 2 | 256 |
 | Robin | 1.5 GiB | 2 | 256 |
 | Roundcube | 512 MiB | 1 | 128 |
-| Dovecot or Cyrus | 1 GiB | 2 | 384 / 256 |
+| Dovecot or Cyrus | 1 GiB | 2 | 384 |
 | Cyrus IMAP proxy, when selected | 128 MiB | 1 | 64 |
 
 Core memory ceilings total 9.5 GiB with Dovecot, or 9.625 GiB with Cyrus.
@@ -980,9 +980,13 @@ primary stops replaying WAL, so raise both together.
 Dovecot explicitly retains one isolated login process per connection, with
 100 IMAP login processes and 100 IMAP workers. TLS proxies remain alive after
 authentication; `client_limit=500` does not multiply the connection ceiling in
-this mode. ManageSieve has 20 login and 20 worker processes. Cyrus starts with
-128 IMAP, 16 Sieve and 16 LMTP children. These are ceilings, not promises that
-all sessions can be active at once within the memory budget. SMTP still has
+this mode. ManageSieve has 20 login and 20 worker processes. Cyrus allows up to
+200 IMAP, 16 Sieve and 16 LMTP children. One account may hold at most 20
+Dovecot IMAP connections from one address, or 30 Cyrus IMAP sessions in total,
+so a single client cannot take every IMAP process. Cyrus sees every login from
+the IMAP proxy's address and has no per-host cap; the cap per client address
+sits in the proxy. These are ceilings, not promises that all sessions can be
+active at once within the memory budget. SMTP still has
 20 active workers per listener: its 100-connection setting is not 100 active
 handlers. Size intake, scan/auth latency, SQL pools and delivery together.
 
