@@ -4,6 +4,7 @@ import org.apache.commons.codec.binary.Base64;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -237,9 +238,9 @@ public class DovecotSaslAuthNative implements AutoCloseable {
      */
     public boolean authenticate(String mechanism, boolean secured, String username, String password,
                                 String service, String localIp, String remoteIp, long processId, long requestId) throws IOException {
+        // An unreachable Dovecot is a failure to check the password, not a wrong password.
         if (outputStream == null || inputStream == null) {
-            log.error("Socket is not initialized. Cannot perform authentication.");
-            return false;
+            throw new IOException("Socket is not initialized. Cannot perform authentication.");
         }
 
         if ("PLAIN".equalsIgnoreCase(mechanism)) {
@@ -327,6 +328,8 @@ public class DovecotSaslAuthNative implements AutoCloseable {
     /**
      * Performs socket communication: sends request and reads response.
      * All communication uses UTF-8 encoding. Responses are trimmed and logged at DEBUG level.
+     *
+     * @throws IOException If the socket fails, or Dovecot answers that it could not check the password.
      */
     private String exchange(String request) throws IOException {
         logTrace(request, "request");
@@ -335,12 +338,35 @@ public class DovecotSaslAuthNative implements AutoCloseable {
         byte[] buffer = new byte[4096];
         int read = inputStream.read(buffer);
         if (read <= 0) {
-            log.error("No response received");
-            return "";
+            throw new EOFException("No response received");
         }
         String response = new String(buffer, 0, read, StandardCharsets.UTF_8).trim();
         logTrace(response, "response");
+        if (isTemporaryFailure(response)) {
+            throw new IOException("Dovecot could not check the password: temporary failure");
+        }
         return response;
+    }
+
+    /**
+     * Does Dovecot answer that it could not check the password, as while its password database is down.
+     * <p>That is a failure to check the password, as an unreachable Dovecot is, not a wrong password.
+     * Dovecot marks it with the {@code code=temp_fail} parameter, and {@code temp} before version 2.3.
+     *
+     * @param response Response of Dovecot.
+     * @return Boolean.
+     */
+    private static boolean isTemporaryFailure(String response) {
+        for (String line : response.split("\r?\n")) {
+            if (line.startsWith("FAIL\t")) {
+                for (String parameter : line.split("\t")) {
+                    if (parameter.equals("code=temp_fail") || parameter.equals("temp")) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /**

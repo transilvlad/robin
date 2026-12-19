@@ -321,6 +321,20 @@ class ServerAuthTest {
     }
 
     @Test
+    void unreachableDovecotAuthIsATemporaryFailure() throws IOException {
+        Config.getServer().getMap().put("dovecot", Map.of("authSocket",
+                Map.of("enabled", true, "client", "target/no-such-dovecot-auth-client")));
+        ConnectionMock connection = auditedConnection(new StringBuilder());
+
+        assertFalse(new ServerAuth().process(connection,
+                new Verb("AUTH PLAIN " + plainPayload("tony@example.com", "stark"))));
+
+        assertTrue(connection.getOutput().contains("454 4.7.0"), connection.getOutput());
+        assertFalse(connection.getOutput().contains("504"), connection.getOutput());
+        assertEquals(454, connection.getLastSmtpStatus());
+    }
+
+    @Test
     void configuredIdentityIsAuditedWithoutCaseOrWhitespaceNormalization() throws IOException {
         String username = " Name +\"quoted\"\\=\u00e9@example.com ";
         Config.getServer().getMap().put("users", Map.of("listEnabled", true,

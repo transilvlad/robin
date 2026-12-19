@@ -23,6 +23,26 @@ public class DovecotSaslAuthNativeTest {
     }
 
     @Test
+    void aPasswordDovecotCouldNotCheckIsAFailureToCheckItNotAWrongPassword() {
+        // As Dovecot answers while its password database is down: code=temp_fail, or temp before version 2.3.
+        for (String reply : new String[]{"FAIL\t1\tuser=user\tcode=temp_fail", "FAIL\t1\tuser=user\ttemp",
+                "CONT\t1\nFAIL\t1\tcode=temp_fail"}) {
+            String mechanism = reply.startsWith("CONT") ? "LOGIN" : "PLAIN";
+            assertThrows(IOException.class, () -> new DovecotSaslAuthNativeMock(reply)
+                    .authenticate(mechanism, true, "user", "pass", "smtp", "127.0.0.1", "10.20.0.1"), reply);
+        }
+    }
+
+    @Test
+    void aRefusalForAnyOtherReasonIsAWrongPassword() throws IOException {
+        for (String reply : new String[]{"FAIL\t1\tuser=temp", "FAIL\t1\tuser=user\tcode=user_disabled",
+                "FAIL\t1\tuser=user\treason=temp"}) {
+            assertFalse(new DovecotSaslAuthNativeMock(reply)
+                    .authenticate("PLAIN", true, "user", "pass", "smtp", "127.0.0.1", "10.20.0.1"), reply);
+        }
+    }
+
+    @Test
     void testAuthenticateLoginSuccess() throws IOException {
         // Simulate three-step LOGIN: CONT (username prompt), CONT (password prompt), OK.
         DovecotSaslAuthNative authNative = new DovecotSaslAuthNativeMock("CONT\t1\nCONT\t1\nOK\t1\tuser=user");

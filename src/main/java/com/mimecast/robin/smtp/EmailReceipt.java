@@ -11,6 +11,7 @@ import com.mimecast.robin.scanners.rbl.RblResult;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.connection.SmtpProtocolException;
 import com.mimecast.robin.smtp.extension.Extension;
+import com.mimecast.robin.smtp.extension.server.ServerAuth;
 import com.mimecast.robin.smtp.extension.server.ServerData;
 import com.mimecast.robin.smtp.extension.server.ServerEhlo;
 import com.mimecast.robin.smtp.extension.server.ServerMail;
@@ -470,6 +471,13 @@ public class EmailReceipt implements Runnable {
 
             boolean processed = server.process(connection, verb);
             endTransaction(verb, processed);
+
+            // Refused AUTH counts as an error, so password guessing is bounded per connection.
+            // Temporary refusals do not count. Refused RCPT does not either: a legitimate message to a
+            // few departed users would lose its connection before DATA on every retry.
+            if (!processed && server instanceof ServerAuth && connection.getLastSmtpStatus() >= 500) {
+                errorLimit--;
+            }
         }
     }
 

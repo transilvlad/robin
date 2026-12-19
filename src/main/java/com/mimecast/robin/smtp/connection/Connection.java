@@ -262,6 +262,15 @@ public class Connection extends SmtpFoundation {
         return messageProtocol;
     }
 
+    /**
+     * Gets the status code of the last reply written.
+     *
+     * @return Status code, or 0 if none was written.
+     */
+    public int getLastSmtpStatus() {
+        return lastSmtpStatus;
+    }
+
     @Override
     public void write(byte[] bytes) throws IOException {
         super.write(bytes);

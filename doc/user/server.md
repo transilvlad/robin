@@ -311,6 +311,7 @@ Example `server.json5` (core listeners & feature flags):
         messageSizeLimit: 10242400, // 10 MB
 
         // Number of SMTP errors to allow before terminating connection (default: 3).
+        // Invalid or unknown commands and failed AUTH count as errors; refused RCPT does not.
         errorLimit: 3
       },
 

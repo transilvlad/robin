@@ -419,6 +419,19 @@ one address cannot hold every worker.
 - After 3 tarpit violations, connection disconnected with 221 response
 ```
 
+### Per-Connection Error Limit
+
+**Threat**: Attacker guesses passwords over one connection.
+
+**Defense**:
+- `errorLimit` (default 3) bounds the errors a connection may make before it is closed
+- Invalid or unknown commands and permanently refused (5xx) AUTH attempts count
+- Temporary (4xx) AUTH refusals do not count, including the `454` given when the authentication
+  backend cannot be reached, as that is not a wrong password
+- Refused RCPTs do not count: a legitimate message to a few departed users would otherwise lose its
+  connection before DATA on every retry. Address harvesting stays bounded by `transactionsLimit`,
+  `recipientsLimit` and `maxCommandsPerMinute`
+
 ### 4. Slowloris Protection
 
 **Threat**: Attacker sends DATA/BDAT payload extremely slowly to hold connections open.

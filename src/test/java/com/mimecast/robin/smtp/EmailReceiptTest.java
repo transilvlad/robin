@@ -427,6 +427,30 @@ class EmailReceiptTest {
     }
 
     @Test
+    void refusedRecipientsDoNotCountTowardsTheErrorLimit() throws IOException {
+        ConnectionMock connection = runSecure("EHLO rejectmail.com\r\n" +
+                "MAIL FROM:<john@example.com>\r\n" +
+                "RCPT TO:<jane@example.com>\r\n".repeat(4) +
+                "QUIT\r\n");
+
+        assertEquals(4, connection.getOutput().split("501 Invalid address", -1).length - 1, connection.getOutput());
+        assertTrue(connection.getOutput().contains("221 "), connection.getOutput());
+        assertEquals("quit", connection.getSmtpAuditContext().getTerminationReason());
+    }
+
+    @Test
+    void failedAuthenticationsCountTowardsTheErrorLimit() throws IOException {
+        String wrong = java.util.Base64.getEncoder().encodeToString("\0tony@example.com\0wrong".getBytes());
+        ConnectionMock connection = runSecure("EHLO example.com\r\n" +
+                ("AUTH PLAIN " + wrong + "\r\n").repeat(4) +
+                "QUIT\r\n");
+
+        assertEquals(3, connection.getOutput().split(SmtpResponses.AUTH_FAILED_535, -1).length - 1, connection.getOutput());
+        assertFalse(connection.getOutput().contains("221 "), connection.getOutput());
+        assertEquals("error_limit", connection.getSmtpAuditContext().getTerminationReason());
+    }
+
+    @Test
     void ehloAbortsAnOpenTransaction() throws IOException {
         ConnectionMock connection = runSecure("EHLO example.com\r\n" +
                 "MAIL FROM:<john@example.com>\r\n" +

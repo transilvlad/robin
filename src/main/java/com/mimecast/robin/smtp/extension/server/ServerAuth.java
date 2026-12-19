@@ -124,7 +124,10 @@ public class ServerAuth extends ServerProcessor {
                             return SubmissionLimits.authenticationFailed(connection);
                         }
                     } catch (Exception e) {
+                        // An unreachable backend is a temporary failure, not a refused AUTH.
                         log.error("Dovecot authentication error: {}", e.getMessage());
+                        connection.write(String.format(SmtpResponses.AUTH_TEMPORARY_FAILURE_454, connection.getSession().getUID()));
+                        return false;
                     }
                 } else if (Config.getServer().getUsers().isListEnabled()) {
                     // Scenario response.
