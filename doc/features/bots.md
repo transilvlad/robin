@@ -168,6 +168,8 @@ The `dmarc`, `tlsrpt`, and `forensic` bots support forwarding parsed reports to 
 
 `authValue` and `headers` values support Magic replacement syntax (same behavior as webhooks).
 
+Compressed reports are read up to 32 MiB once decompressed, and only the first 16 entries of a ZIP attachment are searched for the XML report. Larger or deeper attachments are logged and skipped, so a small compressed attachment cannot exhaust memory.
+
 #### Report Bot Endpoint Retries
 
 When an endpoint call fails with a connection error, a timeout, HTTP 408, HTTP 429 or any 5xx status, the report is kept on disk and sent again later, so an endpoint restart or outage does not lose reports. Reports skipped while the endpoint's circuit is open (after five failures in a row) are kept the same way. Other 4xx responses are logged and the report is dropped, since sending it again will not help.

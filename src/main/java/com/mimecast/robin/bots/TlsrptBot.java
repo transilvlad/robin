@@ -204,7 +204,7 @@ public class TlsrptBot implements BotProcessor {
     private String extractFromGzip(MimePart part) throws IOException {
         byte[] content = getPartContent(part);
         try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(content))) {
-            return new String(gis.readAllBytes());
+            return new String(BotHelper.readReport(gis));
         }
     }
 

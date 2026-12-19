@@ -6,9 +6,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Map;
+import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -90,5 +96,53 @@ class ReportExtractionTest {
         Map<?, ?> report = (Map<?, ?>) extract(new ForensicBot(), "extractForensicReport", raw);
         assertEquals(headers, report.get("originalHeaders"));
         assertEquals("original", report.get("subject"));
+    }
+
+    private static byte[] gzip(byte[] content) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
+            gzip.write(content);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] zip(int entries, String name, byte[] content) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(out)) {
+            for (int i = 1; i < entries; i++) {
+                zip.putNextEntry(new ZipEntry("padding" + i + ".txt"));
+                zip.closeEntry();
+            }
+            zip.putNextEntry(new ZipEntry(name));
+            zip.write(content);
+            zip.closeEntry();
+        }
+        return out.toByteArray();
+    }
+
+    private static String attachment(String contentType, byte[] content) {
+        return "Content-Type: " + contentType + "\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+                + Base64.getMimeEncoder().encodeToString(content) + "\r\n";
+    }
+
+    @Test
+    void reportBotsStopReadingDecompressionBombs() throws Exception {
+        byte[] bomb = new byte[BotHelper.MAX_REPORT_BYTES + 1];
+        assertNull(extract(new DmarcBot(), "extractDmarcReport", attachment("application/gzip", gzip(bomb))));
+        assertNull(extract(new DmarcBot(), "extractDmarcReport", attachment("application/zip", zip(1, "r.xml", bomb))));
+        assertNull(extract(new TlsrptBot(), "extractTlsrptReport", attachment("application/tlsrpt+gzip", gzip(bomb))));
+    }
+
+    @Test
+    void reportBotsReadReportsWithinLimits() throws Exception {
+        byte[] xml = "<report/>".getBytes(StandardCharsets.US_ASCII);
+        assertArrayEquals(xml, (byte[]) extract(new DmarcBot(), "extractDmarcReport",
+                attachment("application/gzip", gzip(xml))));
+        assertArrayEquals(xml, (byte[]) extract(new DmarcBot(), "extractDmarcReport",
+                attachment("application/zip", zip(BotHelper.MAX_ZIP_ENTRIES, "r.xml", xml))));
+        assertNull(extract(new DmarcBot(), "extractDmarcReport",
+                attachment("application/zip", zip(BotHelper.MAX_ZIP_ENTRIES + 1, "r.xml", xml))));
+        assertEquals("{}", extract(new TlsrptBot(), "extractTlsrptReport",
+                attachment("application/tlsrpt+gzip", gzip("{}".getBytes(StandardCharsets.US_ASCII)))));
     }
 }

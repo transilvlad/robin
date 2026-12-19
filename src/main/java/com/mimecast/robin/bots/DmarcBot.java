@@ -169,10 +169,11 @@ public class DmarcBot implements BotProcessor {
         
         try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(content))) {
             ZipEntry entry;
-            while ((entry = zis.getNextEntry()) != null) {
+            int entries = 0;
+            while ((entry = zis.getNextEntry()) != null && ++entries <= BotHelper.MAX_ZIP_ENTRIES) {
                 log.debug("ZIP entry: {}", entry.getName());
                 if (entry.getName().endsWith(".xml")) {
-                    return zis.readAllBytes();
+                    return BotHelper.readReport(zis);
                 }
             }
         } catch (Exception e) {
@@ -187,7 +188,7 @@ public class DmarcBot implements BotProcessor {
     private byte[] extractFromGzip(MimePart part) throws IOException {
         byte[] content = getPartContent(part);
         try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(content))) {
-            return gis.readAllBytes();
+            return BotHelper.readReport(gis);
         }
     }
 

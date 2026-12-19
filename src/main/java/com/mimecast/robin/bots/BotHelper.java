@@ -18,6 +18,7 @@ import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -36,6 +37,32 @@ import java.util.concurrent.TimeUnit;
 public class BotHelper {
     private static final Logger log = LogManager.getLogger(BotHelper.class);
     private static final int FILE_BUFFER_SIZE = 8192;
+
+    /**
+     * Largest decompressed report the report bots read from one attachment.
+     * <p>A small compressed attachment can expand without bound, so reading stops here.
+     */
+    static final int MAX_REPORT_BYTES = 32 * 1024 * 1024;
+
+    /**
+     * Most ZIP entries the report bots look through for a report.
+     */
+    static final int MAX_ZIP_ENTRIES = 16;
+
+    /**
+     * Reads a decompressed report, failing once it exceeds {@link #MAX_REPORT_BYTES}.
+     *
+     * @param input Decompressing input stream.
+     * @return Report bytes.
+     * @throws IOException If reading fails or the report is too large.
+     */
+    static byte[] readReport(InputStream input) throws IOException {
+        byte[] content = input.readNBytes(MAX_REPORT_BYTES + 1);
+        if (content.length > MAX_REPORT_BYTES) {
+            throw new IOException("Decompressed report exceeds " + MAX_REPORT_BYTES + " bytes");
+        }
+        return content;
+    }
 
     /**
      * Strips token and reply address from bot address.
