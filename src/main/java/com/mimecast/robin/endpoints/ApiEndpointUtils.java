@@ -17,6 +17,7 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -366,6 +367,22 @@ public final class ApiEndpointUtils {
             name = "eml-" + UUID.randomUUID() + ".eml";
         }
         return name;
+    }
+
+    /**
+     * Gives the reason to tell a client for a failed storage request.
+     * <p>Robin's own checks fail with a plain message meant for the client. A failure of the file system or of
+     * something underneath carries local paths or internals, so it is logged and the client told only that it failed.
+     *
+     * @param e Failure.
+     * @return Reason to send.
+     */
+    public static String clientErrorMessage(IOException e) {
+        if (e instanceof FileSystemException || e.getCause() != null || e.getMessage() == null) {
+            log.warn("Storage request failed: {}", e.toString());
+            return "Storage operation failed";
+        }
+        return e.getMessage();
     }
 
     /**

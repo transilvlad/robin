@@ -66,7 +66,7 @@ public class StoreRocksDbHandler implements ApiHandler {
                 endpoint.sendJson(exchange, 403, "{\"error\":\"Forbidden\"}");
                 return;
             }
-            endpoint.sendJson(exchange, 400, "{\"r\":0,\"msg\":\"" + ApiEndpointUtils.escapeJson(e.getMessage()) + "\"}");
+            endpoint.sendJson(exchange, 400, "{\"r\":0,\"msg\":\"" + ApiEndpointUtils.escapeJson(ApiEndpointUtils.clientErrorMessage(e)) + "\"}");
         } catch (Exception e) {
             log.error("RocksDB store request failed: {}", e.getMessage(), e);
             endpoint.sendJson(exchange, 500, "{\"error\":\"Internal Server Error\"}");

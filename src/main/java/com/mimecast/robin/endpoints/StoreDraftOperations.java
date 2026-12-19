@@ -86,7 +86,7 @@ class StoreDraftOperations {
                 handler.getEndpoint().sendJson(exchange, 403, "{\"error\":\"Forbidden\"}");
                 return;
             }
-            handler.getEndpoint().sendJson(exchange, 400, "{\"error\":\"" + ApiEndpointUtils.escapeJson(e.getMessage()) + "\"}");
+            handler.getEndpoint().sendJson(exchange, 400, "{\"error\":\"" + ApiEndpointUtils.escapeJson(ApiEndpointUtils.clientErrorMessage(e)) + "\"}");
             return;
         } catch (Exception e) {
             log.error("Store draft mutation failed: {}", e.getMessage());

@@ -65,7 +65,7 @@ class StoreMessageOperations {
                 handler.getEndpoint().sendJson(exchange, 403, "{\"error\":\"Forbidden\"}");
                 return;
             }
-            handler.getEndpoint().sendJson(exchange, 400, "{\"error\":\"" + ApiEndpointUtils.escapeJson(e.getMessage()) + "\"}");
+            handler.getEndpoint().sendJson(exchange, 400, "{\"error\":\"" + ApiEndpointUtils.escapeJson(ApiEndpointUtils.clientErrorMessage(e)) + "\"}");
         } catch (Exception e) {
             log.error("Store message mutation failed: {}", e.getMessage());
             handler.getEndpoint().sendJson(exchange, 500, "{\"error\":\"Internal Server Error\"}");
