@@ -1026,7 +1026,10 @@ An OS/power failure can lose roughly the latest second of Redis writes; storage
 stalls can extend that window. Accepted mail remains in PostgreSQL and the mail
 spool, not this shared Redis instance. An hourly RDB snapshot provides a
 secondary recovery artifact; back up both it and the complete AOF directory
-with the rest of the recovery unit. Runtime `CONFIG SET` changes are not a persistent override of the reviewed
+with the rest of the recovery unit. Production Redis starts as root only to copy
+its configuration and owner-only secret files into a private runtime directory,
+then runs as the image's `redis` user. Its first start after upgrading gives
+files in the data volume written by earlier root-run releases to that user. Runtime `CONFIG SET` changes are not a persistent override of the reviewed
 startup policy.
 
 **Existing RDB-only installations require explicit migration.** Simply enabling

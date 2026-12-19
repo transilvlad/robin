@@ -1,8 +1,9 @@
 import os
+import subprocess
 import time
 import unittest
 
-from docker_fixture import DockerFixture, run
+from docker_fixture import DockerFixture, SUITE, run
 from test_compose import production_model
 from test_rspamd import production_redis
 
@@ -87,3 +88,73 @@ class RedisDurabilityDockerTest(unittest.TestCase):
             service["command"] = production
             fixture.start()
             self.assertEqual("preserved", self.command(fixture, "get", "fixture:legacy"))
+
+
+@unittest.skipUnless(os.environ.get("ROBIN_SUITE_DOCKER_TEST") == "1",
+                     "Opt in to isolated Docker acceptance")
+class RedisPrivilegeDockerTest(unittest.TestCase):
+    """The production command bypasses the image entrypoint's own privilege drop."""
+
+    def test_upgraded_root_owned_data_is_served_by_the_redis_user(self):
+        self.assert_served_by_the_redis_user()
+
+    def test_a_setpriv_that_cannot_set_the_user_is_passed_over(self):
+        # BusyBox has a setpriv without --reuid; older Redis images ship it next to gosu.
+        self.assert_served_by_the_redis_user({
+            "setpriv": "#!/bin/sh\necho 'setpriv: unrecognized option: reuid' >&2\nexit 1\n",
+            "gosu": "#!/bin/sh\nshift\nexec /bin/setpriv --reuid redis --regid redis --clear-groups \"$@\"\n"})
+
+    def assert_served_by_the_redis_user(self, tools=None):
+        with DockerFixture() as fixture:
+            source = production_model(fixture)["services"]["suite-redis"]
+            image = source["image"]
+            volume, name = fixture.project + "-data", fixture.project + "-redis"
+            secrets = fixture.root / ".suite" / "secrets"
+            mounts = ["--mount", f"type=volume,src={volume},dst=/data"]
+            for path, target in ((SUITE / "etc" / "redis" / "start.sh", "/etc/redis/suite-start.sh"),
+                                 (SUITE / "etc" / "redis" / "production.conf", "/etc/redis/suite-production.conf"),
+                                 *((secrets / file, "/run/secrets/" + file) for file in
+                                   ("redis_auth.conf", "redis_auth.acl", "redis_password"))):
+                mounts += ["--mount", f"type=bind,src={path},dst={target},readonly"]
+            limits = ["--network", "none", "--memory", "128m", "--cpus", "0.5", "--pids-limit", "64",
+                      "--security-opt", "no-new-privileges:true"]
+            if tools:
+                # Found before the image's own tools.
+                directory = fixture.root / "tools"
+                directory.mkdir()
+                for tool, script in tools.items():
+                    (directory / tool).write_bytes(script.encode())
+                    (directory / tool).chmod(0o755)
+                path = run("docker", "run", "--rm", "--entrypoint", "sh", image, "-c", "echo $PATH").strip()
+                mounts += ["--mount", f"type=bind,src={directory},dst=/fixture-tools,readonly",
+                           "--env", "PATH=/fixture-tools:" + path]
+            password = (secrets / "redis_password").read_text().strip()
+            try:
+                # A dataset written by the former root process, as on an existing install.
+                run("docker", "run", "--rm", *limits, "--mount", f"type=volume,src={volume},dst=/data",
+                    "--entrypoint", "sh", image, "-ec",
+                    "redis-server --dir /data --appendonly yes --daemonize yes; sleep 1; "
+                    "redis-cli set fixture:legacy preserved; redis-cli shutdown; "
+                    "printf 'loglevel warning\\nprotected-mode yes\\n' > /data/redis.conf; "
+                    "test \"$(stat -c %u /data/appendonlydir)\" = 0")
+                run("docker", "run", "-d", "--name", name, *limits, *mounts, image, *source["command"])
+                for _ in range(100):
+                    reply = subprocess.run(["docker", "exec", "-e", f"REDISCLI_AUTH={password}", name,
+                                            "redis-cli", "--raw", "get", "fixture:legacy"],
+                                           capture_output=True, text=True)
+                    if reply.stdout.strip() == "preserved":
+                        break
+                    time.sleep(0.2)
+                else:
+                    self.fail("Redis did not serve the upgraded dataset:\n"
+                              + run("docker", "logs", "--tail", "40", name))
+                redis = run("docker", "exec", name, "id", "-u", "redis").strip()
+                status = run("docker", "exec", name, "cat", "/proc/1/status")
+                self.assertIn(f"Uid:\t{redis}\t{redis}\t{redis}\t{redis}", status)
+                self.assertEqual(redis, run("docker", "exec", name, "stat", "-c", "%u",
+                                            "/data/appendonlydir").strip())
+                self.assertEqual("OK", run("docker", "exec", "-e", f"REDISCLI_AUTH={password}", name,
+                                           "redis-cli", "--raw", "config", "rewrite").strip())
+            finally:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+                subprocess.run(["docker", "volume", "rm", volume], capture_output=True)
