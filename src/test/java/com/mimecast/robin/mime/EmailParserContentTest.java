@@ -84,6 +84,20 @@ class EmailParserContentTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", " \"x", " (comment)"})
+    void keepsPartsWithUnparseableContentTypeAsOpaqueFiles(String value) throws Exception {
+        try (EmailParser parser = parse("Content-Type:" + value + "\r\n\r\nHello\r\n")) {
+            assertEquals(1, parser.getParts().size());
+            assertInstanceOf(FileMimePart.class, parser.getParts().getFirst());
+        }
+        try (EmailParser parser = parse("Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+                + "--b\r\nContent-Type:" + value + "\r\n\r\nHello\r\n--b--\r\n")) {
+            assertEquals(2, parser.getParts().size());
+            assertTrue(parser.getFileName(parser.getParts().get(1).getHeaders()).endsWith(".dat"));
+        }
+    }
+
     @Test
     void dispatchesCaseInsensitiveTypesWithoutChangingParameters() throws Exception {
         Locale previous = Locale.getDefault();

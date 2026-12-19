@@ -54,6 +54,16 @@ class ReportExtractionTest {
     }
 
     @Test
+    void reportBotsSkipPartsWithUnparseableContentType() throws Exception {
+        String raw = "Content-Type: multipart/report; boundary=b\r\n\r\n"
+                + "--b\r\nContent-Type:\r\n\r\n<report/>\r\n"
+                + "--b\r\nContent-Type: (comment)\r\n\r\n{}\r\n--b--\r\n";
+        assertNull(extract(new DmarcBot(), "extractDmarcReport", raw));
+        assertNull(extract(new TlsrptBot(), "extractTlsrptReport", raw));
+        assertNull(extract(new ForensicBot(), "extractForensicReport", raw));
+    }
+
+    @Test
     void forensicConsumerUsesOriginalHeaderBlockNotBodyOrDescendant() throws Exception {
         String headers = "From: sender@example.test\r\nSubject: original\r\nX-Note: first\r\n\tsecond\r\n";
         String raw = "Content-Type: multipart/report; boundary=b\r\n\r\n"

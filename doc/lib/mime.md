@@ -55,6 +55,9 @@ Untyped roots and ordinary children default to `text/plain`; untyped direct
 `multipart/digest` children default to `message/rfc822`. Empty implicit trailing
 digest entries are not attachments, while explicit empty attachment metadata is
 retained. Effective defaults appear in part metadata, not fabricated wire headers.
+A Content-Type that is present but empty or unparseable (for example `Content-Type:`
+or an unterminated quote) yields an empty clean value; the part is kept as an
+opaque file part, like any other unknown type, so it is still scanned as an attachment.
 Full parsing moves root Content-* headers into root part metadata; headers-only
 parsing retains them in the message header collection.
 

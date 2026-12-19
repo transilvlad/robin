@@ -153,11 +153,11 @@ public class MimeHeader {
     /**
      * Gets header clean value.
      *
-     * @return Header value.
+     * @return Header value, or an empty string if the value is empty or cannot be parsed.
      */
     public String getCleanValue() {
         parseValue();
-        return cleanValue;
+        return cleanValue != null ? cleanValue : "";
     }
 
     /**
