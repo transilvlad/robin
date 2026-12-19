@@ -9,9 +9,12 @@ import org.junit.jupiter.api.TestInstance;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -22,6 +25,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RequestGuardTest {
@@ -158,6 +162,40 @@ class RequestGuardTest {
         assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: http://attacker.test@robin_mta:8090"));
         assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: http://robin_mta:port"));
         assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: null"));
+    }
+
+    @Test
+    void aBodyOverTheLimitIsReadBeforeTheRefusalSoTheClientGetsIt() throws Exception {
+        String json = "{\"uids\":[\"" + "a".repeat(1500) + "\"]}";
+        assertEquals(413, refusedAfterTheWholeBody("Content-Length: " + json.length(),
+                json.substring(0, 1200), json.substring(1200)));
+        assertEquals(413, refusedAfterTheWholeBody("Transfer-Encoding: chunked",
+                chunk(json.substring(0, 1200)), chunk(json.substring(1200)) + "0\r\n\r\n"));
+    }
+
+    private static String chunk(String data) {
+        return Integer.toHexString(data.length()) + "\r\n" + data + "\r\n";
+    }
+
+    /**
+     * Sends the first part of a body over the limit, checks no answer comes before the rest, and reads the answer.
+     */
+    private int refusedAfterTheWholeBody(String framing, String first, String rest) throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            OutputStream out = socket.getOutputStream();
+            out.write(("POST /client/queue/delete HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                    + framing + "\r\n\r\n" + first).getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            socket.setSoTimeout(500);
+            InputStream in = socket.getInputStream();
+            assertThrows(SocketTimeoutException.class, in::read, "answered before the body was read");
+
+            out.write(rest.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            socket.setSoTimeout(10_000);
+            String statusLine = new BufferedReader(new InputStreamReader(in, StandardCharsets.US_ASCII)).readLine();
+            return Integer.parseInt(statusLine.split(" ")[1]);
+        }
     }
 
     /**

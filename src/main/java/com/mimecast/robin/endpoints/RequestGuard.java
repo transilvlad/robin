@@ -22,8 +22,9 @@ import java.util.Locale;
  * {@code Origin} and are not affected.
  *
  * <p>A request body is limited in size: one that declares a larger Content-Length is answered with 413
- * before it is read, and one sent in chunks fails with {@link BodyTooLargeException} once it grows past
- * the limit, so no handler holds more than the limit in memory.
+ * before a handler sees it, and one sent in chunks fails with {@link BodyTooLargeException} once it grows past
+ * the limit, so no handler holds more than the limit in memory. Before the 413, the body is read and dropped
+ * up to twice the limit, so a client still sending it gets the answer rather than a reset connection.
  */
 class RequestGuard extends Filter {
     private static final Logger log = LogManager.getLogger(RequestGuard.class);
@@ -62,13 +63,14 @@ class RequestGuard extends Filter {
                 return;
             }
         }
-        if (declaredLength(exchange) > maxRequestBytes) {
+        long declared = declaredLength(exchange);
+        exchange.setStreams(new LimitedInputStream(exchange.getRequestBody(), maxRequestBytes, declared), null);
+        if (declared > maxRequestBytes) {
             log.warn("Refusing {} {} from {}: body over {} bytes",
                     exchange.getRequestMethod(), exchange.getRequestURI().getPath(), exchange.getRemoteAddress(), maxRequestBytes);
             sendTooLarge(exchange);
             return;
         }
-        exchange.setStreams(new LimitedInputStream(exchange.getRequestBody(), maxRequestBytes), null);
         try {
             chain.doFilter(exchange);
         } catch (BodyTooLargeException e) {
@@ -81,11 +83,17 @@ class RequestGuard extends Filter {
 
     /**
      * Answers a request whose body is over the limit.
+     * <p>A client still sending its body when the connection closes, such as Node's fetch, sees the connection
+     * reset rather than the answer. So the rest of the body is read and dropped first, up to as much again as the
+     * limit; a longer one is cut off.
      *
      * @param exchange HTTP exchange.
      * @throws IOException If an I/O error occurs.
      */
     static void sendTooLarge(HttpExchange exchange) throws IOException {
+        if (exchange.getRequestBody() instanceof LimitedInputStream body) {
+            body.drain();
+        }
         send(exchange, 413, "Request body too large");
     }
 
@@ -173,11 +181,32 @@ class RequestGuard extends Filter {
      */
     private static final class LimitedInputStream extends FilterInputStream {
         private final long limit;
+        private final long declared;
         private long count;
 
-        LimitedInputStream(InputStream in, long limit) {
+        LimitedInputStream(InputStream in, long limit, long declared) {
             super(in);
             this.limit = limit;
+            this.declared = declared;
+        }
+
+        /**
+         * Reads and drops the rest of the body, unless it is longer than twice the limit.
+         */
+        void drain() {
+            if (declared > 2 * limit) {
+                return;
+            }
+            byte[] buffer = new byte[65536];
+            try {
+                int read;
+                while (count < 2 * limit
+                        && (read = in.read(buffer, 0, (int) Math.min(buffer.length, 2 * limit - count))) != -1) {
+                    count += read;
+                }
+            } catch (IOException e) {
+                log.debug("Stopped reading a refused body: {}", e.getMessage());
+            }
         }
 
         @Override
@@ -210,6 +239,8 @@ class RequestGuard extends Filter {
         private void charge(long n) throws BodyTooLargeException {
             count += n;
             if (count > limit) {
+                // Before a handler closes the stream, so the 413 still reaches the client.
+                drain();
                 throw new BodyTooLargeException(limit);
             }
         }
