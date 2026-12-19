@@ -288,6 +288,16 @@ public class Connection extends SmtpFoundation {
     }
 
     /**
+     * Gets the session UID that replies carry.
+     *
+     * @return Session UID.
+     */
+    @Override
+    protected String getUid() {
+        return session != null ? session.getUID() : "";
+    }
+
+    /**
      * Gets security policy from session for TLS enforcement.
      *
      * @return SecurityPolicy or null if not set.

@@ -125,7 +125,8 @@ Both DATA and BDAT charge content bytes before writing accepted chunks, includin
 blackholed messages, but exclude the server-generated Received header. Byte
 quota exhaustion/unavailability emits `451` and closes the connection so unread
 content cannot become SMTP commands; no storage processor or delivery accepts
-that message. Message limits return `451`, recipient limits `452`, and AUTH
+that message. Before closing, Robin reads and drops what the client still sends
+for up to 5 seconds and 1 MB, so the client gets the reply rather than a reset. Message limits return `451`, recipient limits `452`, and AUTH
 admission limits `454`. Failed passwords are tracked only for the named account,
 never the whole domain/IP. Unverified failure tracking has its own bounded map
 so arbitrary login names cannot exhaust the verified-submission tracker.
@@ -456,8 +457,12 @@ The socket timeout restarts on every read, so one byte sent before each timeout 
   line; it reads the socket directly, so the connection is closed at that deadline. The secure port's
   handshake counts towards `sessionTimeoutSeconds`
 - A read deadline is checked between socket reads, so it may be overrun by up to one socket timeout
-- Deadline breaches reply `421 4.4.2 Timeout` and close the connection. Only reads from the client
+- Deadline breaches reply `421 4.4.2 Timeout` and close the connection at once. Only reads from the client
   count: a timeout talking to storage, a scanner or a proxy is handled as that failure, not as a client timeout
+- A slow transfer is refused with `451` and closed after reading and dropping what the client still
+  sends for up to 5 seconds and 1 MB, so the client gets the reply rather than a reset
+- The rest of a DATA message refused while it arrives is held to the same rate, and to as many bytes as
+  the message size limit (at least 1 MB); a longer rest gets the reply and the connection is closed
 - Integrated with ConnectionTracker to record metrics
 
 **Example Scenario**:

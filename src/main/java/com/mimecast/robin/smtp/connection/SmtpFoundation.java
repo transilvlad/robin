@@ -6,6 +6,7 @@ import com.mimecast.robin.smtp.SmtpResponses;
 import com.mimecast.robin.smtp.io.LineInputStream;
 import com.mimecast.robin.smtp.io.SlowOutputStream;
 import com.mimecast.robin.smtp.security.SecurityPolicy;
+import com.mimecast.robin.smtp.security.SlowTransferOutputStream;
 import com.mimecast.robin.util.Random;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -123,6 +124,11 @@ public abstract class SmtpFoundation {
     private boolean smtpResponseSent = false;
 
     /**
+     * Set by {@link #refuseAndClose(String)}.
+     */
+    private boolean refused = false;
+
+    /**
      * Constants.
      */
     private static final Charset UTF_8 = StandardCharsets.UTF_8;
@@ -130,6 +136,12 @@ public abstract class SmtpFoundation {
     private static final String LOG_WRITE = ">> {}";
     private static final byte[] CRLF = {'\r', '\n'};
     private static final byte[] DOT_CRLF = {'.', '\r', '\n'};
+
+    /**
+     * Longest time in milliseconds and most bytes read and dropped before closing a refused connection.
+     */
+    private static final int DRAIN_TIMEOUT = 5000;
+    private static final long DRAIN_LIMIT = 1024 * 1024;
 
     /**
      * Closes the connections of work past its deadline.
@@ -436,12 +448,20 @@ public abstract class SmtpFoundation {
             byte[] read;
             byte[] eol = new byte[0];
             long totalLength = 0;
+            // A message refused while it arrives is read to its end and dropped, so the reply
+            // follows the end of DATA and the client reads it rather than losing the connection.
+            // A rest longer than the size limit, or than DRAIN_LIMIT if more, is left unread instead.
+            Exception refusal = null;
+            long dropped = 0;
+            long dropLimit = Math.max(emailSizeLimit, DRAIN_LIMIT);
             while ((read = readLine(DATA_LINE_LIMIT, SmtpResponses.LINE_TOO_LONG_554)) != null) {
                 // Only <CRLF>.<CRLF> ends DATA (RFC 5321 4.1.1.4); the CRLF of the DATA command precedes the first line.
                 // Lenient servers also end DATA on a lone dot next to a bare CR or LF, so such a line
                 // is refused: passed on, it would let a second message be smuggled past them.
                 if (isDotLine(read)) {
                     if (Arrays.equals(eol.length == 0 ? CRLF : eol, CRLF) && Arrays.equals(read, DOT_CRLF)) {
+                        if (refusal instanceof LimitExceededException limit) throw limit;
+                        if (refusal instanceof IOException failure) throw failure;
                         if (framing != null) framing.finish();
                         return;
                     }
@@ -454,19 +474,36 @@ public abstract class SmtpFoundation {
 
                 // The message size counts neither stuffed dots nor the terminator (RFC 1870).
                 totalLength += read.length - offset;
-                if (totalLength > emailSizeLimit) {
-                    throw new LimitExceededException("Email size limit exceeded.");
+                if (refusal == null && totalLength > emailSizeLimit) {
+                    refusal = new LimitExceededException("Email size limit exceeded.");
                 }
 
-                if (framing != null) framing.accept(read, offset, read.length - offset);
-
-                // Write previous EOL if any
-                out.write(eol);
-                // Get current EOL and store.
+                byte[] previousEol = eol;
                 eol = getEol(read);
+                if (refusal == null) {
+                    try {
+                        if (framing != null) framing.accept(read, offset, read.length - offset);
 
-                // Write line without EOL, avoiding a per-line array copy.
-                out.write(read, offset, read.length - eol.length - offset);
+                        // Write previous EOL if any, then the line without EOL, avoiding a per-line array copy.
+                        out.write(previousEol);
+                        out.write(read, offset, read.length - eol.length - offset);
+                    } catch (IOException e) {
+                        // Ambiguous header framing and a slow client are not read any further.
+                        if (e instanceof HeaderFraming.InvalidHeaderException
+                                || out instanceof SlowTransferOutputStream slow && slow.isSlowTransferDetected()) {
+                            throw e;
+                        }
+                        refusal = e;
+                    }
+                } else {
+                    // Dropped data is held to the transfer limits as stored data is.
+                    if (out instanceof SlowTransferOutputStream slow) slow.skip(read.length);
+                    dropped += read.length;
+                    if (dropped > dropLimit) {
+                        throw new SmtpProtocolException(String.format(refusal instanceof LimitExceededException
+                                ? SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552 : SmtpResponses.INTERNAL_ERROR_451, getUid()));
+                    }
+                }
             }
             // A message cut short must not be accepted as complete.
             throw new EOFException("Connection closed before end of DATA");
@@ -766,6 +803,16 @@ public abstract class SmtpFoundation {
     }
 
     /**
+     * Gets the session UID that replies carry (if this is a Connection).
+     * <p>Default implementation returns an empty string. Connection overrides this.
+     *
+     * @return Session UID.
+     */
+    protected String getUid() {
+        return "";
+    }
+
+    /**
      * Gets security policy from session (if this is a Connection).
      * <p>Default implementation returns null. Connection overrides this.
      *
@@ -787,6 +834,65 @@ public abstract class SmtpFoundation {
         } catch (IOException e) {
             log.info("Socket already closed.");
         }
+    }
+
+    /**
+     * Replies to input that cannot be read on safely and closes the connection.
+     * <p>Output is shut down and input still arriving is read and dropped for a bounded time
+     * first, so closing does not reset the connection before the client reads the reply.
+     *
+     * @param response SMTP reply string.
+     * @throws IOException Unable to write the reply.
+     */
+    public void refuseAndClose(String response) throws IOException {
+        refused = true;
+        try {
+            write(response);
+        } finally {
+            drainAndClose();
+        }
+    }
+
+    /**
+     * Closes the connection as {@link #refuseAndClose(String)} does, after a reply already written.
+     */
+    public void closeRefused() {
+        refused = true;
+        drainAndClose();
+    }
+
+    /**
+     * Shuts down output, then reads and drops input until the client closes, for up to
+     * {@link #DRAIN_TIMEOUT} milliseconds and {@link #DRAIN_LIMIT} bytes, and closes the socket.
+     */
+    private void drainAndClose() {
+        if (socket != null && !socket.isClosed() && inc != null) {
+            try {
+                if (!(socket instanceof SSLSocket)) {
+                    socket.shutdownOutput();
+                }
+                socket.setSoTimeout(DRAIN_TIMEOUT);
+                inc.setDeadline(System.currentTimeMillis() + DRAIN_TIMEOUT);
+                byte[] buffer = new byte[8192];
+                long drained = 0;
+                int read;
+                while (drained < DRAIN_LIMIT && (read = inc.read(buffer, 0, buffer.length)) != -1) {
+                    drained += read;
+                }
+            } catch (IOException e) {
+                log.debug("Stopped draining input: {}", e.getMessage());
+            }
+        }
+        close();
+    }
+
+    /**
+     * Checks if the connection was closed by {@link #refuseAndClose(String)}.
+     *
+     * @return True if refused and closed.
+     */
+    public boolean isRefused() {
+        return refused;
     }
 
     /**

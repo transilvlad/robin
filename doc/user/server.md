@@ -72,11 +72,20 @@ no message behind. A message that arrived by BDAT is not checked this way, so a
 message Robin relays with DATA has such a lone dot doubled, as a dot at a line
 start is, and no server on its way ends the message there.
 
-A message refused while its data is still arriving (over `messageSizeLimit`,
-too slow, or not writable to storage) gets its `552` or `451` reply and the
-connection is closed: the rest of the message is unread and must not be taken
-as commands. A refused BDAT chunk is read and dropped first, except a single
-chunk larger than `messageSizeLimit`, which closes the connection unread.
+A DATA message refused while it arrives (over `messageSizeLimit`, or not
+writable to storage) is read to its end and dropped, then gets its `552` or
+`451` reply, and the session goes on, so the sending server bounces or retries
+the message rather than seeing a lost connection. A refused BDAT chunk is read
+and dropped first too. Input that cannot be read on safely gets its reply and
+the connection is closed: the lone dot above, ambiguous header framing, a line
+over its limit, a slow transfer, an authenticated submission over its byte
+quota, a BDAT chunk not writable to storage or refused by its webhook, a single BDAT chunk larger than
+`messageSizeLimit`, or a refused DATA message whose rest is longer than
+`messageSizeLimit` (at least 1 MB).
+Robin then stops writing and reads and drops what the client still sends, for
+up to 5 seconds and 1 MB, so the client gets the reply rather than a reset
+connection; nothing read after the reply is taken as a command. A client past
+a read deadline gets `421` and is disconnected without waiting.
 
 Lines are read with fixed bounds, line ending included:
 

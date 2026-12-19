@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -183,15 +184,18 @@ class ServerDataTest {
             }
         });
         try {
-            ConnectionMock connection = new ConnectionMock(new StringBuilder("Subject: Test\r\n\r\nBody\r\n.\r\n"));
+            ConnectionMock connection = new ConnectionMock(new StringBuilder("QUIT\r\n"));
             connection.setSocket(new Socket());
             connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com"));
 
             assertFalse(new ServerData().process(connection, new Verb("DATA")));
+            // Refused before 354, so the client sends no message and the session goes on.
+            assertFalse(connection.getOutput().contains("354"), connection.getOutput());
             assertTrue(connection.getOutput().contains("451 4.3.2 Internal server error"));
             assertTrue(closed.get());
             assertFalse(saved.get());
-            assertTrue(connection.getSocket().isClosed(), "The unread message must not be read as commands");
+            assertFalse(connection.getSocket().isClosed());
+            assertEquals("QUIT\r\n", connection.readCommand());
         } finally {
             Factories.setStorageClient(null);
         }
@@ -199,24 +203,85 @@ class ServerDataTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void dataOverTheSizeLimitIsRefusedAndTheConnectionClosed(boolean blackholed) throws IOException {
+    void storageFailingMidMessageIsRefusedAfterTheMessageIsRead(boolean timeout) throws IOException {
+        Factories.setStorageClient(() -> new LocalStorageClient() {
+            @Override
+            public OutputStream getStream() {
+                return new OutputStream() {
+                    @Override
+                    public void write(int value) {
+                        // Header bytes are taken.
+                    }
+
+                    @Override
+                    public void write(byte[] bytes, int offset, int length) throws IOException {
+                        if (new String(bytes, offset, length, StandardCharsets.UTF_8).contains("Body")) {
+                            // A storage timeout is not the client's: the session goes on.
+                            throw timeout ? new SocketTimeoutException("Storage write timed out")
+                                    : new IOException("Storage write failed");
+                        }
+                    }
+                };
+            }
+        });
+        try {
+            ConnectionMock connection = new ConnectionMock(new StringBuilder("Subject: Test\r\n\r\nBody\r\nMore\r\n.\r\nQUIT\r\n"));
+            connection.setSocket(new Socket());
+            connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com"));
+
+            assertFalse(new ServerData().process(connection, new Verb("DATA")));
+
+            assertTrue(connection.getOutput().endsWith(String.format(SmtpResponses.INTERNAL_ERROR_451,
+                    connection.getSession().getUID()) + "\r\n"), connection.getOutput());
+            assertFalse(connection.getSocket().isClosed());
+            assertEquals("QUIT\r\n", connection.readCommand());
+        } finally {
+            Factories.setStorageClient(null);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void dataOverTheSizeLimitIsReadToItsEndAndRefused(boolean blackholed) throws IOException {
         ConnectionMock connection = new ConnectionMock(new StringBuilder("Subject: Big\r\n\r\n"
-                + "a".repeat(100) + "\r\n.\r\nRSET\r\n"));
+                + "a".repeat(100) + "\r\n" + "b".repeat(100) + "\r\n.\r\nRSET\r\n"));
         connection.setSocket(new Socket());
         connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com").setBlackholed(blackholed));
 
         assertFalse(new ServerData().setEmailSizeLimit(50).process(connection, new Verb("DATA")));
 
-        assertTrue(connection.getOutput().contains("552 5.3.4"), connection.getOutput());
-        assertTrue(connection.getSocket().isClosed(), "The unread message must not be read as commands");
+        // The client reads the 552 after sending the whole message, and may go on (RFC 5321 4.2.5).
+        assertTrue(connection.getOutput().endsWith(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()) + "\r\n"),
+                connection.getOutput());
+        assertFalse(connection.getSocket().isClosed());
+        assertEquals("RSET\r\n", connection.readCommand());
     }
 
-    @Test
-    void blackholedDataSentTooSlowlyIsRefusedAndTheConnectionClosed() throws IOException {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void dataOverTheSizeLimitWithARestOverItsDropLimitIsRefusedAndClosed(boolean blackholed) throws IOException {
+        // The rest is more than 1 MB, the least that is read and dropped.
+        ConnectionMock connection = new ConnectionMock(new StringBuilder("Subject: Big\r\n\r\n"
+                + ("x".repeat(998) + "\r\n").repeat(1100) + ".\r\nRSET\r\n"));
+        connection.setSocket(new Socket());
+        connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com").setBlackholed(blackholed));
+
+        assertFalse(new ServerData().setEmailSizeLimit(50).process(connection, new Verb("DATA")));
+
+        assertTrue(connection.getOutput().endsWith(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()) + "\r\n"),
+                connection.getOutput());
+        assertTrue(connection.isRefused());
+        assertTrue(connection.getSocket().isClosed(), "The unread rest must not be read as commands");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void dataDroppedTooSlowlyIsRefusedAndTheConnectionClosed(boolean blackholed) throws IOException {
+        // Dropped either way: blackholed, or over the size limit from its first line.
         ConnectionMock connection = new ConnectionMock(slowLines("Subject: Slow\r\n\r\n" + "Body\r\n".repeat(8) + ".\r\n", 1100));
         connection.setSocket(new Socket());
-        connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com").setBlackholed(true));
-        ServerData data = new ServerData().setEmailSizeLimit(10242400);
+        connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com").setBlackholed(blackholed));
+        ServerData data = new ServerData().setEmailSizeLimit(blackholed ? 10242400 : 5);
         data.setListenerConfig(new ListenerConfig());
 
         assertFalse(data.process(connection, new Verb("DATA")));
@@ -242,6 +307,20 @@ class ServerDataTest {
                 return read;
             }
         };
+    }
+
+    @Test
+    void dataOverTheSizeLimitWithALoneDotNextToABareLineEndingIsRefusedAndClosed() throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder("Subject: Big\r\n\r\n"
+                + "a".repeat(100) + "\n.\nMAIL FROM:<smuggled@example.com>\r\n.\r\n"));
+        connection.setSocket(new Socket());
+        connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com"));
+
+        assertFalse(new ServerData().setEmailSizeLimit(50).process(connection, new Verb("DATA")));
+
+        assertTrue(connection.getOutput().contains(SmtpResponses.BARE_LINE_ENDING_DOT_554), connection.getOutput());
+        assertTrue(connection.isRefused());
+        assertTrue(connection.getSocket().isClosed(), "Nothing after an ambiguous terminator may be read as commands");
     }
 
     @Test

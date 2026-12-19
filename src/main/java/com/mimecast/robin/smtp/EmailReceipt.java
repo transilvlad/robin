@@ -267,7 +267,7 @@ public class EmailReceipt implements Runnable {
                 if (!isError(verb)) process(verb);
 
                 // A refusal that left peer input unread closes the connection; nothing more may be read.
-                if (connection.isClosed()) {
+                if (connection.isRefused()) {
                     connection.getSmtpAuditContext().setTerminationReason("protocol_error");
                     transactionLimitReached = false;
                     break;
@@ -340,7 +340,11 @@ public class EmailReceipt implements Runnable {
     private void refuse(SmtpProtocolException e) {
         log.warn("Closing connection: {}", e.getMessage());
         connection.getSmtpAuditContext().setTerminationReason("protocol_error");
-        reply(e.getResponse());
+        try {
+            connection.refuseAndClose(e.getResponse());
+        } catch (IOException writeFailure) {
+            // Already logged by the write.
+        }
     }
 
     /**
@@ -500,7 +504,12 @@ public class EmailReceipt implements Runnable {
 
             // Call webhook before processing extension.
             if (!processWebhook(verb)) {
-                return; // Webhook intercepted processing.
+                // Webhook intercepted processing. A chunk it refused is not read, so the connection is
+                // closed after its reply: the chunk's bytes must not be parsed as commands.
+                if ("bdat".equalsIgnoreCase(verb.getKey())) {
+                    connection.closeRefused();
+                }
+                return;
             }
 
             ServerProcessor server = opt.get().getServer();

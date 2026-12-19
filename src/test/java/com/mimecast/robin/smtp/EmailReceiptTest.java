@@ -2,6 +2,9 @@ package com.mimecast.robin.smtp;
 
 import com.mimecast.robin.config.server.ListenerConfig;
 import com.mimecast.robin.config.server.RblConfig;
+import com.mimecast.robin.config.server.WebhookConfig;
+import com.mimecast.robin.main.Config;
+import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.scanners.rbl.RblResult;
 import com.mimecast.robin.smtp.connection.Connection;
@@ -11,6 +14,8 @@ import com.mimecast.robin.smtp.connection.SmtpFoundation;
 import com.mimecast.robin.smtp.extension.server.ServerStartTls;
 import com.mimecast.robin.smtp.security.DefaultTLSSocket;
 import com.mimecast.robin.smtp.verb.Verb;
+import com.mimecast.robin.smtp.webhook.WebhookCallerInterface;
+import com.mimecast.robin.smtp.webhook.WebhookResponse;
 import com.mimecast.robin.util.Sleep;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
@@ -407,6 +412,79 @@ class EmailReceiptTest {
         assertEquals(1, connection.getSmtpAuditContext().getAcceptedMessages());
     }
 
+    private static final String REFUSED_CHUNK = "MAIL FROM:<mallory@example.com>\r\nRCPT TO:<jane@example.com>\r\n";
+
+    private ConnectionMock runWithARefusedChunk() throws IOException {
+        ConnectionMock connection = getConnection(new StringBuilder("EHLO example.com\r\n" +
+                "MAIL FROM:<john@example.com>\r\n" +
+                "RCPT TO:<jane@example.com>\r\n" +
+                "BDAT " + REFUSED_CHUNK.length() + "\r\n" + REFUSED_CHUNK +
+                "QUIT\r\n"));
+        connection.setSocket(new Socket());
+        connection.getSession().setSecurePort(true);
+        connection.getSession().setStartTls(true);
+        new EmailReceipt(connection).run();
+        connection.parseLines();
+        return connection;
+    }
+
+    @Test
+    void aBdatChunkRefusedForLowDiskSpaceIsNotReadAsCommands() throws IOException {
+        Map<String, Object> queue = Config.getServer().getQueue().getMap();
+        Object originalDiskSafety = queue.get("diskSafety");
+        queue.put("diskSafety", Map.of("enabled", true, "minUsableBytes", Long.MAX_VALUE));
+        try {
+            ConnectionMock connection = runWithARefusedChunk();
+
+            String[] replies = connection.getOutput().split("\r\n");
+            assertTrue(replies[replies.length - 1].startsWith("451 4.3.2 Internal server error"), connection.getOutput());
+            assertTrue(connection.getSocket().isClosed(), "The chunk is not read, so no command can follow it");
+        } finally {
+            if (originalDiskSafety == null) {
+                queue.remove("diskSafety");
+            } else {
+                queue.put("diskSafety", originalDiskSafety);
+            }
+        }
+    }
+
+    @Test
+    void aBdatChunkRefusedByItsWebhookIsNotReadAsCommands() throws IOException {
+        Map<String, Object> server = Config.getServer().getMap();
+        Object originalWebhooks = server.get("webhooks");
+        server.put("webhooks", Map.of("bdat", Map.of("enabled", true, "url", "http://webhook.test/bdat")));
+        Factories.setWebhookCaller(() -> new WebhookCallerInterface() {
+            @Override
+            public WebhookResponse call(WebhookConfig config, Connection connection, Verb verb) {
+                return new WebhookResponse(200, "451 4.7.1 Try again later", true);
+            }
+
+            @Override
+            public WebhookResponse callRaw(WebhookConfig config, Connection connection) {
+                return new WebhookResponse(200, "", true);
+            }
+
+            @Override
+            public String extractSmtpResponse(String body) {
+                return body;
+            }
+        });
+        try {
+            ConnectionMock connection = runWithARefusedChunk();
+
+            String[] replies = connection.getOutput().split("\r\n");
+            assertTrue(replies[replies.length - 1].startsWith("451 4.7.1 Try again later"), connection.getOutput());
+            assertTrue(connection.getSocket().isClosed(), "The chunk is not read, so no command can follow it");
+        } finally {
+            Factories.setWebhookCaller(null);
+            if (originalWebhooks == null) {
+                server.remove("webhooks");
+            } else {
+                server.put("webhooks", originalWebhooks);
+            }
+        }
+    }
+
     @Test
     void messageSmuggledAfterABareLineFeedDotIsNotAccepted() throws IOException {
         ConnectionMock connection = getConnection(new StringBuilder("EHLO example.com\r\n" +
@@ -429,6 +507,16 @@ class EmailReceiptTest {
         assertFalse(connection.getOutput().contains("221 "), "Nothing after the refused message is read");
         assertEquals(0, connection.getSmtpAuditContext().getAcceptedMessages());
         assertEquals("protocol_error", connection.getSmtpAuditContext().getTerminationReason());
+    }
+
+    @Test
+    void quitClosingTheSocketIsRecordedAsQuit() throws IOException {
+        ConnectionMock connection = getConnection(new StringBuilder("EHLO example.com\r\nQUIT\r\n"));
+        connection.setSocket(new Socket());
+        new EmailReceipt(connection).run();
+
+        assertTrue(connection.getSocket().isClosed());
+        assertEquals("quit", connection.getSmtpAuditContext().getTerminationReason());
     }
 
     @Test

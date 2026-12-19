@@ -8,6 +8,12 @@ import org.junit.jupiter.api.Test;
 import javax.naming.ConfigurationException;
 import javax.naming.LimitExceededException;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -136,8 +142,53 @@ class SmtpFoundationTest {
         new ConnectionMock(new StringBuilder(data)).readMultiline(out, message.length());
         assertEquals("Subject: Size\r\n\r\n.dot\r\nBody", out.toString(StandardCharsets.UTF_8));
 
-        ConnectionMock over = new ConnectionMock(new StringBuilder(data));
+        ConnectionMock over = new ConnectionMock(new StringBuilder(data + "QUIT\r\n"));
         assertThrows(LimitExceededException.class, () -> over.readMultiline(new ByteArrayOutputStream(), message.length() - 1));
+        // Refused only once the message is read to its end, so the client reads the reply.
+        assertEquals("QUIT\r\n", over.readCommand());
+    }
+
+    @Test
+    void refuseAndCloseLetsTheClientReadTheReplyWhileItIsStillSending() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             Socket client = new Socket(listener.getInetAddress(), listener.getLocalPort())) {
+            Connection connection = new Connection(listener.accept());
+
+            // The client is still sending its message when the reply is written. Input left unread
+            // or arriving after close makes the socket reset the connection, losing the reply.
+            byte[] line = ("x".repeat(1000) + "\r\n").getBytes(StandardCharsets.UTF_8);
+            OutputStream clientOut = client.getOutputStream();
+            for (int i = 0; i < 64; i++) {
+                clientOut.write(line);
+            }
+            Thread sender = Thread.ofVirtual().start(() -> {
+                try {
+                    for (int i = 0; i < 200; i++) {
+                        clientOut.write(line);
+                        Thread.sleep(2);
+                    }
+                    client.shutdownOutput();
+                } catch (IOException | InterruptedException e) {
+                    // Reset by the server.
+                }
+            });
+            Thread.sleep(100);
+            Thread refuser = Thread.ofVirtual().start(() -> {
+                try {
+                    connection.refuseAndClose(SmtpResponses.BARE_LINE_ENDING_DOT_554);
+                } catch (IOException e) {
+                    // Asserted by the client below.
+                }
+            });
+            Thread.sleep(300);
+
+            client.setSoTimeout(10000);
+            assertEquals(SmtpResponses.BARE_LINE_ENDING_DOT_554 + "\r\n",
+                    new String(client.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+            sender.join();
+            refuser.join();
+            assertTrue(connection.isRefused());
+        }
     }
 
     @Test

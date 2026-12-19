@@ -127,17 +127,16 @@ public class ServerData extends ServerProcessor {
             return true;
         } catch (HeaderFraming.InvalidHeaderException e) {
             log.warn("Message refused: {}", e.getMessage());
-            refuseAndClose(SmtpResponses.INVALID_HEADER_FRAMING_554);
+            connection.refuseAndClose(SmtpResponses.INVALID_HEADER_FRAMING_554);
             return false;
         } catch (SmtpProtocolException e) {
             log.warn("Message refused: {}", e.getMessage());
-            refuseAndClose(e.getResponse());
+            connection.refuseAndClose(e.getResponse());
             return false;
         } catch (SubmissionLimits.QuotaException e) {
             log.warn("Authenticated upload refused: {}", e.getMessage());
-            connection.write("451 4.7.0 Submission byte limit exceeded or unavailable");
             // Unread DATA/BDAT bytes must not become SMTP commands.
-            connection.close();
+            connection.refuseAndClose("451 4.7.0 Submission byte limit exceeded or unavailable");
             return false;
         } finally {
             if (terminalMessage) {
@@ -152,22 +151,6 @@ public class ServerData extends ServerProcessor {
                         bytesReceived,
                         durationMillis);
             }
-        }
-    }
-
-    /**
-     * Refuses a message whose data was not read to its end and closes the connection.
-     * <p>The unread rest of the message must not be parsed as SMTP commands.
-     *
-     * @param response SMTP reply string.
-     * @throws IOException Unable to communicate.
-     */
-    private void refuseAndClose(String response) throws IOException {
-        try {
-            connection.write(response);
-            connection.markSmtpResponseSent();
-        } finally {
-            connection.close();
         }
     }
 
@@ -192,7 +175,7 @@ public class ServerData extends ServerProcessor {
                     return false;
                 }
             } catch (LimitExceededException e) {
-                refuseAndClose(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
+                connection.write(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
                 return false;
             }
         } else {
@@ -207,7 +190,7 @@ public class ServerData extends ServerProcessor {
                     return false;
                 }
             } catch (LimitExceededException e) {
-                refuseAndClose(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
+                connection.write(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
                 return false;
             }
 
@@ -317,7 +300,7 @@ public class ServerData extends ServerProcessor {
                 return false;
             }
         } catch (LimitExceededException e) {
-            refuseAndClose(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
+            connection.write(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
             return false;
         }
 
@@ -369,13 +352,23 @@ public class ServerData extends ServerProcessor {
         if (!ensureDurableStorageAvailable()) {
             return false;
         }
-        connection.write(SmtpResponses.READY_WILLING_354);
-        connection.resetSmtpResponseSent();
-
         StorageClient storageClient = Factories.getStorageClient(connection, extension);
         SlowTransferOutputStream dosStream = null;
 
-        try (CountingOutputStream cos = new CountingOutputStream(openReceiptStream(storageClient))) {
+        // Storage is opened before 354, so a failure is refused before the client sends the message.
+        OutputStream receipt;
+        try {
+            receipt = openReceiptStream(storageClient);
+        } catch (IOException e) {
+            abortReceipt(storageClient, e);
+            log.error("Failed opening durable storage for SMTP DATA: {}", e.getMessage());
+            connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
+            return false;
+        }
+
+        try (CountingOutputStream cos = new CountingOutputStream(receipt)) {
+            connection.write(SmtpResponses.READY_WILLING_354);
+            connection.resetSmtpResponseSent();
             startDataTimeouts();
 
             // Apply DoS protections if enabled.
@@ -395,9 +388,9 @@ public class ServerData extends ServerProcessor {
             if (connection.isReadTimeout(e)) throw e;
             if (dosStream != null && dosStream.isSlowTransferDetected()) throw slowTransfer();
 
-            // The rest of the message is unread, so the connection is closed after the reply.
+            // The message was read to its end, or the connection is lost, so the session may go on.
             log.error("Failed receiving SMTP DATA into durable storage: {}", e.getMessage());
-            refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
+            connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
             return false;
         } finally {
             connection.setTimeout(connection.getSession().getTimeout());
@@ -491,9 +484,8 @@ public class ServerData extends ServerProcessor {
 
         } else if (bdatVerb.getSize() > emailSizeLimit) {
             if (envelope != null) envelope.abortPendingReceipt();
-            connection.write(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
             // The oversized chunk is not read; its bytes must not be parsed as commands.
-            connection.close();
+            connection.refuseAndClose(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
             return false;
 
         } else if (envelope != null && envelope.isTransactionEnded()) {
@@ -543,11 +535,18 @@ public class ServerData extends ServerProcessor {
                 // The first chunk opens the receipt; later chunks append to it.
                 BdatReceipt receipt = envelope.getPendingReceipt() instanceof BdatReceipt pending ? pending : null;
                 if (receipt == null) {
-                    if (!ensureDurableStorageAvailable()) {
+                    StorageClient storageClient = null;
+                    try {
+                        QueueDiskSpaceGuard.requireWritableStorageAndQueueSpace();
+                        storageClient = Factories.getStorageClient(connection, "eml");
+                        receipt = new BdatReceipt(storageClient, new CountingOutputStream(openReceiptStream(storageClient)));
+                    } catch (IOException e) {
+                        if (storageClient != null) abortReceipt(storageClient, e);
+                        log.error("Durable storage unavailable for SMTP BDAT: {}", e.getMessage());
+                        // The chunk is not read, so the connection is closed after the reply.
+                        connection.refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
                         return false;
                     }
-                    StorageClient storageClient = Factories.getStorageClient(connection, "eml");
-                    receipt = new BdatReceipt(storageClient, new CountingOutputStream(openReceiptStream(storageClient)));
                     envelope.setPendingReceipt(receipt);
                 }
 
@@ -567,7 +566,7 @@ public class ServerData extends ServerProcessor {
                     if (connection.isReadTimeout(e)) throw e;
                     log.error("Failed receiving SMTP BDAT into durable storage: {}", e.getMessage());
                     // The rest of the chunk may be unread, so the connection is closed after the reply.
-                    refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
+                    connection.refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
                     return false;
                 }
 

@@ -74,6 +74,17 @@ public class SlowTransferOutputStream extends OutputStream {
         checkTransferRate();
     }
 
+    /**
+     * Counts bytes that were read and dropped rather than written, holding them to the same limits.
+     *
+     * @param len Number of bytes.
+     * @throws IOException If slow transfer or timeout is detected.
+     */
+    public void skip(int len) throws IOException {
+        bytesWritten += len;
+        checkTransferRate();
+    }
+
     @Override
     public void flush() throws IOException {
         delegate.flush();
