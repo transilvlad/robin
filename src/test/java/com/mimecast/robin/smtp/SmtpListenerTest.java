@@ -6,6 +6,12 @@ import com.mimecast.robin.main.Config;
 import com.mimecast.robin.smtp.security.ConnectionStore;
 import com.mimecast.robin.smtp.security.ConnectionTracker;
 import com.mimecast.robin.smtp.security.LocalConnectionStore;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,9 +32,12 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -340,6 +349,125 @@ class SmtpListenerTest {
             ConnectionTracker.setStore(new LocalConnectionStore());
             ConfigLoader.load("src/test/resources/cfg/");
         }
+    }
+
+    @Test
+    void failedAcceptDoesNotStopListener() throws Exception {
+        Files.writeString(directory.resolve("server.json5"),
+                "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:false}}");
+        Config.initServer(directory.resolve("server.json5").toString());
+        var config = new ListenerConfig(Map.of("dosProtectionEnabled", false));
+        var failures = new AtomicInteger();
+        var listener = new SmtpListener(0, "127.0.0.1", config, false, false) {
+            @Override
+            ServerSocket openServerSocket() throws IOException {
+                return new ServerSocket(0, 25, InetAddress.getByName("127.0.0.1")) {
+                    @Override
+                    public Socket accept() throws IOException {
+                        if (failures.incrementAndGet() <= 5) {
+                            throw new IOException("Too many open files");
+                        }
+                        return super.accept();
+                    }
+                };
+            }
+        };
+        Logger logger = (Logger) LogManager.getLogger(SmtpListener.class);
+        List<String> errors = new CopyOnWriteArrayList<>();
+        AbstractAppender appender = new AbstractAppender("smtp-listener-accept-test", null, null,
+                true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                if (event.getLevel() == Level.ERROR && event.getMessage().getFormattedMessage().startsWith("Error accepting")) {
+                    errors.add(event.getMessage().getFormattedMessage());
+                }
+            }
+        };
+        Level previousLevel = logger.getLevel();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.INFO);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var serving = executor.submit(listener::listen);
+            try {
+                waitForBind(listener);
+                assertTrue(greeting("127.0.0.1", listener.getListener().getLocalPort()).startsWith("220"));
+                assertTrue(failures.get() > 5);
+                assertTrue(listener.isListening());
+                // An outage such as running out of file descriptors is logged once, not on every retry.
+                assertEquals(1, errors.size(), errors.toString());
+            } finally {
+                listener.serverShutdown();
+                serving.get();
+            }
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+            ConfigLoader.load("src/test/resources/cfg/");
+        }
+    }
+
+    @Test
+    void admissionFailureClosesOnlyThatClient() throws Exception {
+        // A non-boolean enabled flag makes the blocklist check throw a ClassCastException.
+        Files.writeString(directory.resolve("server.json5"),
+                "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:'yes'},geoip:{enabled:false}}");
+        Config.initServer(directory.resolve("server.json5").toString());
+        var config = new ListenerConfig(Map.of("dosProtectionEnabled", false));
+        var listener = new SmtpListener(0, "127.0.0.1", config, false, false);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var serving = executor.submit(listener::listen);
+            try {
+                waitForBind(listener);
+                int port = listener.getListener().getLocalPort();
+                try (Socket dropped = new Socket("127.0.0.1", port)) {
+                    dropped.setSoTimeout(3000);
+                    assertEquals(-1, dropped.getInputStream().read());
+                }
+                assertTrue(listener.isListening());
+
+                Files.writeString(directory.resolve("server.json5"),
+                        "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:false}}");
+                Config.initServer(directory.resolve("server.json5").toString());
+                assertTrue(greeting("127.0.0.1", port).startsWith("220"));
+            } finally {
+                listener.serverShutdown();
+                serving.get();
+            }
+        } finally {
+            ConfigLoader.load("src/test/resources/cfg/");
+        }
+    }
+
+    @Test
+    void aFailureCheckingLimitsOnAWorkerClosesOnlyThatClient() throws Exception {
+        AtomicBoolean failing = new AtomicBoolean(true);
+        withListener(new LocalConnectionStore() {
+            @Override
+            public void recordConnection(String ipAddress) {
+                if (failing.get()) {
+                    throw new IllegalStateException("Connection store failed");
+                }
+                super.recordConnection(ipAddress);
+            }
+        }, Map.of(), port -> {
+            try (Socket dropped = new Socket("127.0.0.1", port)) {
+                dropped.setSoTimeout(3000);
+                assertEquals(-1, dropped.getInputStream().read());
+            }
+
+            failing.set(false);
+            assertTrue(greeting("127.0.0.1", port).startsWith("220"));
+        });
+    }
+
+    private static void waitForBind(SmtpListener listener) {
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            while (listener.getListener() == null) {
+                Thread.sleep(10);
+            }
+        });
     }
 
     private interface PortTest {

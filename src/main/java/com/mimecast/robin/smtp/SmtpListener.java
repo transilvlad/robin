@@ -11,6 +11,8 @@ import com.mimecast.robin.smtp.security.GeoIpAction;
 import com.mimecast.robin.smtp.security.GeoIpMatcher;
 import com.mimecast.robin.smtp.security.ProxyProtocol;
 import com.mimecast.robin.smtp.security.WhitelistMatcher;
+import com.mimecast.robin.util.LogThrottle;
+import com.mimecast.robin.util.Sleep;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -18,7 +20,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -40,6 +42,16 @@ import java.util.concurrent.TimeUnit;
  */
 public class SmtpListener {
     private static final Logger log = LogManager.getLogger(SmtpListener.class);
+
+    /**
+     * Pause after a failed {@code accept()} so a persistent error does not spin the acceptor.
+     */
+    private static final int ACCEPT_RETRY_DELAY_MILLIS = 100;
+
+    /**
+     * Logs a persistent {@code accept()} failure once a minute rather than on every retry.
+     */
+    private final LogThrottle acceptFailureLog = new LogThrottle(Duration.ofMinutes(1));
 
     /**
      * The underlying server socket that listens for incoming connections.
@@ -158,9 +170,19 @@ public class SmtpListener {
      */
     public void bind() throws IOException {
         if (listener == null) {
-            listener = new ServerSocket(port, config.getBacklog(), InetAddress.getByName(bind));
+            listener = openServerSocket();
             log.info("Listening to [{}]:{}", bind, port);
         }
+    }
+
+    /**
+     * Opens the server socket bound to the configured interface and port.
+     *
+     * @return The bound {@link ServerSocket}.
+     * @throws IOException If the socket cannot be bound.
+     */
+    ServerSocket openServerSocket() throws IOException {
+        return new ServerSocket(port, config.getBacklog(), InetAddress.getByName(bind));
     }
 
     /**
@@ -197,35 +219,59 @@ public class SmtpListener {
      * Connections from blocked IP addresses are immediately rejected.
      * <p>A connection from a trusted load balancer is handed to a worker at once, to read its
      * PROXY protocol header there, and checked by the client address the header gives.
+     * <p>A failed {@code accept()}, such as when the process runs out of file descriptors,
+     * is logged at most once a minute and retried after a short pause instead of stopping the listener.
+     * A failure while admitting one client closes only that client's socket.
      */
     private void acceptConnection() {
-        try {
-            do {
-                Socket sock = listener.accept();
-                if (!proxyProtocolTrusted.isEmpty() && ProxyProtocol.isTrusted(sock.getInetAddress(), proxyProtocolTrusted)) {
-                    try {
-                        executor.execute(() -> {
-                            InetAddress client = readProxyHeader(sock);
-                            if (client != null) {
-                                admit(sock, client, true);
-                            }
-                        });
-                    } catch (RejectedExecutionException e) {
-                        log.warn("SMTP listener overloaded on port {}; closing unserved connection", port);
-                        SmtpMetrics.incrementDosConnectionLimitRejection();
-                        closeSocket(sock);
-                    }
-                    continue;
+        while (!serverShutdown && !listener.isClosed()) {
+            Socket sock;
+            try {
+                sock = listener.accept();
+            } catch (IOException e) {
+                if (serverShutdown || listener.isClosed()) {
+                    break;
                 }
-                admit(sock, sock.getInetAddress(), false);
-            } while (!serverShutdown);
-
-        } catch (SocketException e) {
-            if (!serverShutdown) {
-                log.info("Error in socket exchange: {}", e.getMessage());
+                if (acceptFailureLog.due("accept")) {
+                    log.error("Error accepting connection on port {}: {}", port, e.getMessage());
+                }
+                Sleep.nap(ACCEPT_RETRY_DELAY_MILLIS);
+                continue;
             }
-        } catch (IOException e) {
-            log.info("Error reading/writing: {}", e.getMessage());
+
+            if (!proxyProtocolTrusted.isEmpty() && ProxyProtocol.isTrusted(sock.getInetAddress(), proxyProtocolTrusted)) {
+                try {
+                    executor.execute(() -> {
+                        InetAddress client = readProxyHeader(sock);
+                        if (client != null) {
+                            safeAdmit(sock, client, true);
+                        }
+                    });
+                } catch (RejectedExecutionException e) {
+                    log.warn("SMTP listener overloaded on port {}; closing unserved connection", port);
+                    SmtpMetrics.incrementDosConnectionLimitRejection();
+                    closeSocket(sock);
+                }
+                continue;
+            }
+            safeAdmit(sock, sock.getInetAddress(), false);
+        }
+    }
+
+    /**
+     * Admits a connection, closing only its socket if admission fails unexpectedly.
+     * <p>A broken blocklist, whitelist or GeoIP configuration must not stop the listener.
+     *
+     * @param sock     The accepted socket.
+     * @param client   The client's address.
+     * @param onWorker True when called on a worker.
+     */
+    private void safeAdmit(Socket sock, InetAddress client, boolean onWorker) {
+        try {
+            admit(sock, client, onWorker);
+        } catch (RuntimeException e) {
+            log.error("Error admitting connection from {} on port {}: {}", client.getHostAddress(), port, e.getMessage());
+            closeSocket(sock);
         }
     }
 
@@ -363,6 +409,7 @@ public class SmtpListener {
      * Serves an accepted connection on a worker thread.
      * <p>Connection limits are checked here rather than in the accept loop, since they may consult
      * the distributed rate limiting Redis, whose latency must never hold up accepting connections.
+     * A failure while checking them closes only this connection's socket.
      *
      * @param sock        The accepted socket.
      * @param client      The client's address.
@@ -399,6 +446,9 @@ public class SmtpListener {
                     ConnectionTracker.recordDisconnection(remoteIp);
                 }
             }
+        } catch (RuntimeException e) {
+            log.error("Error admitting connection from {} on port {}: {}", remoteIp, port, e.getMessage());
+            closeSocket(sock);
         } finally {
             if (tracked) {
                 releaseOnNode(remoteIp);

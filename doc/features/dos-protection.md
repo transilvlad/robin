@@ -11,6 +11,11 @@ TLS handshake itself, and connection-tracking counts are released on rejection.
 This capacity bound also applies to whitelisted clients and when optional DoS
 controls are disabled.
 
+The acceptor survives errors. A failed `accept()`, for example when the process
+runs out of file descriptors, is retried after 100 ms and logged at most once a
+minute while it lasts. An unexpected error while admitting one client closes only
+that client's socket.
+
 ## Implementation Status
 
 1. **ListenerConfig Extensions** (`ListenerConfig.java`)
