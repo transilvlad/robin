@@ -15,7 +15,7 @@ import com.mimecast.robin.smtp.extension.server.ServerMail;
 import com.mimecast.robin.smtp.extension.server.ServerProcessor;
 import com.mimecast.robin.smtp.extension.server.ServerRcpt;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
-import com.mimecast.robin.smtp.security.ConnectionTracker;
+import com.mimecast.robin.smtp.security.CommandRateCounter;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.smtp.verb.BdatVerb;
@@ -63,6 +63,11 @@ public class EmailReceipt implements Runnable {
      * <p>Tracks how many times this connection has violated rate limits for progressive delays.
      */
     private int tarpitViolations = 0;
+
+    /**
+     * Command rate counter for this connection.
+     */
+    private final CommandRateCounter commandRate = new CommandRateCounter();
 
     /**
      * Whitelist flag.
@@ -554,13 +559,10 @@ public class EmailReceipt implements Runnable {
 
         String clientIp = connection.getSession().getFriendAddr();
 
-        // Record command for this IP.
-        ConnectionTracker.recordCommand(clientIp);
-
-        // Check if command rate limit is exceeded.
+        // Check if this connection's command rate limit is exceeded.
         int maxCommandsPerMinute = config.getMaxCommandsPerMinute();
         if (maxCommandsPerMinute > 0) {
-            int commandsPerMinute = ConnectionTracker.getCommandsPerMinute(clientIp);
+            int commandsPerMinute = commandRate.record();
 
             if (commandsPerMinute > maxCommandsPerMinute) {
                 tarpitViolations++;

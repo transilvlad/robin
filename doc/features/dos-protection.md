@@ -53,7 +53,8 @@ that client's socket.
    - Proper tracking on connect/disconnect for accurate counts
 
 5. **EmailReceipt Command Rate Limiting** (`EmailReceipt.java`)
-   - Per-command tracking with ConnectionTracker integration
+   - Per-connection sliding one-minute window (`CommandRateCounter.java`)
+   - Connections sharing an IP, such as a provider's outbound relays, do not share a command budget
    - Progressive tarpit delays (1x, 2x, 3x base delay)
    - Three-strikes disconnection policy
    - Commands are tracked before processing to catch floods early
@@ -171,7 +172,7 @@ here.
 | `maxTotalConnections` | `100` | Maximum total concurrent connections on the node (0=disable) |
 | `rateLimitWindowSeconds` | `60` | Time window for measuring connection rate |
 | `maxConnectionsPerWindow` | `30` | Maximum new connections per IP within window (0=disable) |
-| `maxCommandsPerMinute` | `100` | Maximum SMTP commands per IP per minute (0=disable) |
+| `maxCommandsPerMinute` | `100` | Maximum SMTP commands per connection per minute (0=disable) |
 | `minDataRateBytesPerSecond` | `10240` | Minimum DATA/BDAT transfer rate in B/s (0=disable) |
 | `maxDataTimeoutSeconds` | `300` | Absolute maximum time for DATA/BDAT commands |
 | `tarpitDelayMillis` | `1000` | Base delay for progressive tarpitting (0=disable) |
@@ -208,12 +209,11 @@ own capacity stay per node, so adding a node adds capacity:
 |-------|------------|
 | `maxConnectionsPerIp` | Across the cluster |
 | `maxConnectionsPerWindow` | Across the cluster |
-| `maxCommandsPerMinute` | Across the cluster |
 | Submission limits | Across the cluster |
 | Queue `maxConcurrentPerDestination` | Across the cluster |
 | `maxTotalConnections` | Per node |
 | Adaptive rate limiting | Per node: a node's own connections against its `maxTotalConnections` |
-| `minDataRateBytesPerSecond`, `maxDataTimeoutSeconds`, tarpitting | Per connection |
+| `maxCommandsPerMinute`, `minDataRateBytesPerSecond`, `maxDataTimeoutSeconds`, tarpitting | Per connection |
 
 | Setting | Default | Description |
 |---------|---------|-------------|
