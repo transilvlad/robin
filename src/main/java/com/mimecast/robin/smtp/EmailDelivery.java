@@ -13,6 +13,7 @@ import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.ScheduledFuture;
 
 /**
  * Email delivery core.
@@ -21,6 +22,11 @@ import java.util.List;
  */
 public class EmailDelivery {
     private static final Logger log = LogManager.getLogger(EmailDelivery.class);
+
+    /**
+     * Error recorded for a delivery cut off at its session's deadline.
+     */
+    public static final String DEADLINE_ERROR = "101 Delivery time limit reached";
 
     /**
      * Connection instance.
@@ -52,6 +58,24 @@ public class EmailDelivery {
      * @return Self.
      */
     public EmailDelivery send() {
+        long deadline = connection.getSession().getDeadlineEpochMillis();
+        if (deadline > 0 && System.currentTimeMillis() >= deadline) {
+            connection.getSession().getSessionTransactionList().addTransaction("SMTP", DEADLINE_ERROR, true);
+            return this;
+        }
+        ScheduledFuture<?> watchdog = deadline > 0 ? connection.closeAt(deadline,
+                () -> "Delivery reached its time limit, closing its connection: server=" + connection.getServer()) : null;
+        try {
+            deliver(deadline);
+        } finally {
+            if (watchdog != null) {
+                watchdog.cancel(false);
+            }
+        }
+        return this;
+    }
+
+    private void deliver(long deadline) {
         try {
             connection.connect();
             log.debug("Remote ready and willing.");
@@ -73,13 +97,13 @@ public class EmailDelivery {
 
         } catch (IOException e) {
             log.info("Error reading/writing: {}", e.getMessage());
-            connection.getSession().getSessionTransactionList().addTransaction("SMTP", "101 " + e.getMessage(), true);
+            boolean late = deadline > 0 && System.currentTimeMillis() >= deadline;
+            connection.getSession().getSessionTransactionList().addTransaction("SMTP",
+                    late ? DEADLINE_ERROR : "101 " + e.getMessage(), true);
 
         } finally {
             connection.close();
         }
-
-        return this;
     }
 
     /**

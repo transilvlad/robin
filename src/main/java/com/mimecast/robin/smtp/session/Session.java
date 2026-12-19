@@ -275,6 +275,12 @@ public class Session implements Serializable, Cloneable {
     private transient Runnable replyListener;
 
     /**
+     * When a delivery must end by, in epoch milliseconds, or 0 for no limit.
+     * <p>This is transient and not serialized.
+     */
+    private transient long deadlineEpochMillis;
+
+    /**
      * SessionTransactionList instance.
      */
     private SessionTransactionList sessionTransactionList = new SessionTransactionList();
@@ -712,6 +718,27 @@ public class Session implements Serializable, Cloneable {
      */
     public Session setReplyListener(Runnable replyListener) {
         this.replyListener = replyListener;
+        return this;
+    }
+
+    /**
+     * Gets when a delivery must end by, as a server that answers slowly enough, or stops reading,
+     * would otherwise hold it for ever.
+     *
+     * @return Epoch milliseconds, or 0 for no limit.
+     */
+    public long getDeadlineEpochMillis() {
+        return deadlineEpochMillis;
+    }
+
+    /**
+     * Sets when a delivery must end by: its connection is then closed, whatever it is waiting for.
+     *
+     * @param deadlineEpochMillis Epoch milliseconds, or 0 for no limit.
+     * @return Self.
+     */
+    public Session setDeadlineEpochMillis(long deadlineEpochMillis) {
+        this.deadlineEpochMillis = deadlineEpochMillis;
         return this;
     }
 

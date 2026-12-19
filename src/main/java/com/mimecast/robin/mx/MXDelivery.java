@@ -46,6 +46,21 @@ public class MXDelivery {
         return (int) Math.clamp(relay.getLongProperty("maxMxCandidates", 16L), 0L, Integer.MAX_VALUE);
     }
 
+    /**
+     * Whether the delivery has run past its deadline, recording that it has unless an attempt
+     * already did; no further MX is then resolved or tried.
+     */
+    private static boolean pastDeadline(Session queued, SessionTransactionList result) {
+        long deadline = queued.getDeadlineEpochMillis();
+        if (deadline <= 0 || System.currentTimeMillis() < deadline) {
+            return false;
+        }
+        if (result.getErrors().stream().noneMatch(error -> EmailDelivery.DEADLINE_ERROR.equals(error.getResponse()))) {
+            result.addTransaction("SMTP", EmailDelivery.DEADLINE_ERROR, true);
+        }
+        return true;
+    }
+
     public void deliver(Session queued) {
         SessionTransactionList result = queued.getSessionTransactionList();
         result.clear();
@@ -60,11 +75,11 @@ public class MXDelivery {
             // Hosts past the limit are not resolved either, whether or not they have addresses, as
             // a domain's owner may list any number of them.
             for (SecureMxRecord mx : records.subList(0, Math.min(records.size(), limit))) {
-                if (candidates >= limit) {
+                if (candidates >= limit || pastDeadline(queued, result)) {
                     break;
                 }
                 for (String address : addresses.apply(mx)) {
-                    if (++candidates > limit) {
+                    if (++candidates > limit || pastDeadline(queued, result)) {
                         break;
                     }
                     Session attempt = new Session().setDirection(queued.getDirection())
@@ -73,7 +88,8 @@ public class MXDelivery {
                             .setSecurityPolicy(mx.getSecurityPolicy())
                             .setBind(queued.getBind()).setConnectTimeout(queued.getConnectTimeout())
                             .setTimeout(queued.getTimeout()).setExtendedTimeout(queued.getExtendedTimeout())
-                            .setReplyListener(queued.getReplyListener());
+                            .setReplyListener(queued.getReplyListener())
+                            .setDeadlineEpochMillis(queued.getDeadlineEpochMillis());
                     // Delivery borrows queue-owned envelopes; never close/delete their sources here.
                     queued.getEnvelopes().forEach(attempt::addEnvelope);
                     // Set first, so a reply listener of the queued session sees the server that replies.

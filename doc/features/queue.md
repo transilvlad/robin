@@ -145,7 +145,10 @@ keep the timeout well above a few seconds; a node that stalls for longer than
 the timeout can still lose its claim, and the item can then be delivered twice.
 A delivery still running `queue.maxDeliverySeconds` (default `3600`) after it
 began is treated as hung: its claim is no longer extended, so once it expires
-another worker can deliver the item. If it was trying a destination that does
+another worker can deliver the item. An SMTP or MX delivery's connection is
+closed then, and its attempt fails with `101 Delivery time limit reached`, so a
+server that answers a byte at a time, or stops reading the message, does not
+hold the worker either; no further MX is tried. If it was trying a destination that does
 not answer, it is treated as failed, and the next attempt to that destination
 tries it instead of being suspended. A delivery still waiting that long for a
 free worker, as when the workers hang, is not started, and its claim is left to

@@ -350,6 +350,7 @@ public class RelayQueueService {
                         return dequeue.expireClaimedItem(item);
                     }
                     acquired.listen(item);
+                    limitDelivery(item, begun);
                     RelayQueueWorkResult result = dequeue.processClaimedItem(item, Instant.now().getEpochSecond());
                     acquired.record(result, Instant.now().getEpochSecond());
                     return result;
@@ -373,6 +374,18 @@ public class RelayQueueService {
             }
             return Optional.of(new RelayQueueWorkResult(limits.defer(item, now, maximumAge,
                     "Queue worker capacity unavailable"), List.of(), List.of()));
+        }
+    }
+
+    /**
+     * Has an SMTP delivery's connection closed once it has run {@code queue.maxDeliverySeconds},
+     * when its claim stops being extended, so a server answering a byte at a time, or one that
+     * stops reading the message, does not hold the worker after the item may be claimed again.
+     */
+    static void limitDelivery(QueueItem<RelaySession> item, long begunEpochSeconds) {
+        if (item.getPayload() != null && item.getPayload().getSession() != null) {
+            item.getPayload().getSession().setDeadlineEpochMillis(
+                    TimeUnit.SECONDS.toMillis(begunEpochSeconds + MAX_DELIVERY_SECONDS));
         }
     }
 

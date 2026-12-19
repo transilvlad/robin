@@ -31,6 +31,14 @@ class RelayQueueServiceTest {
     }
 
     @Test
+    void aDeliveryEndsWhenItsClaimStopsBeingExtended() {
+        var item = QueueItem.ready(new RelaySession(new com.mimecast.robin.smtp.session.Session()));
+        RelayQueueService.limitDelivery(item, 1000);
+        assertEquals((1000 + RelayQueueService.getMaxDeliverySeconds()) * 1000,
+                item.getPayload().getSession().getDeadlineEpochMillis());
+    }
+
+    @Test
     void calculateClaimBudgetNeverReturnsNegativeValues() {
         assertEquals(0, RelayQueueService.calculateClaimBudget(64, 8, 20));
     }

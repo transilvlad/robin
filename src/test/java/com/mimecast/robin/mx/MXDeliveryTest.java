@@ -2,6 +2,7 @@ package com.mimecast.robin.mx;
 
 import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.mx.assets.SimpleDnsRecord;
+import com.mimecast.robin.smtp.EmailDelivery;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.security.SecureMxRecord;
 import com.mimecast.robin.smtp.security.SecurityPolicy;
@@ -54,9 +55,12 @@ class MXDeliveryTest {
             }
         };
         Runnable replied = () -> {};
-        Session queued = queued().setAuth(true).setPassword("untrusted").setStartTls(true).setReplyListener(replied);
+        long deadline = System.currentTimeMillis() + 3_600_000L;
+        Session queued = queued().setAuth(true).setPassword("untrusted").setStartTls(true).setReplyListener(replied)
+                .setDeadlineEpochMillis(deadline);
         new MXDelivery(resolver, attempt -> {
             attempts.incrementAndGet();
+            assertEquals(deadline, attempt.getDeadlineEpochMillis(), "Each MX tried ends by the delivery's deadline");
             assertSame(replied, attempt.getReplyListener(), "The queue hears when the MX replies");
             assertEquals("192.0.2.1", queued.getFriendAddr(), "The queue hears which MX replies");
             assertFalse(attempt.isAuth());
@@ -101,6 +105,36 @@ class MXDeliveryTest {
             return List.of();
         }, attempt -> fail("No address to try")).deliver(queued());
         assertEquals(16, resolved.size(), "Nor are more hosts than the limit, though none has an address");
+    }
+
+    @Test
+    void noFurtherMxIsResolvedOrTriedOnceTheDeliveryDeadlinePassed() {
+        List<SecureMxRecord> records = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            records.add(new SecureMxRecord(new SimpleDnsRecord("mx" + i + ".test", 10 + i),
+                    SecurityPolicy.opportunistic("mx" + i + ".test")));
+        }
+        MXResolver resolver = new MXResolver() {
+            @Override
+            public List<SecureMxRecord> resolveDeliveryMx(String domain) {
+                return records;
+            }
+        };
+        List<String> resolved = new ArrayList<>();
+        AtomicInteger attempts = new AtomicInteger();
+        Session queued = queued().setDeadlineEpochMillis(System.currentTimeMillis() + 60_000);
+        new MXDelivery(resolver, mx -> {
+            resolved.add(mx.getHostname());
+            return List.of("192.0.2.1", "192.0.2.2");
+        }, attempt -> {
+            attempts.incrementAndGet();
+            // The first attempt runs until the deadline, which closes its connection.
+            queued.setDeadlineEpochMillis(System.currentTimeMillis() - 1);
+            attempt.getSessionTransactionList().addTransaction("SMTP", EmailDelivery.DEADLINE_ERROR, true);
+        }).deliver(queued);
+        assertEquals(1, attempts.get());
+        assertEquals(List.of("mx0.test"), resolved);
+        assertEquals(EmailDelivery.DEADLINE_ERROR, queued.getSessionTransactionList().getErrors().getLast().getResponse());
     }
 
     @Test
