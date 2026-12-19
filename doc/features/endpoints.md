@@ -511,6 +511,9 @@ Endpoints
         base64 encoded and `contentEncoding: "base64"` added
   - Only `.eml` files are served; other file types return 404
   - Empty directories (containing no `.eml` files recursively) are not shown
+  - A listing shows at most 10000 entries: folders, then the newest messages by modification time, shown by name.
+    Messages are named by when they arrived, so keeping the first by name would hide the newest. When cut, the HTML
+    listing says so and the JSON one adds `truncated: true`
   - Directory traversal protection prevents access outside the storage path
   - Uses the storage path configured in `storage.json5` (defaults to `/tmp/store`)
   - HTML listings use the same styling as other API endpoints

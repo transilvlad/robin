@@ -369,7 +369,8 @@ curl -s -H "Accept: application/json" http://localhost:8090/store/
 ```
 
 Response:
-- `200`: JSON array of directories/files, or HTML listing
+- `200`: JSON array of directories/files, or HTML listing; at most 10000 entries are listed, folders first and
+  then the newest messages by modification time, shown by name, and a cut JSON listing has `"truncated":true`
 
 ### 6.2 Read message as JSON
 

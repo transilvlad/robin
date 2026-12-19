@@ -7,6 +7,8 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -30,6 +32,29 @@ class StorageDirectoryListingTest {
         String items = listing.generateItems(testBasePath, "");
         assertNotNull(items);
         assertEquals("", items.trim());
+    }
+
+    @Test
+    void listingsKeepFoldersAndTheNewestMessages() throws IOException {
+        long now = System.currentTimeMillis();
+        String[] names = {"a.eml", "B.eml", "c.eml", "notes.txt"};
+        long[] ages = {3, 1, 2, 0};
+        for (int i = 0; i < names.length; i++) {
+            Path file = testBasePath.resolve(names[i]);
+            Files.writeString(file, "Subject: Test\r\n\r\nTest");
+            Files.setLastModifiedTime(file, FileTime.fromMillis(now - ages[i] * 60_000));
+        }
+        Files.createDirectory(testBasePath.resolve("z"));
+
+        StorageDirectoryListing.Children children = StorageDirectoryListing.listChildren(testBasePath, 3);
+
+        assertEquals(List.of("B.eml", "c.eml", "z"), children.children().stream().map(p -> p.getFileName().toString()).toList());
+        assertTrue(children.truncated());
+        assertFalse(StorageDirectoryListing.listChildren(testBasePath, 4).truncated());
+
+        String items = new StorageDirectoryListing("/store", 3).generateItems(testBasePath, "");
+        assertFalse(items.contains("a.eml"), items);
+        assertTrue(items.contains("Only 3 entries are shown: folders, then the newest messages."), items);
     }
 
     @Test

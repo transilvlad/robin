@@ -136,7 +136,12 @@ public class StoreHandler implements ApiHandler {
         if (jsonResponse) {
             Map<String, Object> response = new HashMap<>();
             response.put("path", "/" + decoded);
-            response.put("items", buildStoreItems(target, decoded));
+            StorageDirectoryListing.Children listing =
+                    StorageDirectoryListing.listChildren(target, StorageDirectoryListing.MAX_ITEMS);
+            response.put("items", buildStoreItems(listing.children(), decoded));
+            if (listing.truncated()) {
+                response.put("truncated", true);
+            }
             endpoint.sendJson(exchange, 200, gson.toJson(response));
             return;
         }
@@ -505,14 +510,9 @@ public class StoreHandler implements ApiHandler {
     }
 
     /**
-     * Builds a list of store items for JSON response.
+     * Builds the store items of a JSON listing from the entries shown.
      */
-    private List<Map<String, Object>> buildStoreItems(Path targetPath, String relativePath) throws IOException {
-        List<Path> children;
-        try (Stream<Path> stream = Files.list(targetPath)) {
-            children = stream.sorted(Comparator.comparing(path -> path.getFileName().toString().toLowerCase())).toList();
-        }
-
+    private List<Map<String, Object>> buildStoreItems(List<Path> children, String relativePath) throws IOException {
         List<Map<String, Object>> items = new ArrayList<>();
         if (!relativePath.isEmpty()) {
             Path parent = Paths.get(relativePath).getParent();
@@ -526,16 +526,13 @@ public class StoreHandler implements ApiHandler {
 
         for (Path child : children) {
             String name = child.getFileName().toString();
-            if (ScannerDeliveryMetadata.isReserved(name)) {
-                continue;
-            }
             if (Files.isDirectory(child)) {
                 Map<String, Object> item = new HashMap<>();
                 item.put("type", "dir");
                 item.put("name", name);
                 item.put("path", "/store/" + (relativePath.isEmpty() ? name : relativePath + "/" + name) + "/");
                 items.add(item);
-            } else if (isEmlFile(child)) {
+            } else {
                 Map<String, Object> item = new HashMap<>();
                 item.put("type", "file");
                 item.put("name", name);
