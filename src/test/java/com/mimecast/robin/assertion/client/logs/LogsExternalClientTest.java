@@ -126,6 +126,21 @@ class LogsExternalClientTest {
     }
 
     @Test
+    void compareChecksTheGrepCount() throws AssertException {
+        Map<String, Object> grep = Map.of("parameter", "-cE", "pattern", "> (MAIL|RCPT)");
+        client(Map.of(
+                "grep", List.of(grep),
+                "compare", List.of(Map.of("pattern", "^(\\d+)$", "op", ">=", "value", 2))
+        )).run();
+
+        AssertException e = assertThrows(AssertException.class, () -> client(Map.of(
+                "grep", List.of(grep),
+                "compare", List.of(Map.of("pattern", "^(\\d+)$", "op", "<", "value", 2))
+        )).run());
+        assertTrue(e.getMessage().contains("did not compare"), e.getMessage());
+    }
+
+    @Test
     void refuseFailsWhenMatched() {
         assertThrows(AssertException.class, () -> client(Map.of(
                 "verify", List.of("QUIT"),

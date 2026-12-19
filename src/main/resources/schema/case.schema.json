@@ -456,6 +456,42 @@
           "description": "Fail if all patterns of any group are found in the data",
           "$ref": "#/definitions/patternGroups"
         },
+        "compare": {
+          "description": "logs, humio and request: numbers that must compare, read from group 1, or the whole match, of the first line the pattern matches; retried like verify",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "pattern",
+              "op",
+              "value"
+            ],
+            "properties": {
+              "pattern": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "==",
+                  "!=",
+                  "<",
+                  "<=",
+                  ">",
+                  ">="
+                ]
+              },
+              "value": {
+                "description": "A number, or magic that holds one",
+                "type": [
+                  "number",
+                  "string"
+                ]
+              }
+            }
+          }
+        },
         "magic": {
           "description": "Save group 1, or the whole match, into session magic",
           "type": "array",

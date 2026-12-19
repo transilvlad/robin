@@ -39,6 +39,10 @@ class RequestExternalClientTest {
             requests++;
             return responses.size() > 1 ? responses.poll() : responses.peek();
         }
+
+        Session session() {
+            return connection.getSession();
+        }
     }
 
     private static QueuedRequestExternalClient client(Map<String, Object> config, boolean verifyFails, HttpResponse... responses) {
@@ -159,5 +163,62 @@ class RequestExternalClientTest {
                 text("java.lang.NullPointerException"));
 
         assertThrows(AssertException.class, client::run);
+    }
+
+    private static final String METRICS = """
+            # HELP robin_queue_claim_lost_total Number of queue claims that expired during delivery
+            robin_queue_claim_lost_total{node="a"} 2.0
+            robin_queue_claim_lost_total{node="b"} 0.0
+            robin_bucket{le="+Inf"} 7.0
+            """;
+
+    private static Map<String, Object> compare(String pattern, String op, Object value) {
+        return Map.of("pattern", pattern, "op", op, "value", value);
+    }
+
+    @Test
+    void compareReadsTheNumberOfTheFirstMatchingLine() throws AssertException {
+        client(Map.of("compare", List.of(
+                compare("^robin_queue_claim_lost_total\\{node=\"a\"\\} (\\S+)$", ">=", 2),
+                compare("^robin_queue_claim_lost_total\\{node=\"b\"\\} (\\S+)$", "==", "0"),
+                compare("^robin_bucket\\S* (\\S+)$", ">", 6.5))), true, text(METRICS)).run();
+    }
+
+    @Test
+    void compareRetriesUntilTheNumberHolds() throws AssertException {
+        QueuedRequestExternalClient client = client(Map.of("retry", 3,
+                        "compare", List.of(compare("^count (\\d+)$", ">", "{$before}"))), true,
+                text("count 4"), text("count 5"));
+        client.session().putMagic("before", "4");
+
+        client.run();
+        assertEquals(2, client.requests);
+    }
+
+    @Test
+    void compareFailsWhenTheNumberNeverHolds() {
+        QueuedRequestExternalClient client = client(Map.of("retry", 2,
+                "compare", List.of(compare("^count (\\d+)$", "<", 3))), true, text("count 4"));
+
+        AssertException e = assertThrows(AssertException.class, client::run);
+        assertTrue(e.getMessage().contains("did not compare: 4 < 3.0"), e.getMessage());
+        assertEquals(2, client.requests);
+    }
+
+    @Test
+    void compareFailsWithoutAMatchingLine() {
+        QueuedRequestExternalClient client = client(Map.of(
+                "compare", List.of(compare("^missing (\\d+)$", "==", 1))), true, text("count 4"));
+
+        AssertException e = assertThrows(AssertException.class, client::run);
+        assertTrue(e.getMessage().contains("did not match compare pattern"), e.getMessage());
+    }
+
+    @Test
+    void compareRejectsAnUnknownOperatorOrAValueThatIsNotANumber() {
+        assertThrows(AssertException.class, () -> client(Map.of(
+                "compare", List.of(compare("^count (\\d+)$", "=~", 1))), false, text("count 4")).run());
+        assertThrows(AssertException.class, () -> client(Map.of(
+                "compare", List.of(compare("^count (\\d+)$", "==", "{$unset}"))), false, text("count 4")).run());
     }
 }

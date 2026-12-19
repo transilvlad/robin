@@ -103,7 +103,7 @@ public class LogsExternalClient extends MatchExternalClient {
 
         } else if (!checkVerify(data)) {
             logResults(data);
-            fail("Logs did not match verify patterns " + verifyPatterns);
+            fail("Logs " + verifyFailure);
 
         } else {
             runMatches(data);

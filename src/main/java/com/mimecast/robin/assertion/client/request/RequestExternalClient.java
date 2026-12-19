@@ -137,7 +137,7 @@ public class RequestExternalClient extends MatchExternalClient {
             fail("No request data found to assert against");
         } else {
             logResults(data);
-            fail("Request data did not match verify patterns " + verifyPatterns);
+            fail("Request data " + verifyFailure);
         }
     }
 

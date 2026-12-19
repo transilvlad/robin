@@ -12,12 +12,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Match external client.
- * <p>This provides a means to match regular expressions against strings.
+ * <p>This provides a means to match regular expressions against strings, and to compare numbers found in them.
  */
 public abstract class MatchExternalClient extends ExternalClient {
 
@@ -41,6 +42,28 @@ public abstract class MatchExternalClient extends ExternalClient {
      */
     protected final List<AssertExternalGroup> matchGroups = new ArrayList<>();
     protected final List<AssertExternalGroup> refuseGroups = new ArrayList<>();
+
+    /**
+     * Compiled number comparisons.
+     */
+    protected final List<Comparison> comparisons = new ArrayList<>();
+
+    /**
+     * Comparison operators.
+     */
+    private static final Map<String, BiPredicate<Double, Double>> OPERATORS = Map.of(
+            "==", (a, b) -> a.compareTo(b) == 0,
+            "!=", (a, b) -> a.compareTo(b) != 0,
+            "<", (a, b) -> a < b,
+            "<=", (a, b) -> a <= b,
+            ">", (a, b) -> a > b,
+            ">=", (a, b) -> a >= b
+    );
+
+    /**
+     * Why the data last failed {@code verify} or {@code compare}, for the failure message.
+     */
+    protected String verifyFailure = "";
 
     /**
      * Sets config instance.
@@ -90,11 +113,25 @@ public abstract class MatchExternalClient extends ExternalClient {
     }
 
     /**
-     * Precompile verify patterns for performance.
+     * Precompile verify patterns and number comparisons for performance.
+     *
+     * @throws AssertException When a comparison has an unknown operator or a value that is not a number.
      */
-    protected void compileVerify() {
+    protected void compileVerify() throws AssertException {
         for (String assertion : config.getVerify()) {
             verifyPatterns.add(Pattern.compile(Magic.magicReplace(assertion, connection.getSession()), Pattern.CASE_INSENSITIVE));
+        }
+
+        for (Map<String, Object> compare : config.getCompare()) {
+            String pattern = Magic.magicReplace(String.valueOf(compare.get("pattern")), connection.getSession());
+            String operator = String.valueOf(compare.get("op")).trim();
+            String value = Magic.magicReplace(String.valueOf(compare.get("value")), connection.getSession());
+
+            Double expected = number(value);
+            if (!OPERATORS.containsKey(operator) || expected == null) {
+                throw new AssertException("Invalid compare " + compare + ", expected an operator of " + OPERATORS.keySet() + " and a number value");
+            }
+            comparisons.add(new Comparison(Pattern.compile(pattern, Pattern.CASE_INSENSITIVE), operator, expected));
         }
     }
 
@@ -120,6 +157,8 @@ public abstract class MatchExternalClient extends ExternalClient {
     /**
      * Check data is complete.
      *
+     * <p>One line must match every {@code verify} pattern and every {@code compare} must hold.
+     *
      * @param list List of String.
      * @return Boolean.
      */
@@ -129,12 +168,80 @@ public abstract class MatchExternalClient extends ExternalClient {
             // Loop log lines.
             for (String entry : list) {
                 if (checkVerifyEntry(entry)) {
-                    return true;
+                    return checkCompare(list);
                 }
             }
         }
 
+        verifyFailure = "did not match verify patterns " + verifyPatterns;
         return false;
+    }
+
+    /**
+     * Check every comparison holds.
+     *
+     * <p>Each comparison reads the number in group 1, or the whole match, of the first line its pattern matches.
+     *
+     * @param list List of String.
+     * @return Boolean.
+     */
+    protected boolean checkCompare(List<String> list) {
+        for (Comparison comparison : comparisons) {
+            String found = null;
+            for (String line : list) {
+                Matcher m = comparison.pattern().matcher(line);
+                if (m.find()) {
+                    found = m.groupCount() == 0 ? m.group() : m.group(1);
+                    break;
+                }
+            }
+
+            if (found == null) {
+                verifyFailure = "did not match compare pattern " + comparison.pattern();
+                return false;
+            }
+
+            Double actual = number(found);
+            if (actual == null || !OPERATORS.get(comparison.operator()).test(actual, comparison.expected())) {
+                verifyFailure = "did not compare: " + found + " " + comparison.operator() + " " + comparison.expected()
+                        + " is false for " + comparison.pattern();
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Parses a number, including the Prometheus infinities.
+     *
+     * @param value String.
+     * @return Double, or null when not a number.
+     */
+    static Double number(String value) {
+        String trimmed = value.trim();
+        if (trimmed.equalsIgnoreCase("+Inf") || trimmed.equalsIgnoreCase("Inf")) {
+            return Double.POSITIVE_INFINITY;
+        }
+        if (trimmed.equalsIgnoreCase("-Inf")) {
+            return Double.NEGATIVE_INFINITY;
+        }
+
+        try {
+            return Double.parseDouble(trimmed);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Compiled number comparison.
+     *
+     * @param pattern  Pattern whose group 1, or whole match, is the number.
+     * @param operator Comparison operator.
+     * @param expected Number to compare with.
+     */
+    protected record Comparison(Pattern pattern, String operator, Double expected) {
     }
 
     /**

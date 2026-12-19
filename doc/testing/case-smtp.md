@@ -211,6 +211,9 @@ _See LogsClient.java interface for implementation of external clients._
 - `verify` - _(List, String, Regex)_ Patterns that must all match one line before the logs are accepted. Provides stability when the MTA takes more time. Fails when attempts are spent.
 - `match` - _(List of List, String, Regex)_ Every group must have all its patterns found. Patterns in one group may match different lines, so use one regex per group to check a single line.
 - `refuse` - _(List of List, String, Regex)_ The opposite of match. Fails when all patterns of a group are found.
+- `compare` - _(List of Map)_ Numbers that must compare before the logs are accepted, retried like `verify`.
+  Each reads group 1, or the whole match, of the first line `pattern` matches, and compares it with `op`
+  (`==`, `!=`, `<`, `<=`, `>`, `>=`) to `value`, a number or magic holding one. Prometheus `+Inf` and `-Inf` are read.
 - `magic` - _(List of Map, String, Regex)_ Collect matching group 1 or whole patterns into magic variable. The first match in this assertion replaces any earlier value.
 
 Failures throw unless the case sets `verifyFails: false`, which skips the remaining assertions instead.
@@ -268,7 +271,7 @@ Fails if this transaction logged an error or exception within the wait window.
 JSON bodies are flattened into `path: value` lines, with `>` between path segments
 (`{"items": [{"name": "a.eml"}]}` gives `items>0>name: a.eml`). A top-level array uses the index
 as the first segment (`0: a.eml`). Other bodies, and JSON that does not parse, are split into lines.
-It takes `wait`, `retry`, `delay`, `verify`, `verifyNone`, `match`, `refuse` and `magic` with the same meaning as above, plus:
+It takes `wait`, `retry`, `delay`, `verify`, `verifyNone`, `compare`, `match`, `refuse` and `magic` with the same meaning as above, plus:
 
 - `request` - _(Map)_ The HTTP request, as in [case-http.md](case-http.md).
 - `status` - _(Integer)_ Exact HTTP status expected. Default: any 2xx.
@@ -288,6 +291,26 @@ Each attempt is retried until the status is acceptable and `verify` matches.
         refuse: [
           [ "Enqueuing failed mailbox" ]
         ]
+
+A counter that went up during the case, read from Prometheus before and after:
+
+        {
+          type: "request",
+          request: { url: "http://127.0.0.1:28080/metrics/prometheus", type: "GET" },
+          magic: [
+            { name: "lostBefore", pattern: "^robin_queue_claim_lost_total(?:\\{[^}]*\\})? (\\S+)$" }
+          ]
+        },
+        // ... the step that should lose a claim ...
+        {
+          type: "request",
+          retry: 10,
+          delay: 2,
+          request: { url: "http://127.0.0.1:28080/metrics/prometheus", type: "GET" },
+          compare: [
+            { pattern: "^robin_queue_claim_lost_total(?:\\{[^}]*\\})? (\\S+)$", op: ">", value: "{$lostBefore}" }
+          ]
+        }
 
 
 #### IMAP

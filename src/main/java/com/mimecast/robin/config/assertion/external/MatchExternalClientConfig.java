@@ -54,9 +54,19 @@ public class MatchExternalClientConfig extends ExternalConfig {
     }
 
     /**
-     * Gets regex rules to NOT match against.
+     * Gets number comparisons.
      *
-     * @return List in list.
+     * @return List of Map with pattern, op and value.
+     */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> getCompare() {
+        return getListProperty("compare");
+    }
+
+    /**
+     * Gets patterns whose matches are saved into session magic.
+     *
+     * @return List of Map with name and pattern.
      */
     @SuppressWarnings("unchecked")
     public List<Map<String, String>> getMagic() {
