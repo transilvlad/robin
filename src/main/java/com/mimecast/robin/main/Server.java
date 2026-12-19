@@ -3,6 +3,7 @@ package com.mimecast.robin.main;
 import com.mimecast.robin.auth.SqlAuthManager;
 import com.mimecast.robin.bots.BotRetrySpool;
 import com.mimecast.robin.config.DovecotConfig;
+import com.mimecast.robin.config.server.BotConfig;
 import com.mimecast.robin.config.server.DnsConfig;
 import com.mimecast.robin.config.server.ServerConfig;
 import com.mimecast.robin.db.SharedDataSource;
@@ -51,7 +52,11 @@ import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Main server class for the Robin SMTP server.
@@ -91,9 +96,20 @@ public class Server extends Foundation {
     /**
      * Executor service for processing bot requests.
      * <p>Bots analyze incoming emails and generate automated responses.
-     * <p>Using a cached thread pool that creates threads on demand and reuses idle threads.
+     * <p>Bounded by the {@code threads} and {@code queueSize} bot settings, so a flood of bot
+     * messages cannot create unbounded threads; see {@link #reserveBotSlot()}.
      */
     protected static ExecutorService botExecutor;
+
+    /**
+     * Room for bot batches running or waiting, reserved before a message for bot addresses is accepted.
+     */
+    static volatile Semaphore botSlots;
+
+    /**
+     * Messages for bot addresses refused because every bot thread was busy and the queue was full.
+     */
+    private static final AtomicLong botRejections = new AtomicLong();
 
     /**
      * LMTP connection pool for limiting concurrent Dovecot LMTP deliveries.
@@ -223,11 +239,12 @@ public class Server extends Foundation {
             log.error("Unable to start API endpoint: {}", e.getMessage());
         }
 
-        // Initialize bot executor service.
-        botExecutor = Executors.newCachedThreadPool();
-        log.info("Bot processing thread pool initialized");
-
         ServerConfig serverConfig = Config.getServer();
+
+        // Initialize bot executor service.
+        botSlots = new Semaphore(serverConfig.getBots().getThreads() + serverConfig.getBots().getQueueSize());
+        botExecutor = newBotExecutor(serverConfig.getBots());
+        log.info("Bot processing thread pool initialized");
 
         // Start retries for report bot endpoint deliveries.
         try {
@@ -387,18 +404,9 @@ public class Server extends Foundation {
             // Let open SMTP sessions finish while the queue, bots and pools still take their mail.
             awaitSmtpSessions();
 
-            // Shutdown the bot executor service.
+            // Shutdown the bot executor service, letting accepted bot messages finish.
             if (botExecutor != null) {
-                botExecutor.shutdown();
-                try {
-                    if (!botExecutor.awaitTermination(10, TimeUnit.SECONDS)) {
-                        log.warn("Bot executor did not terminate in time, forcing shutdown");
-                        botExecutor.shutdownNow();
-                    }
-                } catch (InterruptedException e) {
-                    botExecutor.shutdownNow();
-                    Thread.currentThread().interrupt();
-                }
+                shutdownBotExecutor(botExecutor, Config.getServer().getBots().getShutdownGraceSeconds());
             }
 
             // Stop bot endpoint retries; pending reports stay on disk.
@@ -635,6 +643,79 @@ public class Server extends Foundation {
      */
     public static ExecutorService getBotExecutor() {
         return botExecutor;
+    }
+
+    /**
+     * Creates the bot executor: a fixed number of threads, idle ones stopping after a minute.
+     * <p>Its queue is not bounded itself: {@link #reserveBotSlot()} bounds the batches running and waiting.
+     *
+     * @param config Bot configuration.
+     * @return Bot executor.
+     */
+    static ThreadPoolExecutor newBotExecutor(BotConfig config) {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(config.getThreads(), config.getThreads(),
+                60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
+    /**
+     * Reserves room for one bot batch, before a message for bot addresses is accepted.
+     * <p>There is room for {@code threads} batches running and {@code queueSize} waiting. Without room the
+     * message is refused with a temporary failure, so its sender retries it rather than an accepted message
+     * going without its bot processing. Each reservation is released once with {@link #releaseBotSlot()}.
+     *
+     * @return True if reserved, or if bot batches are not bounded; false and counted if there is no room.
+     */
+    public static boolean reserveBotSlot() {
+        Semaphore slots = botSlots;
+        if (slots == null || slots.tryAcquire()) {
+            return true;
+        }
+        botRejections.incrementAndGet();
+        return false;
+    }
+
+    /**
+     * Releases room reserved with {@link #reserveBotSlot()}.
+     */
+    public static void releaseBotSlot() {
+        Semaphore slots = botSlots;
+        if (slots != null) {
+            slots.release();
+        }
+    }
+
+    /**
+     * Shuts the bot executor down, waiting for the batches running and waiting to finish.
+     * <p>Batches still waiting after the grace are dropped and their number is logged.
+     *
+     * @param executor     Bot executor.
+     * @param graceSeconds Seconds to wait.
+     * @return Number of batches dropped.
+     */
+    static int shutdownBotExecutor(ExecutorService executor, long graceSeconds) {
+        executor.shutdown();
+        try {
+            if (executor.awaitTermination(graceSeconds, TimeUnit.SECONDS)) {
+                return 0;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        int dropped = executor.shutdownNow().size();
+        log.error("Bot executor did not finish within {}s: interrupted running bots and dropped {} waiting messages",
+                graceSeconds, dropped);
+        return dropped;
+    }
+
+    /**
+     * Gets the number of messages for bot addresses refused because bot processing was full.
+     *
+     * @return Refused message count since startup.
+     */
+    public static long getBotRejections() {
+        return botRejections.get();
     }
 
     /**

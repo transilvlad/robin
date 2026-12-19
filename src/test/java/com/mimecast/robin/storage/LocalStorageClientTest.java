@@ -9,6 +9,7 @@ import com.mimecast.robin.main.Server;
 import com.mimecast.robin.mime.EmailParser;
 import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
 import com.mimecast.robin.smtp.session.Session;
@@ -35,6 +36,7 @@ import java.util.Date;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -363,6 +365,99 @@ class LocalStorageClientTest {
                 connection.getSession().close();
             }
         }
+    }
+
+    @Test
+    void botAddressDispatch_rejectedBatchReleasesMessageAndKeepsDelivery() throws Exception {
+        CountingBot bot = new CountingBot();
+        Factories.registerBot(bot);
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        executor.shutdown();
+        ExecutorService previousExecutor = setBotExecutor(executor);
+        Connection connection = null;
+        try {
+            connection = new Connection(new Session());
+            MessageEnvelope envelope = new MessageEnvelope()
+                    .addRcpt("counting@example.com")
+                    .addBotAddress("counting@example.com", "counting");
+            connection.getSession().addEnvelope(envelope);
+
+            LocalStorageClient localStorageClient = new LocalStorageClient()
+                    .setConnection(connection)
+                    .setExtension("eml");
+            localStorageClient.getStream().write(("From: sender@example.com\r\n" +
+                    "To: counting@example.com\r\n" +
+                    "\r\n" +
+                    "Hello\r\n").getBytes(StandardCharsets.UTF_8));
+
+            assertTrue(localStorageClient.save());
+            assertEquals(0, bot.invocations());
+            assertEquals(1, ((RefCountedFileMessageSource) envelope.getMessageSource()).getRefCount());
+        } finally {
+            setBotExecutor(previousExecutor);
+            if (connection != null) {
+                connection.getSession().close();
+            }
+        }
+    }
+
+    @Test
+    void botAddressDispatch_refusesMessageWithoutRoomForItsBotsAndReleasesRoomOnceDone() throws Exception {
+        CountingBot bot = new CountingBot();
+        Factories.registerBot(bot);
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ExecutorService previousExecutor = setBotExecutor(executor);
+        Semaphore slots = new Semaphore(0);
+        Semaphore previousSlots = setBotSlots(slots);
+        Connection connection = null;
+        try {
+            connection = new Connection(new Session());
+            MessageEnvelope envelope = new MessageEnvelope()
+                    .addRcpt("counting@example.com")
+                    .addBotAddress("counting@example.com", "counting");
+            connection.getSession().addEnvelope(envelope);
+            byte[] message = ("From: sender@example.com\r\nTo: counting@example.com\r\n\r\nHello\r\n")
+                    .getBytes(StandardCharsets.UTF_8);
+
+            // No room: refused before delivery, for the sender to retry.
+            LocalStorageClient refused = new LocalStorageClient().setConnection(connection).setExtension("eml");
+            refused.getStream().write(message);
+            // As a message too large to be held in memory.
+            ((MessageBufferOutputStream) refused.getStream()).forceSpillToFile();
+            long rejections = Server.getBotRejections();
+            assertFalse(refused.save());
+            assertEquals(rejections + 1, Server.getBotRejections());
+            assertEquals(0, bot.invocations());
+            assertFalse(Files.exists(Path.of(refused.getFile())), "Nothing else removes the file of a refused message");
+
+            // Room for one: accepted, and the room is free again once the bot is done.
+            slots.release();
+            LocalStorageClient accepted = new LocalStorageClient().setConnection(connection).setExtension("eml");
+            accepted.getStream().write(message);
+            assertTrue(accepted.save());
+            assertTrue(bot.await());
+            executor.shutdown();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(1, bot.invocations());
+            assertEquals(1, slots.availablePermits());
+        } finally {
+            executor.shutdownNow();
+            setBotSlots(previousSlots);
+            setBotExecutor(previousExecutor);
+            if (connection != null) {
+                connection.getSession().close();
+            }
+        }
+    }
+
+    private Semaphore setBotSlots(Semaphore slots) throws ReflectiveOperationException {
+        Field field = Server.class.getDeclaredField("botSlots");
+        field.setAccessible(true);
+        Semaphore previous = (Semaphore) field.get(null);
+        field.set(null, slots);
+        return previous;
     }
 
     private ExecutorService setBotExecutor(ExecutorService executor) throws ReflectiveOperationException {

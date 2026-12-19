@@ -1,4 +1,12 @@
 {
   // Analysis and reporting endpoints must be explicitly provisioned by the operator.
-  bots: []
+  bots: [],
+
+  // Threads processing bot messages, and how many messages may wait for one.
+  // Messages for bot addresses arriving while both are full are refused with a temporary failure.
+  threads: 8,
+  queueSize: 1000,
+
+  // Seconds bot messages running or waiting at shutdown get to finish.
+  shutdownGraceSeconds: 30
 }

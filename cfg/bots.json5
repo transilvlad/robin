@@ -245,6 +245,15 @@
     // Each bot can have different address patterns, restrictions, and implementations.
   ],
 
+  // Threads processing bot messages, and how many messages may wait for one (optional).
+  // Messages for bot addresses arriving while every thread is busy and the queue is full
+  // are refused with a temporary failure, for their senders to retry.
+  threads: 8,
+  queueSize: 1000,
+
+  // Seconds bot messages running or waiting at shutdown get to finish (optional).
+  shutdownGraceSeconds: 30,
+
   // Retries for the dmarc, tlsrpt and forensic bot endpoints (optional).
   // A report whose endpoint call fails with a connection error, a timeout, HTTP 408, 429 or 5xx,
   // or that is skipped while the endpoint's circuit is open, is kept under <storage path>/bots/retry

@@ -188,15 +188,18 @@ public class RobinServiceEndpoint extends ServiceEndpoint {
             return "{\"enabled\":false}";
         }
 
-        // For CachedThreadPool, we can get basic stats if it's a ThreadPoolExecutor
+        // A fixed number of threads, with the bot messages running and waiting bounded by threads and queueSize.
         if (botExecutor instanceof java.util.concurrent.ThreadPoolExecutor) {
             java.util.concurrent.ThreadPoolExecutor tpe = (java.util.concurrent.ThreadPoolExecutor) botExecutor;
-            return String.format("{\"enabled\":true,\"type\":\"cachedThreadPool\",\"poolSize\":%d,\"activeThreads\":%d,\"queueSize\":%d,\"taskCount\":%d,\"completedTaskCount\":%d}",
+            return String.format("{\"enabled\":true,\"type\":\"fixedThreadPool\",\"maxThreads\":%d,\"poolSize\":%d,\"activeThreads\":%d,\"queueSize\":%d,\"queueCapacity\":%d,\"taskCount\":%d,\"completedTaskCount\":%d,\"rejected\":%d}",
+                    tpe.getMaximumPoolSize(),
                     tpe.getPoolSize(),
                     tpe.getActiveCount(),
                     tpe.getQueue().size(),
+                    Config.getServer().getBots().getQueueSize(),
                     tpe.getTaskCount(),
-                    tpe.getCompletedTaskCount());
+                    tpe.getCompletedTaskCount(),
+                    Server.getBotRejections());
         }
 
         return "{\"enabled\":true,\"type\":\"unknown\"}";

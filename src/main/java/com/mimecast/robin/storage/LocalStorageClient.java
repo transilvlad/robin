@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Local storage client implementation.
@@ -91,6 +92,11 @@ public class LocalStorageClient implements StorageClient {
      */
     protected OutputStream stream = NullOutputStream.INSTANCE;
     private boolean receiptAborted;
+
+    /**
+     * Whether this message holds room reserved for its bot batch that no batch has taken over yet.
+     */
+    private boolean botSlotReserved;
 
     @Override
     public void abort() throws IOException {
@@ -194,6 +200,16 @@ public class LocalStorageClient implements StorageClient {
                         && !envelope.isBlackholed() && !envelope.hasCompleteRecipientRoutes()) {
                     throw new IOException("Managed recipient routing metadata is incomplete");
                 }
+                // Before any recipient gets the message: without room for its bots it is refused for its
+                // sender to retry, rather than accepted and left without bot processing.
+                if (envelope != null && envelope.hasBotAddresses() && Server.getBotExecutor() != null) {
+                    if (!Server.reserveBotSlot()) {
+                        log.warn("Refusing message for bot addresses: bot threads are busy and the bot queue is full");
+                        discardRejectedReceipt();
+                        return false;
+                    }
+                    botSlotReserved = true;
+                }
                 if (envelope != null && envelope.hasBotAddresses() && stream instanceof MessageBufferOutputStream bufferStream) {
                     log.debug("Forcing spill to file for bot addresses");
                     bufferStream.forceSpillToFile();
@@ -293,6 +309,11 @@ public class LocalStorageClient implements StorageClient {
         } catch (IOException e) {
             log.error("Storage unable to store the email: {}", e.getMessage());
             return false;
+        } finally {
+            if (botSlotReserved) {
+                botSlotReserved = false;
+                Server.releaseBotSlot();
+            }
         }
 
         return true;
@@ -492,6 +513,9 @@ public class LocalStorageClient implements StorageClient {
         // from this retained session so bot-specific session changes cannot leak between bots.
         String sessionUid = connection.getSession().getUID();
         Session batchSession = connection.getSession().clone();
+        // The batch takes over the room reserved for it; save() releases it if the batch is not submitted.
+        boolean slotReserved = botSlotReserved;
+        botSlotReserved = false;
         try {
             botExecutor.submit(() -> {
                 long startedAt = System.nanoTime();
@@ -565,6 +589,9 @@ public class LocalStorageClient implements StorageClient {
                         }
                     }
                     batchSession.close();
+                    if (slotReserved) {
+                        Server.releaseBotSlot();
+                    }
 
                     long durationMillis = (System.nanoTime() - startedAt) / 1_000_000;
                     log.info("Completed bot batch for session UID {}: bots={}, succeeded={}, failed={}, durationMs={}",
@@ -575,7 +602,14 @@ public class LocalStorageClient implements StorageClient {
                             durationMillis);
                 }
             });
+        } catch (RejectedExecutionException e) {
+            // Only at shutdown: the message is already accepted; skip its bots rather than fail delivery.
+            botSlotReserved = slotReserved;
+            batchSession.close();
+            log.warn("Bot processing skipped for session UID {}: {}", sessionUid, e.getMessage());
+            return;
         } catch (RuntimeException e) {
+            botSlotReserved = slotReserved;
             batchSession.close();
             throw e;
         }

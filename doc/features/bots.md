@@ -346,11 +346,21 @@ The Email Analysis Bot generates a multipart report with both `text/plain` and `
 
 ### Thread Pool
 
-Bot processing uses a cached thread pool (`Executors.newCachedThreadPool()`) to handle requests asynchronously:
+Bot processing uses a bounded thread pool to handle requests asynchronously:
 
 - **Non-blocking**: SMTP connections are not held open during bot processing
-- **Scalable**: Thread pool grows and shrinks based on demand
-- **Multiple bots**: Each bot match is processed in a separate thread
+- **Bounded**: At most `threads` messages are processed at once and `queueSize` more wait; idle threads stop after a minute
+- **One task per message**: All bots matched by one message run in turn in one task
+- **Overload**: Room for a message's bots is reserved before the message is delivered to any recipient. A message for bot addresses arriving while every thread is busy and `queueSize` messages wait is refused with a temporary failure (451), so its sender retries it; a warning is logged and the refusal is counted in `botPool.rejected` on `/health`. Other recipients of that message get it on the retry.
+- **Shutdown**: Messages still running or waiting get `shutdownGraceSeconds` to finish. After that running bots are interrupted, the waiting messages are dropped without bot processing, and their number is logged as an error.
+
+Configure the pool with the optional `threads`, `queueSize` and `shutdownGraceSeconds` values next to the `bots` list in `bots.json5`:
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `threads` | number | `8` | Threads processing bot messages. |
+| `queueSize` | number | `1000` | Bot messages allowed to wait for a thread. |
+| `shutdownGraceSeconds` | number | `30` | Seconds bot messages running or waiting at shutdown get to finish. |
 
 ### Thread Safety
 
@@ -385,12 +395,15 @@ Bot pool statistics are available via the `/health` endpoint:
 {
   "botPool": {
     "enabled": true,
-    "type": "cachedThreadPool",
+    "type": "fixedThreadPool",
+    "maxThreads": 8,
     "poolSize": 5,
     "activeThreads": 2,
     "queueSize": 0,
+    "queueCapacity": 1000,
     "taskCount": 47,
-    "completedTaskCount": 45
+    "completedTaskCount": 45,
+    "rejected": 0
   },
   "botRetry": {
     "enabled": true,
@@ -404,9 +417,12 @@ Bot pool statistics are available via the `/health` endpoint:
 **Metrics**:
 - `poolSize`: Current number of threads in the pool
 - `activeThreads`: Number of threads actively processing
+- `maxThreads`: The `threads` setting
 - `queueSize`: Number of pending bot requests
+- `queueCapacity`: The `queueSize` setting
 - `taskCount`: Total number of bot processing tasks
 - `completedTaskCount`: Number of completed tasks
+- `rejected`: Messages for bot addresses refused since startup because bot processing was full
 - `botRetry.pending`: Report endpoint requests waiting to be retried
 - `botRetry.dead`: Report endpoint requests given up, kept under `<storage path>/bots/dead`
 - `botRetry.oldestPendingEpochSeconds`: First failure time of the oldest waiting request, or `null`

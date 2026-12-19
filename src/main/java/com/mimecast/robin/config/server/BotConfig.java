@@ -87,6 +87,53 @@ public class BotConfig extends BasicConfig {
     }
 
     /**
+     * Default number of threads processing bot messages.
+     */
+    public static final int DEFAULT_THREADS = 8;
+
+    /**
+     * Default number of bot messages allowed to wait for a thread.
+     */
+    public static final int DEFAULT_QUEUE_SIZE = 1000;
+
+    /**
+     * Gets the number of threads processing bot messages.
+     *
+     * @return Thread count, at least one.
+     */
+    public int getThreads() {
+        return getMap() == null ? DEFAULT_THREADS
+                : Math.max(1, Math.toIntExact(getLongProperty("threads", (long) DEFAULT_THREADS)));
+    }
+
+    /**
+     * Gets the number of bot messages allowed to wait for a thread.
+     * <p>Messages for bot addresses arriving while the queue is full are refused with a temporary failure.
+     *
+     * @return Queue size, at least one.
+     */
+    public int getQueueSize() {
+        return getMap() == null ? DEFAULT_QUEUE_SIZE
+                : Math.max(1, Math.toIntExact(getLongProperty("queueSize", (long) DEFAULT_QUEUE_SIZE)));
+    }
+
+    /**
+     * Default number of seconds bot messages still running or waiting at shutdown are given to finish.
+     */
+    public static final int DEFAULT_SHUTDOWN_GRACE_SECONDS = 30;
+
+    /**
+     * Gets the number of seconds bot messages still running or waiting at shutdown are given to finish.
+     *
+     * @return Seconds, at least zero.
+     */
+    public int getShutdownGraceSeconds() {
+        return getMap() == null ? DEFAULT_SHUTDOWN_GRACE_SECONDS
+                : Math.max(0, Math.toIntExact(getLongProperty("shutdownGraceSeconds",
+                (long) DEFAULT_SHUTDOWN_GRACE_SECONDS)));
+    }
+
+    /**
      * Gets the retry configuration for report bot endpoint delivery.
      *
      * @return BotRetryConfig instance, with defaults when no {@code retry} object is set.

@@ -98,5 +98,10 @@
       authValue: "",
       headers: {}
     }
-  ]
+  ],
+
+  // Threads processing bot messages, and how many messages may wait for one.
+  threads: 8,
+  queueSize: 1000,
+  shutdownGraceSeconds: 30
 }
