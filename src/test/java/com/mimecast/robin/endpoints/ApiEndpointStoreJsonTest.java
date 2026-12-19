@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -75,6 +76,7 @@ class ApiEndpointStoreJsonTest {
         Files.writeString(testRoot.resolve("inbox/test.eml"), "Subject: API Test\n\nHello JSON", StandardCharsets.UTF_8);
         Files.writeString(testRoot.resolve("ignore.txt"), "ignore", StandardCharsets.UTF_8);
         Files.writeString(testRoot.resolve("inbox/tag+one.eml"), "Subject: Plus\n\nHello", StandardCharsets.UTF_8);
+        Files.write(testRoot.resolve("inbox/latin.eml"), "Subject: Caf\u00e9\n\nH\u00e9".getBytes(StandardCharsets.ISO_8859_1));
     }
 
     @AfterAll
@@ -147,6 +149,22 @@ class ApiEndpointStoreJsonTest {
 
         assertEquals(200, response.statusCode(), response.body());
         assertEquals("tag+one.eml", gson.fromJson(response.body(), Map.class).get("name"));
+    }
+
+    @Test
+    void testStoreEmlJsonThatIsNotUtf8() throws Exception {
+        HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/store/api-store-json-test/inbox/latin.eml"))
+                .header("Accept", "application/json")
+                .GET()
+                .build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, response.statusCode(), response.body());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> map = gson.fromJson(response.body(), Map.class);
+        assertEquals("base64", map.get("contentEncoding"));
+        assertArrayEquals(Files.readAllBytes(testRoot.resolve("inbox/latin.eml")),
+                java.util.Base64.getDecoder().decode((String) map.get("content")));
     }
 
     @Test

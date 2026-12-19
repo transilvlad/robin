@@ -507,7 +507,8 @@ Endpoints
     - **Individual .eml files**: `text/plain; charset=utf-8` - Raw email content
     - **If `Accept: application/json` is sent**:
       - Directories return JSON (`path`, `items`)
-      - `.eml` files return JSON (`path`, `name`, `size`, `content`)
+      - `.eml` files return JSON (`path`, `name`, `size`, `content`); a message that is not UTF-8 has its `content`
+        base64 encoded and `contentEncoding: "base64"` added
   - Only `.eml` files are served; other file types return 404
   - Empty directories (containing no `.eml` files recursively) are not shown
   - Directory traversal protection prevents access outside the storage path

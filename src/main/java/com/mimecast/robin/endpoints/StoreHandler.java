@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -474,10 +475,15 @@ public class StoreHandler implements ApiHandler {
             response.put("path", "/store/" + decodedPath);
             response.put("name", target.getFileName().toString());
             response.put("size", Files.size(target));
-            // Read once and refused when not UTF-8, as Files.readString does, so the references are checked
-            // against the very bytes served.
+            // Read once, so the references are checked against the very bytes served. A message that is not
+            // UTF-8, as 8-bit mail in another charset may be, is served base64 encoded so no byte is lost.
             byte[] content = Files.readAllBytes(target);
-            response.put("content", StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString());
+            try {
+                response.put("content", StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString());
+            } catch (CharacterCodingException e) {
+                response.put("content", Base64.getEncoder().encodeToString(content));
+                response.put("contentEncoding", "base64");
+            }
             Map<String, Object> scannerMetadata = scannerMetadata(decodedPath, target, content);
             if (!scannerMetadata.isEmpty()) {
                 response.put("scanner_metadata", scannerMetadata);
