@@ -412,8 +412,23 @@ nginx mail proxy serves IMAPS, authenticating logins through Robin. See
 ## Services
 
 Every service is named `suite-<component>` (container and Compose service) and
-is reached on the `suite` network by its role alias. Other applications that
-join the suite, such as Robin Admin, use the role aliases.
+is reached by its role alias. Other applications that join the suite, such as
+Robin Admin and its modules, use the role aliases on the shared `suite` network.
+Services without authentication sit on narrower networks:
+
+| Network | Members | Why |
+|---------|---------|-----|
+| `suite` | Robin, PostgreSQL, Roundcube, Dovecot or the IMAP proxy, Robin Admin, modules | Shared application network |
+| `suite-scan` | Robin, Robin Admin's server, Rspamd, ClamAV, Redis | Rspamd's scanning worker DKIM-signs for any supplied authenticated user and clamd obeys `SHUTDOWN` |
+| `suite-mailbox` (Cyrus only) | Robin, the IMAP proxy, Cyrus | Cyrus pre-authorizes every LMTP client and accepts plaintext IMAP logins |
+
+Neither narrower network is `internal`: Rspamd needs DNS, FreshClam downloads
+signatures and the IMAP proxy publishes port 993. Docker still keeps traffic
+between different bridge networks apart. A module that needs clamd or Redis
+must explicitly join `suite-scan`; treat that as granting it the DKIM signer.
+With the Dovecot backend, Dovecot stays on `suite` because Roundcube and IMAP
+modules reach it directly, so its LMTP listener remains reachable from `suite`
+members; Cyrus is the isolated backend.
 
 | Service | Container | Role alias | Host ports | Purpose |
 |---------|-----------|------------|------------|---------|
@@ -445,8 +460,8 @@ Rspamd controller `11334`. The API examples below require this overlay.
 The demo APIs have no application authentication; the production overlay requires
 the shared Robin/Admin Basic credential described above. These APIs can expose
 resolved secrets and perform administrative actions. Treat membership of the
-shared `suite` network as privileged; do not attach untrusted containers or proxy
-these APIs publicly. Validate authenticated Admin reload against the selected
+shared `suite` network as privileged, and of `suite-scan` and `suite-mailbox`
+even more so; do not attach untrusted containers or proxy these APIs publicly. Validate authenticated Admin reload against the selected
 Admin release before production acceptance.
 
 ### Certificates and mail policy

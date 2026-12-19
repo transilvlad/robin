@@ -87,7 +87,7 @@ services:
     volumes:
       - redis-data:/data
     networks:
-      suite:
+      suite-scan:
         aliases:
           - redis-backend
     healthcheck:
@@ -107,7 +107,7 @@ services:
       # Named volume: signature updates rewrite several hundred megabytes.
       - clamav-data:/var/lib/clamav
     networks:
-      suite:
+      suite-scan:
         aliases:
           - antivirus-backend
     healthcheck:
@@ -131,7 +131,7 @@ services:
       suite-redis:
         condition: service_healthy
     networks:
-      suite:
+      suite-scan:
         aliases:
           - spam-backend
     # Ask the scanning worker Robin uses, not just the configuration: a valid
@@ -241,6 +241,7 @@ services:
       suite:
         aliases:
           - mta-backend
+      suite-scan: {}
 
   # Roundcube webmail for user access.
   suite-roundcube:
@@ -277,6 +278,14 @@ services:
 networks:
   suite:
     name: suite
+    driver: bridge
+  # Scanners and their state. Rspamd's scanning worker (which DKIM-signs for a
+  # supplied authenticated user) and clamd (which obeys SHUTDOWN) have no
+  # authentication, so only Robin and Robin Admin join this network; webmail,
+  # the Admin gateway/agent and modules on `suite` cannot reach them. Not
+  # internal: Rspamd resolves DNS and FreshClam downloads signatures.
+  suite-scan:
+    name: suite-scan
     driver: bridge
 
 volumes:

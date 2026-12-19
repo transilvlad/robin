@@ -59,8 +59,13 @@ Robin MTA ─────────────LMTP 24────────
   to `/var/lib/cyrus/config/stats/report.txt`. Robin Admin's suite agent reads
   them, together with active sessions and quotas, for the Cyrus fleet service.
 - **Administration.** Cyrus has a `cyrus` admin account whose password is the
-  `secrets/cyrus_admin_password` file created by `init-secrets.sh`. It is only
-  used inside the suite network, for example by Robin Admin and migrations.
+  `secrets/cyrus_admin_password` file created by `init-secrets.sh`. It is used
+  inside the Cyrus container by Robin Admin's agent and by the mailbox
+  migration's imapsync over the private `suite-mailbox` network.
+- **Network.** Cyrus joins only `suite-mailbox`, shared with Robin and the IMAP
+  proxy: its LMTP listener accepts every client without authentication
+  (`lmtpd -a`) and its IMAP listener accepts plaintext logins. Webmail, Robin
+  Admin and modules reach IMAP only through the proxy on `suite`.
 
 The proxy authentication endpoint is enabled in `.suite/cfg/dovecot.json5`
 (`proxyAuth`) for new installations. The PostgreSQL configuration store is

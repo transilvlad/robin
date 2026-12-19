@@ -875,6 +875,19 @@ docker compose --project-directory .suite up -d
 
 Verify the databases and mail flow before deleting the old folders.
 
+## Private scanner and mailbox networks
+
+Rspamd, ClamAV, their replicas and Redis join only the `suite-scan` network,
+shared with Robin and Robin Admin's server; Cyrus joins only `suite-mailbox`,
+shared with Robin and the IMAP proxy. The normal `up -d` creates both networks and recreates the
+affected containers; no data moves. Before upgrading, check what else is
+attached to `suite` (`docker network inspect suite`). A separately deployed
+module that uses `antivirus-backend`, `spam-backend` or `redis-backend` must
+join `suite-scan` explicitly as an external network, and any tool that connects
+to Cyrus directly must join `suite-mailbox`; otherwise it loses access. Robin
+Admin's server joins `suite-scan` through `docker-compose.override.yaml`, so
+keep that file in the deployment's Compose file list.
+
 ## Existing demo installation: explicit migration
 
 New-database initialization scripts run **only on an empty PostgreSQL data

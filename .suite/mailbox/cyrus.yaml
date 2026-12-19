@@ -22,8 +22,10 @@ services:
       - ../../log/cyrus:/var/log
     secrets:
       - cyrus_admin_password
+    # LMTP pre-authorizes every client (lmtpd -a) and IMAP accepts plaintext
+    # logins: only Robin and the IMAP proxy may connect.
     networks:
-      suite:
+      suite-mailbox:
         aliases:
           - lmtp-backend
           - mailbox-backend
@@ -57,6 +59,7 @@ services:
       suite:
         aliases:
           - imap-backend
+      suite-mailbox: {}
     healthcheck:
       test: ["CMD", "nc", "-z", "127.0.0.1", "993"]
       interval: 10s
@@ -67,11 +70,22 @@ services:
     depends_on:
       suite-cyrus:
         condition: service_healthy
+    networks:
+      suite-mailbox:
+        aliases:
+          - mta-backend
 
   suite-roundcube:
     depends_on:
       suite-imap-proxy:
         condition: service_healthy
+
+networks:
+  # Cyrus with its only clients: Robin (LMTP delivery, login callbacks) and the
+  # IMAP proxy. Not internal, so the proxy can still publish port 993.
+  suite-mailbox:
+    name: suite-mailbox
+    driver: bridge
 
 volumes:
   cyrus-data:

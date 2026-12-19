@@ -21,6 +21,9 @@ services:
       # samples and DKIM keys).
       - rspamd-store:/mnt/rspamd/store
       - ../log/robin:/mnt/logs/robin:ro
+    # Admin reads Redis and drives ClamAV and Rspamd (scan lab, controller).
+    networks:
+      suite-scan: {}
 
   suite-admin-agent:
     environment:

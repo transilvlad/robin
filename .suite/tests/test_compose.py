@@ -413,7 +413,8 @@ class ComposeModelTest(unittest.TestCase):
                                 "logging"):
                         self.assertEqual(source.get(key), copy_.get(key), f"{replica} {key}")
                     self.assertEqual(replica, copy_["container_name"])
-                    self.assertIn(alias, copy_["networks"]["suite"]["aliases"])
+                    self.assertIn(alias, copy_["networks"]["suite-scan"]["aliases"])
+                    self.assertNotIn("suite", copy_["networks"])
                     mounts = {mount["target"]: mount for mount in source["volumes"]}
                     copies = {mount["target"]: mount for mount in copy_["volumes"]}
                     self.assertEqual(set(mounts), set(copies))
@@ -484,12 +485,12 @@ class ProductionHardeningModelTest(unittest.TestCase):
         cls.models = {}
         for backend in ("dovecot", "cyrus"):
             with DockerFixture() as fixture:
-                cls.models[backend] = production_model(fixture, backend)["services"]
+                cls.models[backend] = production_model(fixture, backend)
 
     def each_backend(self):
-        for backend, services in self.models.items():
+        for backend, model in self.models.items():
             with self.subTest(backend=backend):
-                yield backend, services
+                yield backend, model["services"]
 
     def test_rspamd_health_probes_the_scanning_worker_not_only_its_configuration(self):
         for _, services in self.each_backend():
@@ -506,6 +507,35 @@ class ProductionHardeningModelTest(unittest.TestCase):
             # Signature age stays visible on ClamAV's own health.
             self.assertIn("/usr/local/bin/suite-clamav-healthcheck.sh",
                           services["suite-clamav"]["healthcheck"]["test"])
+
+    def test_unauthenticated_scanners_and_cyrus_delivery_are_off_the_shared_network(self):
+        # Rspamd's scanning worker signs DKIM for a supplied User, clamd accepts
+        # SHUTDOWN and Cyrus pre-authorizes LMTP: none may share Roundcube's,
+        # Admin's or modules' network.
+        for backend, services in self.each_backend():
+            networks = self.models[backend]["networks"]
+            self.assertEqual("suite-scan", networks["suite-scan"]["name"])
+            self.assertFalse(networks["suite-scan"].get("internal"), "Rspamd needs DNS; FreshClam updates")
+            for name in ("suite-rspamd", "suite-clamav", "suite-redis"):
+                self.assertEqual({"suite-scan"}, set(services[name]["networks"]), name)
+            self.assertEqual(["spam-backend"], services["suite-rspamd"]["networks"]["suite-scan"]["aliases"])
+            self.assertEqual(["antivirus-backend"],
+                             services["suite-clamav"]["networks"]["suite-scan"]["aliases"])
+            self.assertEqual(["redis-backend"], services["suite-redis"]["networks"]["suite-scan"]["aliases"])
+            for name in ("suite-robin", "suite-admin"):
+                self.assertIn("suite-scan", services[name]["networks"], name)
+            for name in ("suite-roundcube", "suite-admin-gateway", "suite-admin-agent", "suite-postgres"):
+                self.assertNotIn("suite-scan", services[name].get("networks", {}), name)
+            if backend == "cyrus":
+                self.assertEqual("suite-mailbox", networks["suite-mailbox"]["name"])
+                cyrus = services["suite-cyrus"]["networks"]
+                self.assertEqual({"suite-mailbox"}, set(cyrus))
+                self.assertEqual({"lmtp-backend", "mailbox-backend"},
+                                 set(cyrus["suite-mailbox"]["aliases"]))
+                self.assertEqual({"suite", "suite-mailbox"}, set(services["suite-imap-proxy"]["networks"]))
+                self.assertEqual(["mta-backend"], services["suite-robin"]["networks"]["suite-mailbox"]["aliases"])
+                for name in ("suite-roundcube", "suite-admin", "suite-postgres"):
+                    self.assertNotIn("suite-mailbox", services[name].get("networks", {}), name)
 
 
 class InitSuiteTest(unittest.TestCase):

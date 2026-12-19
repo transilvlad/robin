@@ -42,12 +42,17 @@ services:
     secrets:
       - migration_master_password
       - cyrus_admin_password
+    # The source Dovecot is on suite; Cyrus is only on suite-mailbox.
     networks:
       - suite
+      - suite-mailbox
 
 networks:
   suite:
     name: suite
+    external: true
+  suite-mailbox:
+    name: suite-mailbox
     external: true
 
 secrets:
