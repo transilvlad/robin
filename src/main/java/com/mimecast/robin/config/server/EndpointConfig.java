@@ -116,6 +116,17 @@ public class EndpointConfig extends BasicConfig {
     }
 
     /**
+     * Checks if authentication is asked for but has nothing to check against: an authType other than none is set
+     * and authValue is blank, as when a secret it names did not resolve.
+     * <p>An endpoint so configured would otherwise serve everyone without authentication.
+     *
+     * @return True if authType is set to other than none and authValue is blank.
+     */
+    public boolean isAuthValueMissing() {
+        return hasProperty("authType") && !"none".equalsIgnoreCase(getAuthType()) && getAuthValue().isBlank();
+    }
+
+    /**
      * Checks if authentication is enabled.
      *
      * @return True if authentication is enabled, false otherwise.

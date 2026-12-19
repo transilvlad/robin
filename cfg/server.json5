@@ -251,6 +251,7 @@
     // Authentication value.
     // For basic: "username:password"
     // For bearer: "token"
+    // With basic or bearer, a blank value (such as a secret that did not resolve) stops the endpoint from starting.
     authValue: "",
 
     // IP addresses or CIDR blocks allowed without authentication.
@@ -282,6 +283,7 @@
     // Authentication value.
     // For basic: "username:password"
     // For bearer: "token"
+    // With basic or bearer, a blank value (such as a secret that did not resolve) stops the endpoint from starting.
     authValue: "",
 
     // IP addresses or CIDR blocks allowed without authentication.

@@ -219,11 +219,12 @@ public class Server extends Foundation {
         try {
             RobinServiceEndpoint serviceEndpoint = new RobinServiceEndpoint();
             serviceEndpoint.start(Config.getServer().getService());
-            SmtpMetrics.initialize();
-            QueueMetrics.initialize();
         } catch (IOException e) {
             log.error("Unable to start monitoring endpoint: {}", e.getMessage());
         }
+        // The endpoint registers the metric registries before it may be refused, so metrics are kept either way.
+        SmtpMetrics.initialize();
+        QueueMetrics.initialize();
 
         // Start the metrics remote write cron if configured.
         try {

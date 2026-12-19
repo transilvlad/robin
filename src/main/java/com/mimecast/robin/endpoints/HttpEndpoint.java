@@ -73,6 +73,22 @@ public abstract class HttpEndpoint {
     public abstract void start(EndpointConfig config) throws IOException;
 
     /**
+     * Sets up authentication and request checks from an endpoint configuration.
+     *
+     * @param config Endpoint configuration.
+     * @param name   Endpoint name, used as the authentication realm and in logs.
+     * @throws IOException If authentication is asked for without an authValue, so the endpoint must not start.
+     */
+    protected void configure(EndpointConfig config, String name) throws IOException {
+        if (config.isAuthValueMissing()) {
+            log.error("{} not started: authType is {} but authValue is blank", name, config.getAuthType());
+            throw new IOException(name + " authType is " + config.getAuthType() + " but authValue is blank");
+        }
+        this.auth = new HttpAuth(config, name);
+        this.guard = new RequestGuard(config.getMaxRequestBytes());
+    }
+
+    /**
      * Creates the HTTP server with the default worker pool.
      *
      * @param port Port to listen on.

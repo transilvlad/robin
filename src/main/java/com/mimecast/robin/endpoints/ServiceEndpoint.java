@@ -64,13 +64,13 @@ public class ServiceEndpoint extends HttpEndpoint {
      * @throws IOException If an I/O error occurs during server startup.
      */
     public void start(EndpointConfig config) throws IOException {
-        this.auth = new HttpAuth(config, "Service Endpoint");
-        this.guard = new RequestGuard(config.getMaxRequestBytes());
-
+        // Metrics are recorded, and pushed where configured, even when the endpoint is refused.
         prometheusRegistry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
         graphiteRegistry = getGraphiteMeterRegistry();
         MetricsRegistry.register(prometheusRegistry, graphiteRegistry);
         bindJvmMetrics();
+
+        configure(config, "Service Endpoint");
 
         int metricsPort = config.getPort(8080);
         server = createServer(metricsPort, config.getThreads(), config.getQueue());

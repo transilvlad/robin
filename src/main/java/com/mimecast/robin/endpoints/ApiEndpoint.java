@@ -47,8 +47,7 @@ public class ApiEndpoint extends HttpEndpoint {
     @Override
     public void start(EndpointConfig config) throws IOException {
         // Initialize authentication handler.
-        this.auth = new HttpAuth(config, "API");
-        this.guard = new RequestGuard(config.getMaxRequestBytes());
+        configure(config, "API");
 
         // Get storage path override from config.
         String configuredStoragePath = config.getStringProperty("storagePath");

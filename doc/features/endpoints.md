@@ -43,9 +43,12 @@ Make use of magic to load secrets, see [Secrets, magic and Local Secrets File](s
 
 ### Authentication Types
 
-- **none**: No authentication required (default if `authValue` is empty).
+- **none**: No authentication required (default if `authValue` is empty and `authType` is not set).
 - **basic**: HTTP Basic Authentication using username:password format.
 - **bearer**: HTTP Bearer Token Authentication using a token string.
+
+When `authType` is set to `basic` or `bearer` and `authValue` is blank, for example because a secret it names did not
+resolve, the endpoint logs an error and does not start rather than serve requests without authentication.
 
 ### IP Allow List
 
@@ -352,9 +355,12 @@ Make use of magic to load secrets, see [Secrets, magic and Local Secrets File](s
 
 ### Authentication Types
 
-- **none**: No authentication required (default if `authValue` is empty).
+- **none**: No authentication required (default if `authValue` is empty and `authType` is not set).
 - **basic**: HTTP Basic Authentication using username:password format.
 - **bearer**: HTTP Bearer Token Authentication using a token string.
+
+When `authType` is set to `basic` or `bearer` and `authValue` is blank, for example because a secret it names did not
+resolve, the endpoint logs an error and does not start rather than serve requests without authentication.
 
 ### IP Allow List
 
