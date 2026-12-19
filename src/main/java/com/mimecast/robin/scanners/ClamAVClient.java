@@ -385,7 +385,7 @@ public class ClamAVClient {
     private ScanResult scanOnce(InputStream inputStream, InetAddress[] addresses, long deadlineNanos,
                                 InetSocketAddress dropped) throws IOException {
         try (Socket socket = connect(addresses, deadlineNanos, dropped)) {
-            long connected = System.nanoTime();
+            long allowed = remainingMillis(deadlineNanos);
             AtomicBoolean expired = new AtomicBoolean();
             var deadline = SCAN_TIMEOUTS.schedule(() -> {
                 expired.set(true);
@@ -394,7 +394,7 @@ public class ClamAVClient {
                 } catch (IOException e) {
                     log.error("Unable to close timed-out ClamAV socket: {}", e.getMessage());
                 }
-            }, Math.max(1, remainingMillis(deadlineNanos)), TimeUnit.MILLISECONDS);
+            }, Math.max(1, allowed), TimeUnit.MILLISECONDS);
             try {
                 socket.setSoTimeout(timeoutMillis);
                 DataOutputStream output = new DataOutputStream(socket.getOutputStream());
@@ -442,7 +442,7 @@ public class ClamAVClient {
             } catch (IOException e) {
                 InetSocketAddress address = (InetSocketAddress) socket.getRemoteSocketAddress();
                 if (expired.get() || e instanceof SocketTimeoutException) {
-                    timedOut(address, connected, addresses.length);
+                    timedOut(address, allowed, addresses.length);
                 } else if (e instanceof SocketException || e instanceof EOFException) {
                     throw new ScanDropped(address, e);
                 }
@@ -490,14 +490,14 @@ public class ClamAVClient {
             }
             InetSocketAddress address = order.get(i);
             Socket socket = new Socket();
-            long start = System.nanoTime();
+            int connectTimeout = (int) Math.max(1, remaining / (order.size() - i));
             try {
-                socket.connect(address, (int) Math.max(1, remaining / (order.size() - i)));
+                socket.connect(address, connectTimeout);
                 return socket;
             } catch (IOException e) {
                 socket.close();
                 if (e instanceof SocketTimeoutException) {
-                    timedOut(address, start, order.size());
+                    timedOut(address, connectTimeout, order.size());
                 }
                 if (FAILURE_LOG.due("ClamAV " + address + " refused")) {
                     log.warn("ClamAV at {} did not accept the connection: {}", address, e.getMessage());
@@ -535,14 +535,14 @@ public class ClamAVClient {
     /**
      * Marks an address whose connection or scan timed out, so it is tried last for a minute, when it had at least
      * half an equal share of the scan's timeout. One that ran out of the time other addresses left it, as the
-     * second scan of content another daemon dropped late does, is not to blame.
+     * second scan of content another daemon dropped late does, is not to blame, however late a busy host notices.
      *
-     * @param address   Address and port.
-     * @param since     {@link System#nanoTime()} the address got the connection or scan.
-     * @param addresses Number of addresses of the host name.
+     * @param address       Address and port.
+     * @param allowedMillis Time the address was given for the connection or scan.
+     * @param addresses     Number of addresses of the host name.
      */
-    private void timedOut(InetSocketAddress address, long since, int addresses) {
-        if (System.nanoTime() - since >= TimeUnit.MILLISECONDS.toNanos(timeoutMillis) / (2L * addresses)) {
+    private void timedOut(InetSocketAddress address, long allowedMillis, int addresses) {
+        if (allowedMillis >= timeoutMillis / (2L * addresses)) {
             addressOrder.failed(address);
         }
     }
