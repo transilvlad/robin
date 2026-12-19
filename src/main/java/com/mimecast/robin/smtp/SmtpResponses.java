@@ -152,6 +152,16 @@ public final class SmtpResponses {
     public static final String BARE_LINE_ENDING_DOT_554 = "554 5.6.0 Bare CR or LF next to a lone dot line";
 
     /**
+     * 554 Message line too long.
+     */
+    public static final String LINE_TOO_LONG_554 = "554 5.6.0 Message line too long";
+
+    /**
+     * 500 Command line too long.
+     */
+    public static final String LINE_TOO_LONG_500 = "500 5.5.2 Line too long";
+
+    /**
      * 500 Syntax error.
      */
     public static final String SYNTAX_ERROR_500 = "500 Syntax error";

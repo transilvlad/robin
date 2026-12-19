@@ -9,6 +9,7 @@ import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.scanners.rbl.RblChecker;
 import com.mimecast.robin.scanners.rbl.RblResult;
 import com.mimecast.robin.smtp.connection.Connection;
+import com.mimecast.robin.smtp.connection.SmtpProtocolException;
 import com.mimecast.robin.smtp.extension.Extension;
 import com.mimecast.robin.smtp.extension.server.ServerData;
 import com.mimecast.robin.smtp.extension.server.ServerMail;
@@ -196,7 +197,7 @@ public class EmailReceipt implements Runnable {
 
             Verb verb;
             for (int i = 0; i < config.getTransactionsLimit(); i++) {
-                String read = connection.read().trim();
+                String read = connection.readCommand().trim();
                 if (read.isEmpty()) {
                     log.debug("Read empty, breaking.");
                     transactionLimitReached = false;
@@ -256,6 +257,8 @@ public class EmailReceipt implements Runnable {
             if (transactionLimitReached) {
                 connection.getSmtpAuditContext().setTerminationReason("transaction_limit");
             }
+        } catch (SmtpProtocolException e) {
+            refuse(e);
         } catch (Exception e) {
             SmtpMetrics.incrementEmailReceiptException(e.getClass().getSimpleName());
             connection.getSmtpAuditContext().setException(e);
@@ -270,6 +273,21 @@ public class EmailReceipt implements Runnable {
             }
             connection.close();
             Session.clearLogContext();
+        }
+    }
+
+    /**
+     * Replies to client input that cannot be framed safely; the connection is closed after.
+     *
+     * @param e SmtpProtocolException instance.
+     */
+    private void refuse(SmtpProtocolException e) {
+        log.warn("Closing connection: {}", e.getMessage());
+        connection.getSmtpAuditContext().setTerminationReason("protocol_error");
+        try {
+            connection.write(e.getResponse());
+        } catch (IOException writeFailure) {
+            // Already logged by the write.
         }
     }
 

@@ -68,6 +68,17 @@ no message behind. A message that arrived by BDAT is not checked this way, so a
 message Robin relays with DATA has such a lone dot doubled, as a dot at a line
 start is, and no server on its way ends the message there.
 
+Lines are read with fixed bounds, line ending included:
+
+| Input | Limit | Over the limit |
+|-------|-------|----------------|
+| Command and AUTH response lines | 12288 octets (RFC 4954) | `500 5.5.2 Line too long`, connection closed |
+| DATA lines | 65536 octets | `554 5.6.0 Message line too long`, connection closed |
+| Replies read from a remote server | 65536 octets and 100 lines | Delivery attempt fails as a temporary error |
+
+Each command is read as one line: a dash after its first three characters does
+not join it to the next line. Logged lines are abbreviated to 1024 characters.
+
 SMTP authentication audit
 -------------------------
 Accepted server-side SMTP AUTH emits an INFO record through

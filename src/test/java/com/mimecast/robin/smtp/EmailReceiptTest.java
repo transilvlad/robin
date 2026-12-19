@@ -4,6 +4,7 @@ import com.mimecast.robin.config.server.RblConfig;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.scanners.rbl.RblResult;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.connection.SmtpFoundation;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -380,6 +381,18 @@ class EmailReceiptTest {
         assertFalse(connection.getOutput().contains("250 2.0.0 Received OK"), connection.getOutput());
         assertFalse(connection.getOutput().contains("221 "), "Nothing after the refused message is read");
         assertEquals(0, connection.getSmtpAuditContext().getAcceptedMessages());
+        assertEquals("protocol_error", connection.getSmtpAuditContext().getTerminationReason());
+    }
+
+    @Test
+    void commandLineOverTheLimitIsRefusedAndTheConnectionClosed() {
+        ConnectionMock connection = getConnection(new StringBuilder("EHLO example.com\r\n" +
+                "NOOP " + "x".repeat(SmtpFoundation.COMMAND_LINE_LIMIT) + "\r\n" +
+                "QUIT\r\n"));
+
+        new EmailReceipt(connection).run();
+
+        assertTrue(connection.getOutput().endsWith(SmtpResponses.LINE_TOO_LONG_500 + "\r\n"), connection.getOutput());
         assertEquals("protocol_error", connection.getSmtpAuditContext().getTerminationReason());
     }
 

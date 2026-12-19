@@ -171,7 +171,7 @@ public class ServerAuth extends ServerProcessor {
         if (verb.getCount() == 2) {
             connection.write(SmtpResponses.AUTH_PAYLOAD_334); // Payload:
 
-            auth = connection.read();
+            auth = connection.readCommand();
             if (Extensions.isExtension(auth)) return false;
         } else if (verb.getCount() == 3) {
             auth = verb.getPart(2);
@@ -206,17 +206,17 @@ public class ServerAuth extends ServerProcessor {
             if (Extensions.isExtension(user)) return; // Failsafe to catch unexpected commands.
             connection.write(SmtpResponses.AUTH_PASSWORD_334); // Password:
 
-            pass = connection.read();
+            pass = connection.readCommand();
             pass = new String(Base64.decodeBase64(pass));
             if (Extensions.isExtension(pass)) return; // Failsafe to catch unexpected commands.
         } else {
             connection.write(SmtpResponses.AUTH_USERNAME_334); // Username:
-            user = connection.read();
+            user = connection.readCommand();
             user = new String(Base64.decodeBase64(user));
             if (Extensions.isExtension(user)) return; // Failsafe to catch unexpected commands.
 
             connection.write(SmtpResponses.AUTH_PASSWORD_334); // Password:
-            pass = connection.read();
+            pass = connection.readCommand();
             pass = new String(Base64.decodeBase64(pass));
             if (Extensions.isExtension(pass)) return; // Failsafe to catch unexpected commands.
         }

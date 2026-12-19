@@ -49,6 +49,34 @@ public abstract class SmtpFoundation {
     public static final int EXTENDEDTIMEOUT = 120000;
 
     /**
+     * Longest command line the server reads, line ending included.
+     * <p>RFC 4954 allows an AUTH command line or response of 12288 octets; other commands
+     * are held to the same bound rather than the 512 octets of RFC 5321 4.5.3.1.4.
+     */
+    public static final int COMMAND_LINE_LIMIT = 12288;
+
+    /**
+     * Longest DATA line the server reads, line ending included.
+     * <p>Lenient beyond the 1000 octets of RFC 5321 4.5.3.1.6, but bounded.
+     */
+    public static final int DATA_LINE_LIMIT = 65536;
+
+    /**
+     * Most bytes in one reply read from a remote server.
+     */
+    public static final int REPLY_SIZE_LIMIT = 65536;
+
+    /**
+     * Most lines in one reply read from a remote server.
+     */
+    public static final int REPLY_LINES_LIMIT = 100;
+
+    /**
+     * Longest logged line, longer ones are abbreviated.
+     */
+    private static final int LOG_LINE_LIMIT = 1024;
+
+    /**
      * Socket instance.
      */
     Socket socket;
@@ -189,10 +217,18 @@ public abstract class SmtpFoundation {
 
         try {
             byte[] read;
-            while ((read = inc.readLine()) != null) {
+            int size = 0;
+            int lines = 0;
+            // A hostile server must not make the reply grow without bound.
+            while ((read = readLine(REPLY_SIZE_LIMIT - size, null)) != null) {
+                size += read.length;
+                if (++lines > REPLY_LINES_LIMIT) {
+                    throw new SmtpException("Reply has more than " + REPLY_LINES_LIMIT + " lines");
+                }
+
                 // Decode the line once instead of three times.
                 String line = new String(read, UTF_8);
-                log.info("<< {}", StringUtils.stripEnd(line, null));
+                log.info("<< {}", logLine(line));
 
                 if (expectedCode.length() == 3) {
                     receivedCode = line.trim().substring(0, expectedCode.length());
@@ -217,6 +253,59 @@ public abstract class SmtpFoundation {
         }
 
         return received.toString();
+    }
+
+    /**
+     * Read one command line from the client.
+     * <p>Unlike {@link #read()}, a line with a dash after its first three characters is not
+     * joined with the next one: continuation lines belong to replies, not commands.
+     *
+     * @return Line read, or empty string at end of stream.
+     * @throws SmtpProtocolException Line longer than {@link #COMMAND_LINE_LIMIT}.
+     * @throws IOException           Unable to communicate.
+     */
+    public String readCommand() throws IOException {
+        try {
+            byte[] read = readLine(COMMAND_LINE_LIMIT, SmtpResponses.LINE_TOO_LONG_500);
+            if (read == null) {
+                return "";
+            }
+
+            String line = new String(read, UTF_8);
+            log.info("<< {}", logLine(line));
+            return line;
+        } catch (IOException e) {
+            log.info("Error reading: {}", e.getMessage());
+            throw e;
+        }
+    }
+
+    /**
+     * Read one line of at most the given length, line ending included.
+     *
+     * @param limit    Maximum line length.
+     * @param response SMTP reply to send for a longer line, or null when reading replies.
+     * @return Byte array, or null at end of stream.
+     * @throws SmtpException Line longer than the limit.
+     * @throws IOException   Unable to communicate.
+     */
+    private byte[] readLine(int limit, String response) throws IOException {
+        byte[] line = inc.readLine(limit + 1);
+        if (line != null && line.length > limit) {
+            throw response != null ? new SmtpProtocolException(response)
+                    : new SmtpException("Reply longer than " + REPLY_SIZE_LIMIT + " bytes");
+        }
+        return line;
+    }
+
+    /**
+     * Abbreviates a line for logging.
+     *
+     * @param line Line read.
+     * @return Line without line ending, abbreviated to {@link #LOG_LINE_LIMIT} characters.
+     */
+    private static String logLine(String line) {
+        return StringUtils.abbreviate(StringUtils.stripEnd(line, null), LOG_LINE_LIMIT);
     }
 
     /**
@@ -278,7 +367,7 @@ public abstract class SmtpFoundation {
             byte[] read;
             byte[] eol = new byte[0];
             int totalLength = 0;
-            while ((read = inc.readLine()) != null) {
+            while ((read = readLine(DATA_LINE_LIMIT, SmtpResponses.LINE_TOO_LONG_554)) != null) {
                 totalLength += read.length;
 
                 if (totalLength > emailSizeLimit) {

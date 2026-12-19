@@ -124,8 +124,22 @@ public class LineInputStream extends PushbackInputStream {
      * @return Byte array.
      * @throws IOException Unable to read.
      */
-    @SuppressWarnings({"squid:S1168", "squid:S135"})
     public byte[] readLine() throws IOException {
+        return readLine(Integer.MAX_VALUE);
+    }
+
+    /**
+     * Read line of at most the given length as byte array.
+     *
+     * <p>A longer line is returned in parts of maxLength bytes, without line ending, so a caller
+     * that limits line length can refuse it without buffering it whole.
+     *
+     * @param maxLength Maximum number of bytes to return, line ending included.
+     * @return Byte array.
+     * @throws IOException Unable to read.
+     */
+    @SuppressWarnings({"squid:S1168", "squid:S135"})
+    public byte[] readLine(int maxLength) throws IOException {
         // Reset reusable line buffer.
         lineBuffer.reset();
 
@@ -152,6 +166,13 @@ public class LineInputStream extends PushbackInputStream {
                 // Have CR but LF doesn't follow - unread byte and return what is read so far.
                 if (foundCR && intByte != LF) {
                     // Push back the byte by adjusting buffer position.
+                    bufferPos--;
+                    lineNumber++;
+                    return lineBuffer.toByteArray();
+                }
+
+                // Line is at its maximum length - unread byte and return the part read so far.
+                if (lineBuffer.size() >= maxLength) {
                     bufferPos--;
                     lineNumber++;
                     return lineBuffer.toByteArray();
