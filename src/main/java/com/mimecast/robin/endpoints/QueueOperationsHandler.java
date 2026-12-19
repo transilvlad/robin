@@ -473,11 +473,12 @@ public class QueueOperationsHandler {
             filter.setUnowned(Boolean.parseBoolean(queryParams.get("unowned")));
             filter.setSearch(queryParams.get("search"));
 
-            // Calculate pagination.
-            int offset = (page - 1) * limit;
+            // Calculate pagination in long, as a large page would overflow int and wrap to an earlier one.
+            // Backends take an int offset, and no queue holds more items than that.
+            int offset = (int) Math.min((long) (page - 1) * limit, Integer.MAX_VALUE - limit);
             QueuePage<RelaySession> listing = queue.list(offset, limit, filter);
             int total = Math.toIntExact(listing.total());
-            int startIndex = (page - 1) * limit;
+            int startIndex = offset;
             int endIndex = Math.min(startIndex + limit, total);
             int totalPages = (int) Math.ceil((double) total / limit);
 

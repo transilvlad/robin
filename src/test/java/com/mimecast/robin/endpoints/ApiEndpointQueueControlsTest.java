@@ -571,6 +571,20 @@ class ApiEndpointQueueControlsTest {
         assertEquals("Internal Server Error", response.body());
     }
 
+    @Test
+    void aPageFarPastTheEndListsNothing() throws Exception {
+        PersistentQueue.getInstance().enqueue(new RelaySession(new Session().setUID("far-page")));
+
+        // Page 2^24 + 1 of 256 starts at 2^32, which wraps to 0 in int arithmetic.
+        HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/client/queue/list?page=16777217&limit=256"))
+                .header("Accept", "application/json")
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertTrue(gson.fromJson(response.body(), Map.class).get("items").toString().equals("[]"), response.body());
+    }
+
     private HttpResponse<String> postDelete(Map<String, Object> payload) throws Exception {
         return httpClient.send(HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/client/queue/delete"))
