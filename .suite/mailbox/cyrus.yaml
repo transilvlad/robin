@@ -34,8 +34,8 @@ services:
       retries: 5
       start_period: 20s
 
-  # IMAP over TLS for clients and Roundcube. nginx resolves the auth endpoint
-  # at startup, so it starts after Robin and restarts with it.
+  # IMAP over TLS for clients and Roundcube. nginx looks Robin up for each
+  # login, so open IMAP sessions stay up while Robin restarts.
   suite-imap-proxy:
     restart: unless-stopped
     image: nginx:alpine
@@ -49,7 +49,6 @@ services:
     depends_on:
       suite-robin:
         condition: service_healthy
-        restart: true
       suite-cyrus:
         condition: service_healthy
     ports:

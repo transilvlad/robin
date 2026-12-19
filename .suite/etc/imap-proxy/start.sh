@@ -15,6 +15,13 @@ if [ -n "${ROBIN_API_AUTH:-}" ]; then
     printf 'auth_http_header Authorization "Basic %s";\n' "$encoded" > "$file"
 fi
 
+resolvers="$(awk '$1 == "nameserver" { print ($2 ~ /:/) ? "[" $2 "]" : $2 }' /etc/resolv.conf | tr '\n' ' ')"
+if [ -z "$resolvers" ]; then
+    echo "ERROR: /etc/resolv.conf names no nameserver to look Robin up with" >&2
+    exit 1
+fi
+printf 'resolver %s valid=10s;\n' "$resolvers" > /run/robin-resolver-nginx.conf
+
 case "${MAIL_TLS_PROFILE:-demo}" in
     demo) certificate=/run/mail-tls/imap.crt; key=/run/mail-tls/imap.key ;;
     production) certificate=/run/mail-tls/fullchain.pem; key=/run/mail-tls/privkey.pem ;;

@@ -43,15 +43,23 @@ class CyrusApiAuthDockerTest(unittest.TestCase):
             fixture.config["services"]["cyrus"] = backend
             fixture.config["volumes"].update({"mail": {}, "logs": {}})
             fixture.start()
-            identity = run(*fixture.command, "ps", "-q", "cyrus").strip()
-            state = json.loads(run("docker", "inspect", identity))[0]
-            address = next(iter(state["NetworkSettings"]["Networks"].values()))["IPAddress"]
+
+            def address_of(name):
+                identity = run(*fixture.command, "ps", "-q", name).strip()
+                state = json.loads(run("docker", "inspect", identity))[0]
+                return next(iter(state["NetworkSettings"]["Networks"].values()))["IPAddress"]
+
+            address = address_of("cyrus")
             token = base64.b64encode(credential.encode()).decode()
             nginx = fixture.root / "nginx.conf"
-            nginx.write_text(
-                (SUITE / "etc" / "imap-proxy" / "nginx.conf").read_text().replace(
-                    "worker_processes auto;", "worker_processes 1;") + """
+            nginx.write_text((SUITE / "etc" / "imap-proxy" / "nginx.conf").read_text().replace(
+                "worker_processes auto;", "worker_processes 1;"), encoding="utf-8")
+            callbacks = fixture.root / "robin.conf"
+            callbacks.write_text("""
+worker_processes 1;
+events {}
 http {
+    access_log off;
     server {
         listen 8090;
         if ($http_authorization != "Basic TOKEN") { return 401; }
@@ -78,13 +86,24 @@ http {
                 "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
                 "-set_serial", "101",
                 "-keyout", str(key), "-out", str(certificate))
+            # Robin's callbacks, served from another container so the proxy has to look Robin up.
+            robin = {
+                "image": os.environ.get("ROBIN_TEST_NGINX_IMAGE", "nginx:alpine"),
+                "pull_policy": "never", "mem_limit": "64m", "memswap_limit": "64m",
+                "cpus": 0.5, "pids_limit": 32,
+                "networks": {"backend": {"aliases": ["mta-backend"]}},
+                "volumes": [f"{callbacks}:/etc/nginx/nginx.conf:ro"],
+                "healthcheck": {"test": ["CMD", "nc", "-z", "127.0.0.1", "8090"],
+                                "interval": "1s", "timeout": "5s", "retries": 30},
+            }
+            fixture.config["services"]["robin"] = robin
             fixture.config["networks"]["edge"] = {}
             proxy = {
                 "image": os.environ.get("ROBIN_TEST_NGINX_IMAGE", "nginx:alpine"),
                 "pull_policy": "never", "mem_limit": "64m", "memswap_limit": "64m",
                 "cpus": 0.5, "pids_limit": 32, "command": ["sh", "/etc/nginx/suite-start.sh"],
                 "environment": {"ROBIN_API_AUTH": credential, "MAIL_TLS_PROFILE": "production"},
-                "networks": {"backend": {"aliases": ["mta-backend"]}, "edge": {}},
+                "networks": {"backend": {}, "edge": {}},
                 "ports": [{"target": 993, "host_ip": "127.0.0.1"}],
                 "volumes": [f"{nginx}:/etc/nginx/nginx.conf:ro",
                             f"{start}:/etc/nginx/suite-start.sh:ro",
@@ -103,6 +122,20 @@ http {
             with connect() as client:
                 self.assertEqual("OK", client.login("alias@example.test", "synthetic-mailbox-password")[0])
                 self.assertEqual("65", client.sock.getpeercert()["serialNumber"])
+            # Robin comes back at another address: a new container takes its name, then the old one stops.
+            fixture.config["services"]["robin-next"] = robin
+            fixture.start()
+            self.assertNotEqual(address_of("robin"), address_of("robin-next"))
+            run(*fixture.command, "stop", "robin")
+            for attempt in range(30):
+                try:
+                    with connect() as client:
+                        client.login("alias@example.test", "synthetic-mailbox-password")
+                    break
+                except (imaplib.IMAP4.error, OSError):
+                    time.sleep(1)
+            else:
+                self.fail("Logins did not reach Robin at its new address")
             previous = certificate.read_text()
             renewed_certificate = tls / "renewed.pem"
             renewed_key = tls / "renewed.key"
