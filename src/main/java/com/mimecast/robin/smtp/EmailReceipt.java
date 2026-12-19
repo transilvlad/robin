@@ -12,6 +12,7 @@ import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.connection.SmtpProtocolException;
 import com.mimecast.robin.smtp.extension.Extension;
 import com.mimecast.robin.smtp.extension.server.ServerData;
+import com.mimecast.robin.smtp.extension.server.ServerEhlo;
 import com.mimecast.robin.smtp.extension.server.ServerMail;
 import com.mimecast.robin.smtp.extension.server.ServerProcessor;
 import com.mimecast.robin.smtp.extension.server.ServerRcpt;
@@ -430,9 +431,13 @@ public class EmailReceipt implements Runnable {
             ServerProcessor server = opt.get().getServer();
 
             // Set limit if applicable.
+            if (server instanceof ServerEhlo) {
+                ((ServerEhlo) server).setEmailSizeLimit(config.getEmailSizeLimit());
+            }
             if (server instanceof ServerMail) {
                 ((ServerMail) server).setEnvelopeLimit(config.getEnvelopeLimit());
                 ((ServerMail) server).setSkipFromValidation(config.isSkipFromValidation());
+                ((ServerMail) server).setEmailSizeLimit(config.getEmailSizeLimit());
             }
             if (server instanceof ServerRcpt) {
                 ((ServerRcpt) server).setRecipientsLimit(config.getRecipientsLimit());

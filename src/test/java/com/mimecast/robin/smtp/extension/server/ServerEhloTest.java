@@ -70,4 +70,14 @@ class ServerEhloTest {
         assertFalse(ehlo(EmailDirection.INBOUND, false, false).contains("AUTH"));
         assertFalse(ehlo(EmailDirection.INBOUND, false, true).contains("AUTH"));
     }
+
+    @Test
+    void advertisesTheMessageSizeLimit() throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder());
+        connection.getSession().setFriendRdns("example.com").setFriendAddr("127.0.0.1");
+
+        assertTrue(new ServerEhlo().setEmailSizeLimit(1024).process(connection, new Verb("EHLO example.com")));
+
+        assertTrue(connection.getOutput().contains("250-SIZE 1024\r\n"), connection.getOutput());
+    }
 }

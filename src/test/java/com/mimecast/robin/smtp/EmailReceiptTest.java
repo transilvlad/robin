@@ -132,16 +132,17 @@ class EmailReceiptTest {
         assertEquals("250-Welcome [example.net (127.0.0.1)]\r\n", connection.getLine(2));
         assertEquals("250-PIPELINING\r\n", connection.getLine(3));
         assertEquals("250-8BITMIME\r\n", connection.getLine(4));
+        assertEquals("250-SIZE 10242400\r\n", connection.getLine(5));
         // No STARTTLS: TLS is already up (RFC 3207 4.2).
-        assertEquals("250-AUTH PLAIN LOGIN\r\n", connection.getLine(5));
-        assertEquals("250-SMTPUTF8\r\n", connection.getLine(6));
-        assertEquals("250-CHUNKING\r\n", connection.getLine(7));
-        assertEquals("250 HELP\r\n", connection.getLine(8));
-        assertTrue(connection.getLine(9).startsWith("250 2.1.0 Sender OK"), "startsWith(\"250 2.1.0 Sender OK\")");
-        assertTrue(connection.getLine(10).startsWith("250 2.1.5 Recipient OK"), "startsWith(\"250 2.1.5 Recipient OK\")");
-        assertEquals("354 Ready and willing\r\n", connection.getLine(11));
-        assertTrue(connection.getLine(12).startsWith("250 2.0.0 Received OK"), "startsWith(\"250 2.0.0 Received OK\")");
-        assertEquals("221 2.0.0 Closing connection\r\n", connection.getLine(13));
+        assertEquals("250-AUTH PLAIN LOGIN\r\n", connection.getLine(6));
+        assertEquals("250-SMTPUTF8\r\n", connection.getLine(7));
+        assertEquals("250-CHUNKING\r\n", connection.getLine(8));
+        assertEquals("250 HELP\r\n", connection.getLine(9));
+        assertTrue(connection.getLine(10).startsWith("250 2.1.0 Sender OK"), "startsWith(\"250 2.1.0 Sender OK\")");
+        assertTrue(connection.getLine(11).startsWith("250 2.1.5 Recipient OK"), "startsWith(\"250 2.1.5 Recipient OK\")");
+        assertEquals("354 Ready and willing\r\n", connection.getLine(12));
+        assertTrue(connection.getLine(13).startsWith("250 2.0.0 Received OK"), "startsWith(\"250 2.0.0 Received OK\")");
+        assertEquals("221 2.0.0 Closing connection\r\n", connection.getLine(14));
     }
 
     @Test
@@ -221,14 +222,15 @@ class EmailReceiptTest {
         assertEquals("250-Welcome [example.net (127.0.0.1)]\r\n", connection.getLine(2));
         assertEquals("250-PIPELINING\r\n", connection.getLine(3));
         assertEquals("250-8BITMIME\r\n", connection.getLine(4));
+        assertEquals("250-SIZE 10242400\r\n", connection.getLine(5));
         // No STARTTLS: TLS is already up (RFC 3207 4.2).
-        assertEquals("250-AUTH PLAIN LOGIN\r\n", connection.getLine(5));
-        assertEquals("250-SMTPUTF8\r\n", connection.getLine(6));
-        assertEquals("250-CHUNKING\r\n", connection.getLine(7));
-        assertEquals("250 HELP\r\n", connection.getLine(8));
-        assertTrue(connection.getLine(9).startsWith("250 2.1.0 Sender OK"), "startsWith(\"250 2.1.0 Sender OK\")");
-        assertEquals("501 Invalid address\r\n", connection.getLine(10));
-        assertEquals("221 2.0.0 Closing connection\r\n", connection.getLine(11));
+        assertEquals("250-AUTH PLAIN LOGIN\r\n", connection.getLine(6));
+        assertEquals("250-SMTPUTF8\r\n", connection.getLine(7));
+        assertEquals("250-CHUNKING\r\n", connection.getLine(8));
+        assertEquals("250 HELP\r\n", connection.getLine(9));
+        assertTrue(connection.getLine(10).startsWith("250 2.1.0 Sender OK"), "startsWith(\"250 2.1.0 Sender OK\")");
+        assertEquals("501 Invalid address\r\n", connection.getLine(11));
+        assertEquals("221 2.0.0 Closing connection\r\n", connection.getLine(12));
     }
 
     @Test
@@ -249,15 +251,16 @@ class EmailReceiptTest {
         assertEquals("250-Welcome [example.net (127.0.0.1)]\r\n", connection.getLine(2));
         assertEquals("250-PIPELINING\r\n", connection.getLine(3));
         assertEquals("250-8BITMIME\r\n", connection.getLine(4));
+        assertEquals("250-SIZE 10242400\r\n", connection.getLine(5));
         // No STARTTLS: TLS is already up (RFC 3207 4.2).
-        assertEquals("250-AUTH PLAIN LOGIN\r\n", connection.getLine(5));
-        assertEquals("250-SMTPUTF8\r\n", connection.getLine(6));
-        assertEquals("250-CHUNKING\r\n", connection.getLine(7));
-        assertEquals("250 HELP\r\n", connection.getLine(8));
-        assertTrue(connection.getLine(9).startsWith("250 2.1.0 Sender OK"), "startsWith(\"250 2.1.0 Sender OK\")");
-        assertEquals("501 Invalid address\r\n", connection.getLine(10));
-        assertTrue(connection.getLine(11).startsWith("554 5.5.1 No valid recipients"), "startsWith(\"554 5.5.1 No valid recipients\")");
-        assertEquals("221 2.0.0 Closing connection\r\n", connection.getLine(12));
+        assertEquals("250-AUTH PLAIN LOGIN\r\n", connection.getLine(6));
+        assertEquals("250-SMTPUTF8\r\n", connection.getLine(7));
+        assertEquals("250-CHUNKING\r\n", connection.getLine(8));
+        assertEquals("250 HELP\r\n", connection.getLine(9));
+        assertTrue(connection.getLine(10).startsWith("250 2.1.0 Sender OK"), "startsWith(\"250 2.1.0 Sender OK\")");
+        assertEquals("501 Invalid address\r\n", connection.getLine(11));
+        assertTrue(connection.getLine(12).startsWith("554 5.5.1 No valid recipients"), "startsWith(\"554 5.5.1 No valid recipients\")");
+        assertEquals("221 2.0.0 Closing connection\r\n", connection.getLine(13));
     }
 
     private ConnectionMock runSecure(String commands) throws IOException {
@@ -281,9 +284,9 @@ class EmailReceiptTest {
                 "DATA\r\n" +
                 "QUIT\r\n");
 
-        assertTrue(connection.getLine(11).startsWith("250 2.0.0 All clear"), connection.getOutput());
-        assertTrue(connection.getLine(12).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
+        assertTrue(connection.getLine(12).startsWith("250 2.0.0 All clear"), connection.getOutput());
         assertTrue(connection.getLine(13).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
+        assertTrue(connection.getLine(14).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
         assertEquals(0, connection.getSmtpAuditContext().getAcceptedMessages());
     }
 
@@ -311,7 +314,7 @@ class EmailReceiptTest {
                 "DATA\r\n" + MESSAGE +
                 "QUIT\r\n");
 
-        assertTrue(connection.getLine(11).startsWith("503 5.5.1 Nested MAIL command"), connection.getOutput());
+        assertTrue(connection.getLine(12).startsWith("503 5.5.1 Nested MAIL command"), connection.getOutput());
         assertTrue(connection.getOutput().contains("250 2.0.0 Received OK"), connection.getOutput());
         assertEquals(1, connection.getSmtpAuditContext().getAcceptedMessages());
     }
@@ -323,8 +326,8 @@ class EmailReceiptTest {
                 "DATA\r\n" +
                 "QUIT\r\n");
 
-        assertTrue(connection.getLine(9).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
         assertTrue(connection.getLine(10).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
+        assertTrue(connection.getLine(11).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
         assertEquals(0, connection.getSmtpAuditContext().getAcceptedMessages());
     }
 
@@ -339,10 +342,10 @@ class EmailReceiptTest {
                 "MAIL FROM:<john@example.com>\r\n" +
                 "QUIT\r\n");
 
-        assertTrue(connection.getLine(12).startsWith("250 2.0.0 Received OK"), connection.getOutput());
-        assertTrue(connection.getLine(13).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
+        assertTrue(connection.getLine(13).startsWith("250 2.0.0 Received OK"), connection.getOutput());
         assertTrue(connection.getLine(14).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
-        assertTrue(connection.getLine(15).startsWith("250 2.1.0 Sender OK"), connection.getOutput());
+        assertTrue(connection.getLine(15).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
+        assertTrue(connection.getLine(16).startsWith("250 2.1.0 Sender OK"), connection.getOutput());
     }
 
     @Test
@@ -355,8 +358,8 @@ class EmailReceiptTest {
                 "BDAT " + chunk.length() + " LAST\r\n" + chunk +
                 "QUIT\r\n");
 
-        assertTrue(connection.getLine(13).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
-        assertEquals("221 2.0.0 Closing connection\r\n", connection.getLine(14), "The chunk is not read as commands");
+        assertTrue(connection.getLine(14).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
+        assertEquals("221 2.0.0 Closing connection\r\n", connection.getLine(15), "The chunk is not read as commands");
         assertEquals(1, connection.getSmtpAuditContext().getAcceptedMessages());
     }
 

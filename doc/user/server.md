@@ -302,7 +302,8 @@ Example `server.json5` (core listeners & feature flags):
         // Skip additional MAIL FROM validation (default: false); parsing is still enforced.
         skipFromValidation: false,
 
-        // Maximum size of a message in megabytes (default: 10242400).
+        // Maximum size of a message in bytes (default: 10242400).
+        // Advertised in EHLO as SIZE; a larger MAIL FROM SIZE= is refused with 552 (RFC 1870).
         messageSizeLimit: 10242400, // 10 MB
 
         // Number of SMTP errors to allow before terminating connection (default: 3).

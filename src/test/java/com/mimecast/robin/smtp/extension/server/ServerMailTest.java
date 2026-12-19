@@ -8,6 +8,7 @@ import com.mimecast.robin.smtp.verb.Verb;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
@@ -159,5 +160,36 @@ class ServerMailTest {
         assertTrue(new ServerMail().setSkipFromValidation(skipValidation)
                 .process(connection, new Verb("mail from: <tony@example.com> SIZE=42")));
         assertEquals("tony@example.com", connection.getSession().getEnvelopes().getLast().getMail());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"100, 250", "101, 552", "99999999999999999999, 552", "abc, 501"})
+    void declaredSizeIsCheckedAgainstTheLimit(String size, String reply) throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder());
+
+        boolean accepted = new ServerMail().setEmailSizeLimit(100)
+                .process(connection, new Verb("MAIL FROM:<tony@example.com> SIZE=" + size));
+
+        assertEquals(reply.equals("250"), accepted);
+        assertTrue(connection.getOutput().startsWith(reply + " "), connection.getOutput());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"bounces=size=example.org@lists.example.com", "SRS0=body=tony=example.org@example.com"})
+    void aParameterNameInsideTheSenderAddressIsNotAParameter(String sender) throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder());
+        ServerMail mail = new ServerMail().setEmailSizeLimit(100);
+
+        assertTrue(mail.process(connection, new Verb("MAIL FROM:<" + sender + "> SIZE=42 BODY=8BITMIME")),
+                connection.getOutput());
+        assertEquals(sender, connection.getSession().getEnvelopes().getLast().getMail());
+        assertEquals(42, mail.getSize());
+        assertEquals("8BITMIME", mail.getBody());
+
+        // The parameters after the address still count.
+        connection = new ConnectionMock(new StringBuilder());
+        assertFalse(new ServerMail().setEmailSizeLimit(100)
+                .process(connection, new Verb("MAIL FROM:<" + sender + "> SIZE=101")));
+        assertTrue(connection.getOutput().startsWith("552 "), connection.getOutput());
     }
 }

@@ -24,6 +24,11 @@ import java.util.Optional;
 public class ServerEhlo extends ServerProcessor {
 
     /**
+     * Message size limit advertised with SIZE, 0 to not advertise it.
+     */
+    private int emailSizeLimit = 0;
+
+    /**
      * EHLO processor.
      *
      * @param connection Connection instance.
@@ -81,7 +86,7 @@ public class ServerEhlo extends ServerProcessor {
      * @throws IOException Unable to communicate.
      */
     public void writeAdverts() throws IOException {
-        List<String> adverts = Lists.newArrayList(Sets.newLinkedHashSet(collectAdverts(connection)));
+        List<String> adverts = Lists.newArrayList(Sets.newLinkedHashSet(collectAdverts(connection, emailSizeLimit)));
         for (int i = 0; i < adverts.size(); i++) {
             String prefix = (adverts.size() - 1) > i ? SmtpResponses.ADVERT_250_MULTILINE : SmtpResponses.ADVERT_250_LAST;
             connection.write(prefix + adverts.get(i));
@@ -91,16 +96,21 @@ public class ServerEhlo extends ServerProcessor {
     /**
      * Collects adverts from extensions.
      *
-     * @param connection Connection instance.
+     * @param connection     Connection instance.
+     * @param emailSizeLimit Message size limit to advertise with SIZE, 0 to not advertise it.
      * @return List of strings.
      */
     @SuppressWarnings("WeakerAccess")
-    public static List<String> collectAdverts(Connection connection) {
+    public static List<String> collectAdverts(Connection connection, int emailSizeLimit) {
         List<String> adverts = new ArrayList<>();
         adverts.add("PIPELINING");
         // Robin stores and relays message bytes unchanged, so 8-bit bodies need no conversion (RFC 6152).
         // SMTPUTF8 also requires it (RFC 6531 3.1).
         adverts.add("8BITMIME");
+        // Lets clients refuse an oversized message before sending it (RFC 1870).
+        if (emailSizeLimit > 0) {
+            adverts.add("SIZE " + emailSizeLimit);
+        }
         for (String s : Extensions.getExtensions().keySet()) {
 
             Optional<Extension> ept = Extensions.getExtension(s);
@@ -129,5 +139,16 @@ public class ServerEhlo extends ServerProcessor {
         }
 
         return adverts;
+    }
+
+    /**
+     * Sets message size limit to advertise with SIZE.
+     *
+     * @param limit Limit value, 0 to not advertise it.
+     * @return ServerEhlo instance.
+     */
+    public ServerEhlo setEmailSizeLimit(int limit) {
+        this.emailSizeLimit = limit;
+        return this;
     }
 }

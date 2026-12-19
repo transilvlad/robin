@@ -30,6 +30,13 @@ import java.util.regex.Pattern;
 public class ServerMail extends ServerProcessor {
     private static final Pattern MAIL_FROM = Pattern.compile(
             "^MAIL\\s+FROM:\\s*(\\S+)(?:\\s+.*)?$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern PATH = Pattern.compile(
+            "^(?:MAIL\\s+FROM|RCPT\\s+TO):\\s*\\S+", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * The command without its path, for its ESMTP parameters.
+     */
+    private Verb parameters;
 
     /**
      * MAIL FROM address.
@@ -77,6 +84,11 @@ public class ServerMail extends ServerProcessor {
     private boolean skipFromValidation = false;
 
     /**
+     * Message size limit for the MAIL FROM SIZE param, 0 to not check it.
+     */
+    private int emailSizeLimit = 0;
+
+    /**
      * Advert getter.
      *
      * @return Advert string.
@@ -120,9 +132,21 @@ public class ServerMail extends ServerProcessor {
             }
             // Only 7BIT and 8BITMIME are advertised (RFC 6152).
             String bodyType = getBody();
-            if (verb.hasParam("body") && !bodyType.equalsIgnoreCase("7BIT") && !bodyType.equalsIgnoreCase("8BITMIME")) {
+            if (parameters().hasParam("body") && !bodyType.equalsIgnoreCase("7BIT") && !bodyType.equalsIgnoreCase("8BITMIME")) {
                 connection.write(String.format(SmtpResponses.INVALID_ARGS_501 + " [%s]", connection.getSession().getUID()));
                 return false;
+            }
+            // A declared size over the limit is refused before any data is sent (RFC 1870 6.1).
+            if (emailSizeLimit > 0 && parameters().hasParam("size")) {
+                String declared = parameters().getParam("size");
+                if (!declared.matches("\\d{1,20}")) {
+                    connection.write(String.format(SmtpResponses.INVALID_ARGS_501 + " [%s]", connection.getSession().getUID()));
+                    return false;
+                }
+                if (declared.length() > 18 || Long.parseLong(declared) > emailSizeLimit) {
+                    connection.write(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
+                    return false;
+                }
             }
             String addressStr = internetAddress.getAddress();
             if (!SenderAuthorization.checkEnvelope(connection, addressStr)) {
@@ -199,6 +223,17 @@ public class ServerMail extends ServerProcessor {
     }
 
     /**
+     * Sets message size limit for the MAIL FROM SIZE param.
+     *
+     * @param limit Limit value, 0 to not check it.
+     * @return ServerMail instance.
+     */
+    public ServerMail setEmailSizeLimit(int limit) {
+        this.emailSizeLimit = limit;
+        return this;
+    }
+
+    /**
      * Gets MAIL FROM address.
      *
      * @return Address instance.
@@ -210,6 +245,21 @@ public class ServerMail extends ServerProcessor {
         } catch (AddressException e) {
             throw new IOException(e);
         }
+    }
+
+    /**
+     * Gets the command without its path, to read its ESMTP parameters from.
+     * <p>The parameters follow the path: a path may hold a parameter's name between "=" itself,
+     * as a VERP or SRS local part can.
+     *
+     * @return Verb instance.
+     */
+    private Verb parameters() {
+        if (parameters == null) {
+            Matcher matcher = PATH.matcher(verb.getCommand());
+            parameters = matcher.find() ? new Verb(verb.getKey() + verb.getCommand().substring(matcher.end())) : verb;
+        }
+        return parameters;
     }
 
     private InternetAddress parseAddress() throws AddressException {
@@ -237,7 +287,7 @@ public class ServerMail extends ServerProcessor {
      */
     public int getSize() {
         if (size == 0) {
-            size = Integer.parseInt(verb.getParam("size"));
+            size = Integer.parseInt(parameters().getParam("size"));
         }
 
         return size;
@@ -252,7 +302,7 @@ public class ServerMail extends ServerProcessor {
      */
     public String getBody() {
         if (body.isEmpty()) {
-            body = verb.getParam("body");
+            body = parameters().getParam("body");
         }
 
         return body;
@@ -266,7 +316,7 @@ public class ServerMail extends ServerProcessor {
      */
     public String[] getNotify() {
         if (notify.length == 0) {
-            String param = verb.getParam("notify");
+            String param = parameters().getParam("notify");
             if (!param.isEmpty()) {
                 notify = param.split(",");
             }
@@ -284,7 +334,7 @@ public class ServerMail extends ServerProcessor {
      */
     public InternetAddress getORcpt() throws IOException {
         if (oRcpt == null) {
-            String rcpt = verb.getParam("orcpt");
+            String rcpt = parameters().getParam("orcpt");
             String[] parts = rcpt.split(";");
             if (parts.length > 1 && parts[0].equalsIgnoreCase("rfc822")) {
                 try {
@@ -306,7 +356,7 @@ public class ServerMail extends ServerProcessor {
      */
     public String getRet() {
         if (ret.isEmpty()) {
-            ret = verb.getParam("ret");
+            ret = parameters().getParam("ret");
         }
 
         return ret;
@@ -320,7 +370,7 @@ public class ServerMail extends ServerProcessor {
      */
     public String getEnvId() {
         if (envId.isEmpty()) {
-            envId = verb.getParam("envid");
+            envId = parameters().getParam("envid");
         }
 
         return envId;

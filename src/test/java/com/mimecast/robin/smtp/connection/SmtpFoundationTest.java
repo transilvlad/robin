@@ -6,7 +6,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import javax.naming.ConfigurationException;
+import javax.naming.LimitExceededException;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -78,5 +80,19 @@ class SmtpFoundationTest {
         ConnectionMock connection = new ConnectionMock(new StringBuilder("25\r\n"));
 
         assertEquals("25\r\n", connection.read("250"));
+    }
+
+    @Test
+    void readMultilineTakesAMessageOfExactlyTheSizeLimit() throws Exception {
+        // RFC 1870 counts the message as sent less dot stuffing and the terminator.
+        String message = "Subject: Size\r\n\r\n.dot\r\nBody\r\n";
+        String data = "Subject: Size\r\n\r\n..dot\r\nBody\r\n.\r\n";
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new ConnectionMock(new StringBuilder(data)).readMultiline(out, message.length());
+        assertEquals("Subject: Size\r\n\r\n.dot\r\nBody", out.toString(StandardCharsets.UTF_8));
+
+        ConnectionMock over = new ConnectionMock(new StringBuilder(data));
+        assertThrows(LimitExceededException.class, () -> over.readMultiline(new ByteArrayOutputStream(), message.length() - 1));
     }
 }

@@ -367,14 +367,8 @@ public abstract class SmtpFoundation {
         try {
             byte[] read;
             byte[] eol = new byte[0];
-            int totalLength = 0;
+            long totalLength = 0;
             while ((read = readLine(DATA_LINE_LIMIT, SmtpResponses.LINE_TOO_LONG_554)) != null) {
-                totalLength += read.length;
-
-                if (totalLength > emailSizeLimit) {
-                    throw new LimitExceededException("Email size limit exceeded.");
-                }
-
                 // Only <CRLF>.<CRLF> ends DATA (RFC 5321 4.1.1.4); the CRLF of the DATA command precedes the first line.
                 // Lenient servers also end DATA on a lone dot next to a bare CR or LF, so such a line
                 // is refused: passed on, it would let a second message be smuggled past them.
@@ -389,6 +383,12 @@ public abstract class SmtpFoundation {
                 // Dot unstuffing (RFC 5321 4.5.2), only at a line start: a bare CR does not end a line.
                 boolean lineStart = eol.length == 0 || eol[eol.length - 1] == '\n';
                 int offset = lineStart && read.length > 0 && read[0] == '.' ? 1 : 0;
+
+                // The message size counts neither stuffed dots nor the terminator (RFC 1870).
+                totalLength += read.length - offset;
+                if (totalLength > emailSizeLimit) {
+                    throw new LimitExceededException("Email size limit exceeded.");
+                }
 
                 if (framing != null) framing.accept(read, offset, read.length - offset);
 
