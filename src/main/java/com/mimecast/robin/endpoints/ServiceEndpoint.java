@@ -51,6 +51,7 @@ public class ServiceEndpoint extends HttpEndpoint {
      */
     public void start(EndpointConfig config) throws IOException {
         this.auth = new HttpAuth(config, "Service Endpoint");
+        this.guard = new RequestGuard(config.getMaxRequestBytes());
 
         prometheusRegistry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
         graphiteRegistry = getGraphiteMeterRegistry();
@@ -91,37 +92,37 @@ public class ServiceEndpoint extends HttpEndpoint {
         int port = ((InetSocketAddress) server.getAddress()).getPort();
 
         // Landing page.
-        server.createContext("/", this::handleLandingPage);
+        createContext("/", this::handleLandingPage);
         log.info("Landing available at http://localhost:{}/", port);
 
         // Favicon.
-        server.createContext("/favicon.ico", this::handleFavicon);
+        createContext("/favicon.ico", this::handleFavicon);
 
         // Environment and system endpoints.
-        server.createContext("/env", this::handleEnv);
+        createContext("/env", this::handleEnv);
         log.info("Environment variable available at http://localhost:{}/env", port);
 
-        server.createContext("/sysprops", this::handleSysProps);
+        createContext("/sysprops", this::handleSysProps);
         log.info("System properties available at http://localhost:{}/sysprops", port);
 
-        server.createContext("/threads", this::handleThreads);
+        createContext("/threads", this::handleThreads);
         log.info("Threads dump available at http://localhost:{}/threads", port);
 
-        server.createContext("/heapdump", this::handleHeapDump);
+        createContext("/heapdump", this::handleHeapDump);
         log.info("Heap dump available at http://localhost:{}/heapdump", port);
 
         // Metrics endpoints.
-        server.createContext("/metrics", this::handleMetricsUi);
+        createContext("/metrics", this::handleMetricsUi);
         log.info("UI available at http://localhost:{}/metrics", port);
 
-        server.createContext("/metrics/graphite", this::handleGraphite);
+        createContext("/metrics/graphite", this::handleGraphite);
         log.info("Graphite data available at http://localhost:{}/metrics/graphite", port);
 
-        server.createContext("/metrics/prometheus", this::handlePrometheus);
+        createContext("/metrics/prometheus", this::handlePrometheus);
         log.info("Prometheus data available at http://localhost:{}/metrics/prometheus", port);
 
         // Health endpoint.
-        server.createContext("/health", this::handleHealth);
+        createContext("/health", this::handleHealth);
         log.info("Health available at http://localhost:{}/health", port);
     }
 

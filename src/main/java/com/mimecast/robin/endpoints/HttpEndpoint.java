@@ -4,6 +4,7 @@ import com.mimecast.robin.config.server.EndpointConfig;
 import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.util.LogThrottle;
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -59,6 +60,11 @@ public abstract class HttpEndpoint {
     protected HttpServer server;
 
     /**
+     * Checks applied to every request before its handler.
+     */
+    protected RequestGuard guard = new RequestGuard(EndpointConfig.DEFAULT_MAX_REQUEST_BYTES);
+
+    /**
      * Starts the HTTP endpoint with the given configuration.
      *
      * @param config EndpointConfig containing port and authentication settings.
@@ -110,6 +116,16 @@ public abstract class HttpEndpoint {
         workers.allowCoreThreadTimeOut(true);
         httpServer.setExecutor(new CleanLogContextExecutor(workers));
         return httpServer;
+    }
+
+    /**
+     * Registers a handler for a path, behind the {@link RequestGuard}.
+     *
+     * @param path    Path the handler serves, and those under it.
+     * @param handler Request handler.
+     */
+    protected void createContext(String path, HttpHandler handler) {
+        server.createContext(path, handler).getFilters().add(guard);
     }
 
     /**
@@ -277,7 +293,7 @@ public abstract class HttpEndpoint {
     /**
      * Answers a request that failed with a generic 500 and logs why.
      * <p>The detail stays in the log: exception messages can carry paths, queries or driver
-     * messages that are not for the client.
+     * messages that are not for the client. A body that grew past the size limit is answered with 413.
      *
      * @param exchange HTTP exchange.
      * @param request  What was being served, such as the path.
@@ -285,6 +301,13 @@ public abstract class HttpEndpoint {
      * @throws IOException If an I/O error occurs.
      */
     void sendInternalError(HttpExchange exchange, String request, Exception e) throws IOException {
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            if (cause instanceof RequestGuard.BodyTooLargeException) {
+                log.warn("Refusing {} from {}: {}", request, exchange.getRemoteAddress(), cause.getMessage());
+                RequestGuard.sendTooLarge(exchange);
+                return;
+            }
+        }
         log.error("Error processing {}: {}", request, e.getMessage(), e);
         sendText(exchange, 500, "Internal Server Error");
     }

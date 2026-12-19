@@ -30,6 +30,12 @@ public class EndpointConfig extends BasicConfig {
     public static final int DEFAULT_QUEUE = 64;
 
     /**
+     * Default largest request body, in bytes: a message at the default size limit with room for
+     * multipart or JSON encoding.
+     */
+    public static final long DEFAULT_MAX_REQUEST_BYTES = 26214400L;
+
+    /**
      * Constructs a new EndpointConfig instance with given map.
      *
      * @param map Configuration map.
@@ -65,6 +71,15 @@ public class EndpointConfig extends BasicConfig {
      */
     public int getQueue() {
         return Math.toIntExact(getLongProperty("queue", DEFAULT_QUEUE, 1, 65536));
+    }
+
+    /**
+     * Gets the largest request body accepted; a larger one is answered with 413.
+     *
+     * @return Bytes (default: 26214400, 25 MiB).
+     */
+    public long getMaxRequestBytes() {
+        return getLongProperty("maxRequestBytes", DEFAULT_MAX_REQUEST_BYTES, 1024, 1073741824L);
     }
 
     /**

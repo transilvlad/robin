@@ -190,7 +190,10 @@
     // A client that stalls holds one worker until it is cut off; when every worker is busy and
     // the queue is full, new connections are closed.
     threads: 16,
-    queue: 64
+    queue: 64,
+
+    // Largest request body accepted in bytes (default: 26214400, 25 MiB); larger ones are answered with 413.
+    maxRequestBytes: 26214400
   },
 
   // API endpoint configuration.
@@ -218,7 +221,10 @@
     // A client that stalls holds one worker until it is cut off; when every worker is busy and
     // the queue is full, new connections are closed.
     threads: 16,
-    queue: 64
+    queue: 64,
+
+    // Largest request body accepted in bytes (default: 26214400, 25 MiB); larger ones are answered with 413.
+    maxRequestBytes: 26214400
   },
 
   // RBL (Realtime Blackhole List) configuration.

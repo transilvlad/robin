@@ -117,6 +117,9 @@ to send its request or to read the answer holds one worker rather than the whole
 - `threads` - Workers serving requests (default: 16).
 - `queue` - Requests that may wait for a worker (default: 64). When every worker is busy and the queue is full,
   new connections are closed until a worker is free.
+- `maxRequestBytes` - Largest request body accepted (default: 26214400, 25 MiB). A request declaring a larger
+  `Content-Length` is answered with `413` before its body is read; a chunked body that grows past the limit is
+  refused with `413` too.
 
 A client must send its whole request within 60 seconds, and the answer must be sent within 600 seconds of the
 request being read, or the connection is closed. These are JVM-wide settings of the JDK HTTP server; set

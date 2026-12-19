@@ -10,13 +10,10 @@ import com.sun.net.httpserver.HttpExchange;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.URLDecoder;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -24,11 +21,11 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * Utility methods shared across API endpoint handlers.
@@ -82,15 +79,10 @@ public final class ApiEndpointUtils {
      * @throws IOException If an I/O error occurs while reading.
      */
     public static String readBody(InputStream is) throws IOException {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                sb.append(line).append('\n');
-            }
-            String s = sb.toString();
-            log.debug("Read request body ({} bytes)", s.getBytes(StandardCharsets.UTF_8).length);
-            return s;
+        try (is) {
+            byte[] bytes = is.readAllBytes();
+            log.debug("Read request body ({} bytes)", bytes.length);
+            return new String(bytes, StandardCharsets.UTF_8);
         }
     }
 
@@ -242,34 +234,55 @@ public final class ApiEndpointUtils {
      * @return File content bytes, or {@code null} if no file part found.
      */
     public static byte[] extractMultipartFileBytes(byte[] multipartBody, String boundary) {
-        Charset c = StandardCharsets.ISO_8859_1;
-        String raw = new String(multipartBody, c);
-        String delimiter = "--" + boundary;
-        String[] parts = raw.split(Pattern.quote(delimiter));
-        for (String part : parts) {
-            if (part == null || part.isBlank() || "--".equals(part.trim())) {
-                continue;
+        byte[] delimiter = ("--" + boundary).getBytes(StandardCharsets.ISO_8859_1);
+        byte[] headerEnd = "\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1);
+        int start = 0;
+        while (start <= multipartBody.length) {
+            int next = indexOf(multipartBody, delimiter, start, multipartBody.length);
+            int end = next < 0 ? multipartBody.length : next;
+            int split = indexOf(multipartBody, headerEnd, start, end);
+            if (split >= 0) {
+                String headers = new String(multipartBody, start, split - start, StandardCharsets.ISO_8859_1).toLowerCase();
+                if (headers.contains("filename=") || headers.contains("name=\"file\"")) {
+                    int from = split + headerEnd.length;
+                    int to = end;
+                    if (to - from >= 2 && multipartBody[to - 2] == '\r' && multipartBody[to - 1] == '\n') {
+                        to -= 2;
+                    }
+                    if (to - from >= 2 && multipartBody[to - 2] == '-' && multipartBody[to - 1] == '-') {
+                        to -= 2;
+                    }
+                    return Arrays.copyOfRange(multipartBody, from, to);
+                }
             }
-            int split = part.indexOf("\r\n\r\n");
-            if (split < 0) {
-                continue;
+            if (next < 0) {
+                break;
             }
-
-            String headers = part.substring(0, split).toLowerCase();
-            if (!headers.contains("filename=") && !headers.contains("name=\"file\"")) {
-                continue;
-            }
-
-            String content = part.substring(split + 4);
-            if (content.endsWith("\r\n")) {
-                content = content.substring(0, content.length() - 2);
-            }
-            if (content.endsWith("--")) {
-                content = content.substring(0, content.length() - 2);
-            }
-            return content.getBytes(c);
+            start = next + delimiter.length;
         }
         return null;
+    }
+
+    /**
+     * Finds the first occurrence of a byte sequence within a range of an array.
+     *
+     * @param data   Array to search.
+     * @param target Bytes to find.
+     * @param from   First index searched.
+     * @param to     Index the match must end by.
+     * @return Index of the match, or -1.
+     */
+    private static int indexOf(byte[] data, byte[] target, int from, int to) {
+        outer:
+        for (int i = from; i <= to - target.length; i++) {
+            for (int j = 0; j < target.length; j++) {
+                if (data[i + j] != target[j]) {
+                    continue outer;
+                }
+            }
+            return i;
+        }
+        return -1;
     }
 
     /**

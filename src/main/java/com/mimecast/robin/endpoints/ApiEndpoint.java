@@ -43,6 +43,7 @@ public class ApiEndpoint extends HttpEndpoint {
     public void start(EndpointConfig config) throws IOException {
         // Initialize authentication handler.
         this.auth = new HttpAuth(config, "API");
+        this.guard = new RequestGuard(config.getMaxRequestBytes());
 
         // Get storage path override from config.
         String configuredStoragePath = config.getStringProperty("storagePath");
@@ -65,46 +66,46 @@ public class ApiEndpoint extends HttpEndpoint {
         // Register endpoints.
 
         // Landing page for API endpoint discovery.
-        this.server.createContext("/", this::handleLandingPage);
+        createContext("/", this::handleLandingPage);
 
         // Favicon.
-        this.server.createContext("/favicon.ico", this::handleFavicon);
+        createContext("/favicon.ico", this::handleFavicon);
 
         // Client send endpoint.
-        this.server.createContext("/client/send", clientSendHandler::handle);
+        createContext("/client/send", clientSendHandler::handle);
 
         // Client queue submission endpoint.
-        this.server.createContext("/client/queue", clientQueueHandler::handle);
+        createContext("/client/queue", clientQueueHandler::handle);
 
         // Queue node information endpoint.
-        this.server.createContext("/client/queue/info", queueHandler::handleInfo);
+        createContext("/client/queue/info", queueHandler::handleInfo);
 
         // Queue listing endpoint.
-        this.server.createContext("/client/queue/list", queueHandler::handleList);
+        createContext("/client/queue/list", queueHandler::handleList);
 
         // Queue control endpoints.
-        this.server.createContext("/client/queue/delete", queueHandler::handleDelete);
-        this.server.createContext("/client/queue/retry", queueHandler::handleRetry);
-        this.server.createContext("/client/queue/bounce", queueHandler::handleBounce);
-        this.server.createContext("/client/queue/adopt", queueHandler::handleAdopt);
+        createContext("/client/queue/delete", queueHandler::handleDelete);
+        createContext("/client/queue/retry", queueHandler::handleRetry);
+        createContext("/client/queue/bounce", queueHandler::handleBounce);
+        createContext("/client/queue/adopt", queueHandler::handleAdopt);
 
         // Logs search endpoint.
-        this.server.createContext("/logs", this::handleLogs);
+        createContext("/logs", this::handleLogs);
 
         // User integration endpoints.
-        this.server.createContext("/users", usersHandler::handle);
+        createContext("/users", usersHandler::handle);
 
         // Mail proxy authentication endpoint (nginx auth_http).
-        this.server.createContext("/mail/proxy-auth", mailProxyAuthHandler::handle);
+        createContext("/mail/proxy-auth", mailProxyAuthHandler::handle);
 
         // Storage browser endpoint.
-        this.server.createContext("/store", storeHandler::handle);
+        createContext("/store", storeHandler::handle);
 
         // RocksDB mailbox endpoint.
-        this.server.createContext("/store-rocksdb", storeRocksDbHandler::handle);
+        createContext("/store-rocksdb", storeRocksDbHandler::handle);
 
         // Health endpoint, shared with the service endpoint.
-        this.server.createContext("/health", exchange -> {
+        createContext("/health", exchange -> {
             HealthStatus.State state = HealthStatus.current();
             sendJson(exchange, HealthStatus.httpCode(state), HealthStatus.json(state));
         });

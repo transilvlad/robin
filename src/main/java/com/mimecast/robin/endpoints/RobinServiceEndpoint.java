@@ -48,48 +48,48 @@ public class RobinServiceEndpoint extends ServiceEndpoint {
         int port = server.getAddress().getPort();
 
         // Landing page.
-        server.createContext("/", this::handleLandingPage);
+        createContext("/", this::handleLandingPage);
         log.info("Landing available at http://localhost:{}/", port);
 
         // Favicon.
-        server.createContext("/favicon.ico", this::handleFavicon);
+        createContext("/favicon.ico", this::handleFavicon);
 
         // Config endpoints at the top (matching landing page order).
-        server.createContext("/config", this::handleConfigViewer);
+        createContext("/config", this::handleConfigViewer);
         log.info("Config viewer available at http://localhost:{}/config", port);
 
-        server.createContext("/config/reload", this::handleConfigReload);
+        createContext("/config/reload", this::handleConfigReload);
         log.info("Config reload available at http://localhost:{}/config/reload", port);
-        server.createContext("/config/status", this::handleConfigStatus);
+        createContext("/config/status", this::handleConfigStatus);
 
-        server.createContext("/config/sync/status", this::handleConfigSyncStatus);
+        createContext("/config/sync/status", this::handleConfigSyncStatus);
         log.info("Config sync status available at http://localhost:{}/config/sync/status", port);
 
         // System endpoints grouped under /system
-        server.createContext("/system/env", this::handleEnv);
+        createContext("/system/env", this::handleEnv);
         log.info("Environment variables available at http://localhost:{}/system/env", port);
 
-        server.createContext("/system/props", this::handleSysProps);
+        createContext("/system/props", this::handleSysProps);
         log.info("System properties available at http://localhost:{}/system/props", port);
 
-        server.createContext("/system/threads", this::handleThreads);
+        createContext("/system/threads", this::handleThreads);
         log.info("Thread dump available at http://localhost:{}/system/threads", port);
 
-        server.createContext("/system/heapdump", this::handleHeapDump);
+        createContext("/system/heapdump", this::handleHeapDump);
         log.info("Heap dump available at http://localhost:{}/system/heapdump", port);
 
         // Metrics endpoints grouped under /metrics
-        server.createContext("/metrics", this::handleMetricsUi);
+        createContext("/metrics", this::handleMetricsUi);
         log.info("Metrics UI available at http://localhost:{}/metrics", port);
 
-        server.createContext("/metrics/graphite", this::handleGraphite);
+        createContext("/metrics/graphite", this::handleGraphite);
         log.info("Graphite metrics available at http://localhost:{}/metrics/graphite", port);
 
-        server.createContext("/metrics/prometheus", this::handlePrometheus);
+        createContext("/metrics/prometheus", this::handlePrometheus);
         log.info("Prometheus metrics available at http://localhost:{}/metrics/prometheus", port);
 
         // Health endpoint last
-        server.createContext("/health", this::handleHealth);
+        createContext("/health", this::handleHealth);
         log.info("Health available at http://localhost:{}/health", port);
     }
 
