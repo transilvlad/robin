@@ -985,7 +985,13 @@ this mode. ManageSieve has 20 login and 20 worker processes. Cyrus allows up to
 Dovecot IMAP connections from one address, or 30 Cyrus IMAP sessions in total,
 so a single client cannot take every IMAP process. Cyrus sees every login from
 the IMAP proxy's address and has no per-host cap; the cap per client address
-sits in the proxy. These are ceilings, not promises that all sessions can be
+sits in the proxy. Its single nginx worker accepts at most 50 connections from
+one public address on port 993 and passes the real address on to Robin's login
+check. Loopback and private peers (Roundcube, modules) are not capped. When
+Docker's userland proxy forwards connections, for example IPv6 clients of an
+IPv4 container, every client appears with a private gateway address and is not
+capped either; check the addresses in Robin's proxy login log. Dovecot has no
+per-address cap. These are ceilings, not promises that all sessions can be
 active at once within the memory budget. SMTP still has
 20 active workers per listener: its 100-connection setting is not 100 active
 handlers. Size intake, scan/auth latency, SQL pools and delivery together.
