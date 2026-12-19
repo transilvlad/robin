@@ -288,7 +288,7 @@ Uses HTTP `request` cases plus status assertions from Phase 0.
 |---|---|---|
 | P0 | `POST /client/send` | Robin's API sends to Robin; IMAP confirms delivery. JSON case and raw EML variants. |
 | P0 | `/health` (both ports) | 200 and `UP`; unauthenticated response omits internals |
-| P0 | **HTTP auth** (`robin-edge`) | no creds 401, wrong Basic/Bearer 401, right 200, allowList bypass. Covers `/client/send`, `/config`, `/system/env`, `/system/heapdump`. |
+| P0 | **HTTP auth** (`robin-edge`) | no creds 401, wrong Basic/Bearer 401, right 200, allowList bypass. Covers `/client/send`, `/config`, `/system/env`, `POST /system/heapdump` (any method gets 401 without creds; with them, `GET` gets 405). |
 | P0 | `/users`, `/users/{u}/exists`, `/users/authenticate` | good and bad password |
 | P1 | `/store/...` on sink | list, fetch .eml/JSON; folder create, rename, copy, move, delete; read-status, mark-all-read; drafts + attachments round trip; `..` traversal rejected |
 | P1 | `/metrics/prometheus` | SMTP counters present and non-zero after a send (later: before/after delta, section 6) |

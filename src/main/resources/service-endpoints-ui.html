@@ -43,7 +43,7 @@
     <li><a href="/system/env"><code>/system/env</code></a><span class="description">- System environment variables</span></li>
     <li><a href="/system/props"><code>/system/props</code></a><span class="description">- Java system properties</span></li>
     <li><a href="/system/threads"><code>/system/threads</code></a><span class="description">- Thread dump endpoint</span></li>
-    <li><a href="/system/heapdump"><code>/system/heapdump</code></a><span class="description">- Triggers a heap dump</span></li>
+    <li><form method="post" action="/system/heapdump" style="display:inline"><button type="submit"><code>/system/heapdump</code></button></form><span class="description">- Triggers a heap dump (POST, at most once every 10 minutes)</span></li>
     <li><a href="/metrics"><code>/metrics</code></a><span class="description">- Metrics UI</span></li>
     <li><a href="/metrics/graphite"><code>/metrics/graphite</code></a><span class="description">- Graphite data endpoint</span></li>
     <li><a href="/metrics/prometheus"><code>/metrics/prometheus</code></a><span class="description">- Prometheus data endpoint</span></li>

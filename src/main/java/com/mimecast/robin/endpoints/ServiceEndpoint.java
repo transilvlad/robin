@@ -25,6 +25,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -36,6 +37,19 @@ import java.util.stream.Collectors;
  */
 public class ServiceEndpoint extends HttpEndpoint {
     private static final Logger log = LogManager.getLogger(ServiceEndpoint.class);
+
+    /**
+     * Least time between heap dumps: each stops the JVM for a full collection and writes up to the heap size to disk.
+     */
+    static final Duration HEAP_DUMP_INTERVAL = Duration.ofMinutes(10);
+
+    private final AtomicBoolean heapDumpRunning = new AtomicBoolean();
+    private volatile Long lastHeapDumpNanos;
+
+    /**
+     * Writes a heap dump of live objects to a path.
+     */
+    HeapDumper heapDumper = path -> HotSpotDiagnostic.getDiagnostic().dumpHeap(path, true);
 
     private PrometheusMeterRegistry prometheusRegistry;
     private GraphiteMeterRegistry graphiteRegistry;
@@ -265,7 +279,10 @@ public class ServiceEndpoint extends HttpEndpoint {
     }
 
     /**
-     * Handles requests to trigger and save a heap dump.
+     * Handles POST requests to trigger and save a heap dump.
+     * <p>Only one dump runs at a time, and after one is made another is refused with 429 until
+     * {@link #HEAP_DUMP_INTERVAL} has passed. Credentials are checked before the method, so an unauthenticated
+     * request learns nothing more than 401.
      *
      * @param exchange The HTTP exchange object.
      * @throws IOException If an I/O error occurs.
@@ -277,14 +294,60 @@ public class ServiceEndpoint extends HttpEndpoint {
             auth.sendAuthRequired(exchange);
             return;
         }
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set("Allow", "POST");
+            sendResponse(exchange, 405, "text/plain; charset=utf-8", "Method Not Allowed");
+            return;
+        }
+        if (!heapDumpRunning.compareAndSet(false, true)) {
+            sendTooManyHeapDumps(exchange, "A heap dump is already running");
+            return;
+        }
         try {
+            Long last = lastHeapDumpNanos;
+            if (last != null && System.nanoTime() - last < HEAP_DUMP_INTERVAL.toNanos()) {
+                sendTooManyHeapDumps(exchange, "A heap dump was made less than "
+                        + HEAP_DUMP_INTERVAL.toMinutes() + " minutes ago");
+                return;
+            }
             String path = "heapdump-" + System.currentTimeMillis() + ".hprof";
-            HotSpotDiagnostic.getDiagnostic().dumpHeap(path, true);
+            log.warn("Heap dump requested by {}: writing {}", exchange.getRemoteAddress(), path);
+            heapDumper.dump(path);
+            // Only a dump that was made delays the next; a failed one may be retried at once.
+            lastHeapDumpNanos = System.nanoTime();
             String response = "Heap dump created at: " + path;
             sendResponse(exchange, 200, "text/plain", response);
         } catch (Exception e) {
             sendInternalError(exchange, "heap dump", e);
+        } finally {
+            heapDumpRunning.set(false);
         }
+    }
+
+    /**
+     * Refuses a heap dump asked for too soon.
+     *
+     * @param exchange The HTTP exchange object.
+     * @param reason   Why the dump is refused.
+     * @throws IOException If an I/O error occurs.
+     */
+    private void sendTooManyHeapDumps(HttpExchange exchange, String reason) throws IOException {
+        exchange.getResponseHeaders().set("Retry-After", String.valueOf(HEAP_DUMP_INTERVAL.toSeconds()));
+        sendResponse(exchange, 429, "text/plain; charset=utf-8", reason);
+    }
+
+    /**
+     * Writes a heap dump.
+     */
+    @FunctionalInterface
+    interface HeapDumper {
+        /**
+         * Writes a heap dump to a path.
+         *
+         * @param path File to write.
+         * @throws IOException If the dump cannot be written.
+         */
+        void dump(String path) throws IOException;
     }
 
     /**

@@ -712,13 +712,18 @@ Response:
 
 ### 15.4 Heap dump
 
-`GET /system/heapdump` (or `/heapdump` for base ServiceEndpoint)
+`POST /system/heapdump` (or `/heapdump` for base ServiceEndpoint)
 
-Triggers creation of a heap dump file.
+Triggers creation of a heap dump file in Robin's working directory. A dump stops the JVM for a full
+collection and writes up to the heap size to disk, so only one runs at a time and another is refused
+for 10 minutes after one is made. A dump that fails may be retried at once.
 
 Response:
 - `200`: `"Heap dump created at: heapdump-1678886400000.hprof"`
-- `500`: `"Could not create heap dump: <details>"`
+- `401`: No or wrong credentials, whatever the method
+- `405`: Any method but `POST`, with credentials
+- `429`: A dump is running or was made less than 10 minutes ago; `Retry-After` gives the seconds to wait
+- `500`: `"Internal Server Error"`; the detail is in Robin's log
 
 ---
 

@@ -219,6 +219,9 @@ When using the base `ServiceEndpoint` directly, endpoints are available at:
     - **Content-Type**: `text/plain; charset=utf-8`
 
 - **`/heapdump`** - Triggers a heap dump programmatically and saves it to a file. This is an advanced diagnostic tool for memory leak analysis.
+  Only `POST` is accepted. One dump runs at a time, and another is refused with `429` for 10 minutes after one is made,
+  as each stops the JVM for a full collection and writes up to the heap size to disk. A dump that fails may be retried
+  at once.
     - **Content-Type**: `text/plain`
 
 - **/health** - Returns the application's health status (always available, no authentication required). HTTP 200 when `UP`, otherwise 503; see [Health status](#health-status).
@@ -270,7 +273,7 @@ When using Robin's `RobinMetricsEndpoint`, endpoints are reorganized into logica
 - **/system/threads** - Provides a Java thread dump.
     - **Content-Type**: `text/plain; charset=utf-8`
 
-- **/system/heapdump** - Triggers the creation of a heap dump file.
+- **/system/heapdump** - Triggers the creation of a heap dump file; `POST` only, at most once every 10 minutes, as for `/heapdump`.
     - **Content-Type**: `text/plain`
 
 **Metrics Endpoints** (grouped under `/metrics/`):
