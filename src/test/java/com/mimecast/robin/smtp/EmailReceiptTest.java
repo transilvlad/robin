@@ -86,6 +86,19 @@ class EmailReceiptTest {
     }
 
     @Test
+    void connectionClosedDuringSetupIsNeitherLookedUpNorGreeted() throws IOException {
+        ConnectionMock connection = getConnection(new StringBuilder("EHLO example.com\r\n"));
+        Socket socket = new Socket();
+        socket.close();
+        connection.setSocket(socket);
+
+        new EmailReceipt(connection).run();
+
+        assertEquals("", connection.getOutput());
+        assertEquals("setup_failure", connection.getSmtpAuditContext().getTerminationReason());
+    }
+
+    @Test
     void helo() throws IOException {
         StringBuilder stringBuilder = new StringBuilder();
         stringBuilder.append("EHLO helo.com\r\n");

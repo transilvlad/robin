@@ -161,6 +161,16 @@ public class EmailReceipt implements Runnable {
                     connection.getSession().getDirection().toString());
         } catch (IOException e) {
             log.info("Error initializing streams: {}", e.getMessage());
+            // A failed implicit TLS handshake has closed the connection already; run() stops on it.
+            if (connection != null) {
+                connection.close();
+            } else {
+                try {
+                    socket.close();
+                } catch (IOException closeFailure) {
+                    log.info("Socket already closed.");
+                }
+            }
         }
     }
 
@@ -173,8 +183,19 @@ public class EmailReceipt implements Runnable {
      * <p>Once the loop breaks the connection is closed.
      */
     public void run() {
+        // The connection could not be set up, so there is no session to run or record.
+        if (connection == null) {
+            return;
+        }
+
         boolean transactionLimitReached = true;
         try {
+            // Nobody is left to greet or look up after a setup failure such as a failed TLS handshake.
+            if (connection.isClosed()) {
+                connection.getSmtpAuditContext().setTerminationReason("setup_failure");
+                return;
+            }
+
             // Check client against RBLs and send appropriate greeting.
             // If blacklisted and inbound non-secure, send rejection.
             // Secure connections will perform RBL check at MAIL command.
