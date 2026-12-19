@@ -186,9 +186,8 @@ public class ImapClient implements AutoCloseable {
                 return null;
             }
 
-            // Use IMAP SEARCH with the header.
-            String searchId = messageId.startsWith("<") ? messageId : "<" + messageId + ">";
-            SearchTerm searchTerm = new HeaderTerm(header, searchId);
+            // IMAP SEARCH HEADER matches a substring, as the linear scan does.
+            SearchTerm searchTerm = new HeaderTerm(header, messageId);
             Message[] results = mailbox.search(searchTerm);
 
             if (results != null && results.length > 0) {
