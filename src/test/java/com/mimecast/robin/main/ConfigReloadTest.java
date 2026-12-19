@@ -56,6 +56,17 @@ class ConfigReloadTest {
     }
 
     @Test
+    void scheduledReloadKeepsTheCustomPropertiesFile() throws Exception {
+        Files.writeString(directory.resolve("properties.json5"),
+                "{properties:'custom.json5',propertiesAutoReload:{enabled:false},serverAutoReload:{enabled:false}}");
+        Files.writeString(directory.resolve("custom.json5"), "{customValue:'kept'}");
+
+        Config.reloadProperties(directory.resolve("properties.json5").toString());
+
+        assertEquals("kept", Config.getProperties().getStringProperty("customValue"));
+    }
+
+    @Test
     void invalidExternalFileDoesNotPublishHalfReloadedSnapshot() throws Exception {
         var originalProperties = Config.getProperties();
         var originalServer = Config.getServer();

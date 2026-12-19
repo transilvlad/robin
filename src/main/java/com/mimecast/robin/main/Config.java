@@ -101,19 +101,7 @@ public class Config {
         if (!scheduledFutures.containsKey("properties")) {
             BasicConfig propertiesAutoReload = properties.getPropertiesAutoReload();
             if (propertiesAutoReload.getBooleanProperty("enabled")) {
-                ScheduledFuture<?> future = scheduler.scheduleAtFixedRate(() -> {
-                            try {
-                                Properties nextProperties = new Properties(path);
-                                synchronized (Config.class) {
-                                    properties = nextProperties;
-                                    snapshotLoadedAtEpochMillis = System.currentTimeMillis();
-                                    restartRequired = true;
-                                }
-                                log.debug("Reloaded properties file: {}", path);
-                            } catch (IOException | RuntimeException e) {
-                                log.error("Properties auto-reload failed; prior snapshot retained");
-                            }
-                        },
+                ScheduledFuture<?> future = scheduler.scheduleAtFixedRate(() -> reloadProperties(path),
                         propertiesAutoReload.getLongProperty("delaySeconds", 300L),
                         propertiesAutoReload.getLongProperty("intervalSeconds", 300L),
                         TimeUnit.SECONDS
@@ -124,6 +112,43 @@ public class Config {
                         propertiesAutoReload.getLongProperty("intervalSeconds", 300L));
             }
         }
+    }
+
+    /**
+     * Reloads the properties file on schedule, keeping the prior snapshot if it cannot be read.
+     *
+     * @param path File path.
+     */
+    static void reloadProperties(String path) {
+        try {
+            Properties nextProperties = loadProperties(path);
+            synchronized (Config.class) {
+                properties = nextProperties;
+                snapshotLoadedAtEpochMillis = System.currentTimeMillis();
+                restartRequired = true;
+            }
+            log.debug("Reloaded properties file: {}", path);
+        } catch (IOException | RuntimeException e) {
+            log.error("Properties auto-reload failed; prior snapshot retained");
+        }
+    }
+
+    /**
+     * Loads the properties file merged with the custom properties file it names, if that exists.
+     *
+     * @param path File path.
+     * @return Properties.
+     * @throws IOException Unable to read file.
+     */
+    private static Properties loadProperties(String path) throws IOException {
+        Properties loaded = new Properties(path);
+        if (loaded.hasProperty("properties")) {
+            Path custom = Path.of(path).getParent().resolve(loaded.getStringProperty("properties"));
+            if (Files.isRegularFile(custom)) {
+                loaded.merge(new Properties(custom.toString()));
+            }
+        }
+        return loaded;
     }
 
     /**
@@ -211,13 +236,7 @@ public class Config {
             if (propertiesPath == null || serverPath == null) {
                 throw new IllegalStateException("Configuration paths are not initialized");
             }
-            Properties nextProperties = new Properties(propertiesPath);
-            if (nextProperties.hasProperty("properties")) {
-                Path custom = Path.of(propertiesPath).getParent().resolve(nextProperties.getStringProperty("properties"));
-                if (Files.isRegularFile(custom)) {
-                    nextProperties.merge(new Properties(custom.toString()));
-                }
-            }
+            Properties nextProperties = loadProperties(propertiesPath);
             ServerConfig nextServer = new ServerConfig(serverPath);
             nextServer.loadExternalConfigurations();
             nextServer.validate();
