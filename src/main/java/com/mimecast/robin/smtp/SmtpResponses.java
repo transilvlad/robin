@@ -147,6 +147,11 @@ public final class SmtpResponses {
     public static final String INVALID_HEADER_FRAMING_554 = "554 5.6.0 Invalid message header framing";
 
     /**
+     * 554 Lone dot line next to a bare CR or LF, which lenient servers take as the end of DATA.
+     */
+    public static final String BARE_LINE_ENDING_DOT_554 = "554 5.6.0 Bare CR or LF next to a lone dot line";
+
+    /**
      * 500 Syntax error.
      */
     public static final String SYNTAX_ERROR_500 = "500 Syntax error";

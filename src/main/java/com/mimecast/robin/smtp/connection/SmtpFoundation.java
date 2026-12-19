@@ -2,6 +2,7 @@ package com.mimecast.robin.smtp.connection;
 
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.mime.HeaderFraming;
+import com.mimecast.robin.smtp.SmtpResponses;
 import com.mimecast.robin.smtp.io.LineInputStream;
 import com.mimecast.robin.smtp.io.SlowOutputStream;
 import com.mimecast.robin.smtp.security.SecurityPolicy;
@@ -91,6 +92,8 @@ public abstract class SmtpFoundation {
     private static final Charset UTF_8 = StandardCharsets.UTF_8;
     private static final int DASH = 45;
     private static final String LOG_WRITE = ">> {}";
+    private static final byte[] CRLF = {'\r', '\n'};
+    private static final byte[] DOT_CRLF = {'.', '\r', '\n'};
 
     /**
      * @param timeout Time in milliseconds.
@@ -282,10 +285,15 @@ public abstract class SmtpFoundation {
                     throw new LimitExceededException("Email size limit exceeded.");
                 }
 
-                // Stop if terminator found.
-                int length = eol.length + read.length;
-                if ((length == 5 || length == 3) && isTerminator(eol, read)) {
-                    break;
+                // Only <CRLF>.<CRLF> ends DATA (RFC 5321 4.1.1.4); the CRLF of the DATA command precedes the first line.
+                // Lenient servers also end DATA on a lone dot next to a bare CR or LF, so such a line
+                // is refused: passed on, it would let a second message be smuggled past them.
+                if (isDotLine(read)) {
+                    if (Arrays.equals(eol.length == 0 ? CRLF : eol, CRLF) && Arrays.equals(read, DOT_CRLF)) {
+                        if (framing != null) framing.finish();
+                        return;
+                    }
+                    throw new SmtpProtocolException(SmtpResponses.BARE_LINE_ENDING_DOT_554);
                 }
 
                 // Dot unstuffing (RFC 5321 4.5.2), only at a line start: a bare CR does not end a line.
@@ -302,7 +310,8 @@ public abstract class SmtpFoundation {
                 // Write line without EOL, avoiding a per-line array copy.
                 out.write(read, offset, read.length - eol.length - offset);
             }
-            if (framing != null) framing.finish();
+            // A message cut short must not be accepted as complete.
+            throw new EOFException("Connection closed before end of DATA");
         } catch (IOException e) {
             log.info("Error reading: {}", e.getMessage());
             throw e;
@@ -310,29 +319,15 @@ public abstract class SmtpFoundation {
     }
 
     /**
-     * Is fullstop.
-     * <p>Check given byte arrays form &lt;CRLF&gt;.&lt;CRLF&gt; terminator sequence.
+     * Is dot line.
+     * <p>Checks if the given line holds only a dot and its line ending (CR, LF or CRLF).
      *
-     * @param arrays Byte arrays.
+     * @param line Line bytes.
      * @return Boolean.
      */
-    private boolean isTerminator(byte[]... arrays) {
-        int length = 0;
-        for (byte[] array : arrays) {
-            length += array.length;
-        }
-
-        byte[] total = new byte[length];
-        int pos = 0;
-        for (byte[] array : arrays) {
-            System.arraycopy(array, 0, total, pos, array.length);
-            pos += array.length;
-        }
-
-        return (total.length == 5 && total[0] == 13 && total[1] == 10 && total[2] == 46 && total[3] == 13 && total[4] == 10) ||
-                // For non compliant cases.
-                (total.length == 3 && total[0] == 10 && total[1] == 46 && total[2] == 10) ||
-                (total.length == 3 && total[0] == 13 && total[1] == 46 && total[2] == 13);
+    private static boolean isDotLine(byte[] line) {
+        return line.length == 3 ? Arrays.equals(line, DOT_CRLF)
+                : line.length == 2 && line[0] == '.' && (line[1] == '\r' || line[1] == '\n');
     }
 
     /**
@@ -496,12 +491,16 @@ public abstract class SmtpFoundation {
 
         byte[] bytes;
         boolean lineStart = true;
+        boolean bareCr = false;
         while ((bytes = inputStream.readLine()) != null) {
             // Dot stuffing (RFC 5321 4.5.2), only at a line start: a bare CR does not end a line.
-            if (lineStart && bytes.length > 0 && bytes[0] == '.') {
+            // A lone dot after a bare CR is stuffed as well: a server that ends lines at a bare CR
+            // would take it as the end of the message and read what follows it as commands.
+            if (bytes.length > 0 && bytes[0] == '.' && (lineStart || bareCr && isLoneDot(bytes))) {
                 outStream.write('.');
             }
             lineStart = bytes.length > 0 && bytes[bytes.length - 1] == '\n';
+            bareCr = bytes.length > 0 && bytes[bytes.length - 1] == '\r';
 
             outStream.write(bytes);
 
@@ -511,6 +510,21 @@ public abstract class SmtpFoundation {
         }
         outStream.write("\r\n".getBytes(UTF_8));
         outStream.flush();
+    }
+
+    /**
+     * Is a line a dot followed only by its line ending, if any.
+     *
+     * @param line Line starting with a dot.
+     * @return Boolean.
+     */
+    private static boolean isLoneDot(byte[] line) {
+        for (int i = 1; i < line.length; i++) {
+            if (line[i] != '\r' && line[i] != '\n') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -568,5 +582,14 @@ public abstract class SmtpFoundation {
      */
     public boolean isConnected() {
         return socket != null && socket.isConnected() && !socket.isClosed();
+    }
+
+    /**
+     * Checks if the socket was closed on this side.
+     *
+     * @return True if socket was closed, false otherwise.
+     */
+    public boolean isClosed() {
+        return socket != null && socket.isClosed();
     }
 }

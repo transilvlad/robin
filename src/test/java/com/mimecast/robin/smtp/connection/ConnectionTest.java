@@ -9,6 +9,8 @@ import com.mimecast.robin.smtp.io.LineInputStream;
 import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
 import java.io.ByteArrayInputStream;
@@ -57,6 +59,20 @@ class ConnectionTest {
 
         assertEquals("Subject: Dots\r\n\r\n..\r\n...\r\n..hidden\r\n....three\r\n . indented\r\nplain.\r\nbare\r.cr\r\n\r\n",
                 connection.getOutput());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\r", "\n", "\r\n", ""})
+    void streamStuffsALoneDotAfterABareCarriageReturn(String ending) throws Exception {
+        // A server that ends lines at a bare CR would take the dot as the end of the message
+        // and read what follows it as commands.
+        String rest = ending.isEmpty() ? "" : "MAIL FROM:<admin@example.com>\r\n";
+        ConnectionMock connection = getConnection(new StringBuilder());
+
+        connection.stream(new LineInputStream(new ByteArrayInputStream(
+                ("Subject: Smuggled\r\n\r\nfirst\r." + ending + rest).getBytes(StandardCharsets.UTF_8))));
+
+        assertEquals("Subject: Smuggled\r\n\r\nfirst\r.." + ending + rest + "\r\n", connection.getOutput());
     }
 
     @Test

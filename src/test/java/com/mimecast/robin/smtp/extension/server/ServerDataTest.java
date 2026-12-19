@@ -323,8 +323,8 @@ class ServerDataTest {
         stringBuilder.append("To: <pepper@example.com>\n");
         stringBuilder.append("Subject: Lost in space\n");
         stringBuilder.append("\n");
-        stringBuilder.append("Rescue me!\n");
-        stringBuilder.append(".\n\n\n");
+        stringBuilder.append("Rescue me!\r\n");
+        stringBuilder.append(".\r\n\n\n");
 
         ConnectionMock connection = new ConnectionMock(stringBuilder);
         connection.setSocket(new Socket());
@@ -342,7 +342,52 @@ class ServerDataTest {
         connection.parseLines();
         assertEquals(SmtpResponses.READY_WILLING_354 + "\r\n", connection.getLine(1));
         assertTrue(connection.getLine(2).startsWith("250 2.0.0 Received OK"), "startsWith(\"250 2.0.0 Received OK\")");
-        assertEquals(stringBuilder.toString().length() - (3 + 2), data.getBytesReceived());
+        assertEquals(stringBuilder.toString().length() - (5 + 2), data.getBytesReceived());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\n.\n", "\r.\r", "\n.\r\n", "\r\n.\n", "\r.\r\n", "\r\n.\r"})
+    void dataRefusesLoneDotNextToBareLineEnding(String smuggled) throws IOException {
+        String input = "Subject: Smuggled\r\n\r\nFirst" + smuggled
+                + "MAIL FROM:<attacker@example.com>\r\nRCPT TO:<victim@example.com>\r\nDATA\r\n"
+                + "Subject: Second\r\n\r\nSecond\r\n.\r\n";
+        ConnectionMock connection = new ConnectionMock(new StringBuilder(input));
+        connection.setSocket(new Socket());
+        connection.getSession().addEnvelope(new MessageEnvelope());
+        connection.getSession().getEnvelopes().getLast().addRcpt("john@example.com");
+
+        assertFalse(new ServerData().process(connection, new Verb("DATA")));
+
+        assertTrue(connection.getOutput().contains(SmtpResponses.BARE_LINE_ENDING_DOT_554), connection.getOutput());
+        assertFalse(connection.getOutput().contains("250 "), connection.getOutput());
+        assertTrue(connection.getSocket().isClosed());
+    }
+
+    @Test
+    void dataEndsOnTheDotLineRightAfterTheDataCommand() throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder(".\r\nQUIT\r\n"));
+        connection.setSocket(new Socket());
+        connection.getSession().addEnvelope(new MessageEnvelope());
+        connection.getSession().getEnvelopes().getLast().addRcpt("john@example.com");
+
+        ServerData data = new ServerData();
+        data.process(connection, new Verb("DATA"));
+
+        // Storage may refuse the empty message, but the data ended and the next command is left unread.
+        assertEquals(0, data.getBytesReceived());
+        assertEquals("QUIT\r\n", connection.read());
+    }
+
+    @Test
+    void dataCutShortIsNotAccepted() throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder("Subject: Cut\r\n\r\nNo end of data\r\n"));
+        connection.setSocket(new Socket());
+        connection.getSession().addEnvelope(new MessageEnvelope());
+        connection.getSession().getEnvelopes().getLast().addRcpt("john@example.com");
+
+        assertFalse(new ServerData().process(connection, new Verb("DATA")));
+
+        assertFalse(connection.getOutput().contains("250 "), connection.getOutput());
     }
 
     @Test

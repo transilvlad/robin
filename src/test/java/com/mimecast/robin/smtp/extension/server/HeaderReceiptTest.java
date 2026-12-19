@@ -101,7 +101,8 @@ class HeaderReceiptTest {
                 return true;
             }
         });
-        ConnectionMock connection = connection(message + (bdat ? "" : eol + "." + eol),
+        // LF-only messages are kept as they are, but only <CRLF>.<CRLF> ends DATA.
+        ConnectionMock connection = connection(message + (bdat ? "" : "\r\n.\r\n"),
                 new MessageEnvelope().addRcpt("recipient@example.test"));
         try {
             assertTrue(new ServerData().process(connection,

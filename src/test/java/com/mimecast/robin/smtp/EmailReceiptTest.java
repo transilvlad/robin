@@ -20,11 +20,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
 import java.io.IOException;
+import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Execution(ExecutionMode.SAME_THREAD)
@@ -355,6 +357,30 @@ class EmailReceiptTest {
         assertTrue(connection.getLine(13).startsWith("503 5.5.1 Need MAIL command"), connection.getOutput());
         assertEquals("221 2.0.0 Closing connection\r\n", connection.getLine(14), "The chunk is not read as commands");
         assertEquals(1, connection.getSmtpAuditContext().getAcceptedMessages());
+    }
+
+    @Test
+    void messageSmuggledAfterABareLineFeedDotIsNotAccepted() throws IOException {
+        ConnectionMock connection = getConnection(new StringBuilder("EHLO example.com\r\n" +
+                "MAIL FROM:<john@example.com>\r\n" +
+                "RCPT TO:<jane@example.com>\r\n" +
+                "DATA\r\n" +
+                "Subject: First\r\n\r\nFirst\n.\n" +
+                "MAIL FROM:<admin@example.com>\r\n" +
+                "RCPT TO:<jane@example.com>\r\n" +
+                "DATA\r\n" + MESSAGE +
+                "QUIT\r\n"));
+        connection.setSocket(new Socket());
+        connection.getSession().setSecurePort(true);
+        connection.getSession().setStartTls(true);
+
+        new EmailReceipt(connection).run();
+
+        assertTrue(connection.getOutput().contains(SmtpResponses.BARE_LINE_ENDING_DOT_554), connection.getOutput());
+        assertFalse(connection.getOutput().contains("250 2.0.0 Received OK"), connection.getOutput());
+        assertFalse(connection.getOutput().contains("221 "), "Nothing after the refused message is read");
+        assertEquals(0, connection.getSmtpAuditContext().getAcceptedMessages());
+        assertEquals("protocol_error", connection.getSmtpAuditContext().getTerminationReason());
     }
 
     @Test

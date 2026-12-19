@@ -216,6 +216,13 @@ public class EmailReceipt implements Runnable {
                 // Don't process if error.
                 if (!isError(verb)) process(verb);
 
+                // A refusal that left peer input unread closes the connection; nothing more may be read.
+                if (connection.isClosed()) {
+                    connection.getSmtpAuditContext().setTerminationReason("protocol_error");
+                    transactionLimitReached = false;
+                    break;
+                }
+
                 // Special handling for MAIL command on secure inbound connections.
                 // Perform RBL check here once we know the connection is not outbound.
                 // Secure port supports submission when authenticated.

@@ -54,6 +54,20 @@ External applications may set this JVM property from their own settings, but
 Robin does not itself synchronize an `MTA.SkipFromValidation` ApplicationSettings
 key.
 
+SMTP input framing
+------------------
+DATA ends only on `<CRLF>.<CRLF>` (RFC 5321 4.1.1.4); the CRLF that ends the
+DATA command counts as the first one, so `DATA` followed by `.` is an empty
+message. Bare CR and bare LF line endings elsewhere in the message are kept as
+data. A line holding only a dot next to a bare CR or LF (such as `<LF>.<LF>`,
+`<CR>.<CR>` or `<LF>.<CRLF>`) is refused with `554 5.6.0` and the connection is
+closed, because lenient servers end DATA there and it could smuggle a second
+message past them. A client that ends DATA with `<LF>.<LF>` must send
+`<CRLF>.<CRLF>` instead. A connection that closes before the end of DATA leaves
+no message behind. A message that arrived by BDAT is not checked this way, so a
+message Robin relays with DATA has such a lone dot doubled, as a dot at a line
+start is, and no server on its way ends the message there.
+
 SMTP authentication audit
 -------------------------
 Accepted server-side SMTP AUTH emits an INFO record through

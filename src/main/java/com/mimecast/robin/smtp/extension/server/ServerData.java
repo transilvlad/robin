@@ -13,6 +13,7 @@ import com.mimecast.robin.smtp.ProxyEmailDelivery;
 import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 import com.mimecast.robin.smtp.SmtpResponses;
 import com.mimecast.robin.smtp.connection.Connection;
+import com.mimecast.robin.smtp.connection.SmtpProtocolException;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 import com.mimecast.robin.smtp.security.SlowTransferOutputStream;
 import com.mimecast.robin.smtp.security.SubmissionLimits;
@@ -126,13 +127,11 @@ public class ServerData extends ServerProcessor {
             return true;
         } catch (HeaderFraming.InvalidHeaderException e) {
             log.warn("Message refused: {}", e.getMessage());
-            try {
-                connection.write(SmtpResponses.INVALID_HEADER_FRAMING_554);
-                connection.markSmtpResponseSent();
-            } finally {
-                // Validation can fail before the rest of DATA/the BDAT chunk has been consumed.
-                connection.close();
-            }
+            refuseAndClose(SmtpResponses.INVALID_HEADER_FRAMING_554);
+            return false;
+        } catch (SmtpProtocolException e) {
+            log.warn("Message refused: {}", e.getMessage());
+            refuseAndClose(e.getResponse());
             return false;
         } catch (SubmissionLimits.QuotaException e) {
             log.warn("Authenticated upload refused: {}", e.getMessage());
@@ -153,6 +152,22 @@ public class ServerData extends ServerProcessor {
                         bytesReceived,
                         durationMillis);
             }
+        }
+    }
+
+    /**
+     * Refuses a message whose data was not read to its end and closes the connection.
+     * <p>The unread rest of the message must not be parsed as SMTP commands.
+     *
+     * @param response SMTP reply string.
+     * @throws IOException Unable to communicate.
+     */
+    private void refuseAndClose(String response) throws IOException {
+        try {
+            connection.write(response);
+            connection.markSmtpResponseSent();
+        } finally {
+            connection.close();
         }
     }
 
@@ -394,6 +409,7 @@ public class ServerData extends ServerProcessor {
                 throw e;
             }
             if (e instanceof SubmissionLimits.QuotaException) throw e;
+            if (e instanceof SmtpProtocolException) throw e;
             log.error("Failed receiving SMTP DATA into durable storage: {}", e.getMessage());
             if (!connection.isSmtpResponseSent()) {
                 connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
