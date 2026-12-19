@@ -1163,7 +1163,11 @@ maintenance to adopt the new policy; it is not a config-store JSON row.
 Do not prune pending payloads with age-only filesystem cleanup.
 
 Runtime database roles still have CREATE rights for startup migrations; Admin's
-agent/installer have Docker-socket privilege. Production management APIs require
+agent/installer have Docker-socket privilege. Robin still runs as root because
+its existing store, log and configuration-cache files are root-owned; production
+drops every capability except binding the mail ports (`NET_BIND_SERVICE`) and
+reading operator-owned secret/TLS files (`DAC_OVERRIDE`). Running it as a
+non-root user needs a reviewed ownership migration of those files first. Production management APIs require
 the shared Basic credential, except minimal liveness, and can expose effective secrets. Their private HTTP
 transport still requires network isolation. Treat network
 membership, host access and reverse-proxy configuration as privileged.

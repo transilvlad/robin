@@ -546,6 +546,12 @@ class ProductionHardeningModelTest(unittest.TestCase):
                          "suite-roundcube", *mailbox):
                 self.assertIn("no-new-privileges:true", services[name].get("security_opt", []), name)
 
+    def test_root_robin_keeps_only_listener_and_secret_reading_capabilities(self):
+        for _, services in self.each_backend():
+            robin = services["suite-robin"]
+            self.assertEqual(["ALL"], robin["cap_drop"])
+            self.assertEqual({"NET_BIND_SERVICE", "DAC_OVERRIDE"}, set(robin["cap_add"]))
+
     def test_postgres_reserves_connections_for_robin_and_caps_webmail_and_admin(self):
         limits = (SUITE / "db-init" / "04-connection-limits.sql").read_text(encoding="utf-8")
         caps = {role: int(value) for role, value in

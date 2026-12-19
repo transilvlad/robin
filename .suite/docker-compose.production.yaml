@@ -151,6 +151,11 @@ services:
   suite-robin:
     <<: *runtime
     image: ${ROBIN_IMAGE:?Set ROBIN_IMAGE to a local release-specific build tag}
+    # Robin runs as root so existing root-owned store, log and config-cache
+    # data stays writable. Keep only binding ports 25, 465 and 587 and reading
+    # operator-owned secret and TLS files.
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, DAC_OVERRIDE]
     mem_limit: 1536m
     memswap_limit: 1536m
     cpus: 2
