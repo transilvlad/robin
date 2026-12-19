@@ -1,0 +1,9 @@
+; silent.test: a domain whose mail exchanger takes connections and never greets, as one that is down.
+; mx.silent-sink.test is the HTTP sink's network alias, resolved by Docker's embedded DNS; it listens on
+; port 25 without answering (see http-sink/http_sink.py).
+$ORIGIN silent.test.
+$TTL 60
+@       IN SOA  ns.silent.test. hostmaster.silent.test. 1 3600 600 86400 60
+@       IN NS   ns.silent.test.
+ns      IN A    127.0.0.1
+@       IN MX   10 mx.silent-sink.test.

@@ -108,7 +108,8 @@ services:
       timeout: 5s
       retries: 12
 
-  # Test DNS: serves remote.test (MX -> robin-sink) and rbl.test, forwards the rest to Docker.
+  # Test DNS: serves remote.test (MX -> robin-sink), silent.test (MX -> a server that never greets)
+  # and rbl.test, and forwards the rest to Docker.
   # The image has no shell, so there is no healthcheck; CoreDNS is ready within milliseconds.
   integration-dns:
     image: coredns/coredns:1.11.3
@@ -133,6 +134,7 @@ services:
         aliases: [sink-backend, mx.sink.test]
 
   # Records HTTP requests (webhooks, callbacks) and replays them to cases; see http-sink/http_sink.py.
+  # It is also mx.silent-sink.test, MX for silent.test: it takes SMTP connections and never greets.
   integration-http-sink:
     image: python:3.13-alpine
     command: ["python3", "-u", "/sink/http_sink.py"]
@@ -140,7 +142,7 @@ services:
       - ./http-sink:/sink:ro
     networks:
       integration:
-        aliases: [http-sink]
+        aliases: [http-sink, mx.silent-sink.test]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/_sink/health', timeout=3)"]
       interval: 5s

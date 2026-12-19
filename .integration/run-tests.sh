@@ -15,6 +15,7 @@ FORWARDS=(
     "2525:mta-backend:25"           # SMTP
     "2587:mta-backend:587"          # Submission
     "28090:mta-backend:8090"        # Robin API
+    "28080:mta-backend:8080"        # Robin service (/metrics/prometheus)
     "2143:imap-backend:143"         # IMAP
     "2526:sink-backend:25"          # robin-sink SMTP (remote MTA)
     "28091:sink-backend:8090"       # robin-sink API (/store, /logs)

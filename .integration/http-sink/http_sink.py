@@ -13,15 +13,22 @@ what arrived. Control routes live under /_sink/ and are never recorded:
 
 Any other request is recorded. It gets the scripted reply whose path is the longest prefix of
 the request path, or 200 {"status": "ok"} when none matches.
+
+It also listens for SMTP on port 25 and never greets, as a mail server that is down but still takes
+connections does. The test DNS makes it the MX of silent.test (mx.silent-sink.test), so mail relayed
+there gets no reply until Robin's greeting timeout.
 """
 
 import json
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 MAX_BODY = 4 * 1024 * 1024
+SILENT_SMTP_PORT = 25
+SILENT_HOLD_SECONDS = 300
 
 lock = threading.Lock()
 recorded = []
@@ -144,7 +151,29 @@ class SinkHandler(BaseHTTPRequestHandler):
         print("%s %s" % (self.address_string(), fmt % args), flush=True)
 
 
+def silent_smtp():
+    """Accepts SMTP connections and never greets."""
+    listener = socket.create_server(("0.0.0.0", SILENT_SMTP_PORT), backlog=64)
+    print("silent SMTP listening on :%d" % SILENT_SMTP_PORT, flush=True)
+    while True:
+        connection, address = listener.accept()
+        threading.Thread(target=hold, args=(connection, address), daemon=True).start()
+
+
+def hold(connection, address):
+    """Reads and drops what the client sends until it hangs up, or the hold ends."""
+    connection.settimeout(SILENT_HOLD_SECONDS)
+    with connection:
+        try:
+            while connection.recv(4096):
+                pass
+        except OSError:
+            pass
+    print("silent SMTP released %s:%d" % address[:2], flush=True)
+
+
 if __name__ == "__main__":
+    threading.Thread(target=silent_smtp, daemon=True).start()
     server = ThreadingHTTPServer(("0.0.0.0", 8080), SinkHandler)
     print("http-sink listening on :8080", flush=True)
     server.serve_forever()

@@ -232,7 +232,7 @@ workloads use `.perf/`, and production-oriented deployment uses `.suite/`.
 ├── run-tests.sh          # Container test entrypoint
 ├── tests.Dockerfile      # Maven 3.9.9 / Corretto 21
 ├── etc/                  # Test-specific application configurations
-│   ├── coredns/          # Test DNS: Corefile and zones (remote.test, rbl.test)
+│   ├── coredns/          # Test DNS: Corefile and zones (remote.test, silent.test, rbl.test)
 │   ├── dovecot/          # Dovecot config (mounted)
 │   └── rspamd/           # Rspamd test overrides
 └── db-init/              # Database init scripts
@@ -256,7 +256,7 @@ the stack has three services that let cases test outbound paths without the inte
 | Service | Network names | Role |
 |---|---|---|
 | `integration-sink` | `sink-backend`, `mx.sink.test` | A second Robin, the remote MTA. It accepts any recipient, stores mail in local maildirs readable through `GET /store/<domain>/<user>/new/`, and answers scripted addresses from `sink-cfg/scenarios.json5` (`tempfail@`, `tempfail-full@`, `greylist@`, `permfail@`, `permfail-quota@`, `permfail-policy@remote.test`). Each also takes a `+tag` (`permfail+my-case@remote.test`) so concurrent cases use their own address. |
-| `integration-dns` | `dns-backend` | CoreDNS. Serves `remote.test` (MX `mx.sink.test`), `example.com` (MX `mx.robin.test`, Robin under test, so DSNs to local senders come back as in production) and `rbl.test` (`127.0.0.2` listed), and forwards everything else to Docker DNS. Robin under test uses it through `server.json5` `dns.servers`. |
+| `integration-dns` | `dns-backend` | CoreDNS. Serves `remote.test` (MX `mx.sink.test`), `silent.test` (MX `mx.silent-sink.test`, the http-sink, which never greets), `example.com` (MX `mx.robin.test`, Robin under test, so DSNs to local senders come back as in production) and `rbl.test` (`127.0.0.2` listed), and forwards everything else to Docker DNS. Robin under test uses it through `server.json5` `dns.servers`. |
 | `integration-http-sink` | `http-sink` | Records every HTTP request and serves them back: `GET /_sink/requests?path=/prefix`. Replies can be scripted with `POST /_sink/responses` (`path`, `status`, `body`, `contentType`, `delaySeconds`). See `http-sink/http_sink.py`. |
 
 Robin under test relays authenticated (outbound) mail by MX lookup (`cfg/relay.json5`), so a
@@ -327,9 +327,10 @@ port publishing is needed:
 |---|---|
 | `2525` / `2587` | Robin under test, SMTP / submission |
 | `28090` | Robin under test, API (`/logs`, `/client/...`) |
+| `28080` | Robin under test, service (`/metrics/prometheus`) |
 | `2143` | Dovecot IMAP |
 | `2526` / `28091` | robin-sink, SMTP / API (`/store`, `/logs`) |
-| `28099` | http-sink |
+| `28099` | http-sink; also `mx.silent-sink.test`, the MX of `silent.test`, which takes SMTP connections and never greets |
 
 It explicitly loads `.integration/client-cfg`, while the remote MTA mounts `.integration/cfg`
 read-only with database configuration synchronization disabled.

@@ -20,6 +20,12 @@ rbl.test {
     errors
 }
 
+silent.test {
+    file /etc/coredns/silent.test.db
+    log
+    errors
+}
+
 . {
     forward . 127.0.0.11
     errors
