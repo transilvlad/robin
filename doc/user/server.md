@@ -68,6 +68,12 @@ no message behind. A message that arrived by BDAT is not checked this way, so a
 message Robin relays with DATA has such a lone dot doubled, as a dot at a line
 start is, and no server on its way ends the message there.
 
+A message refused while its data is still arriving (over `messageSizeLimit`,
+too slow, or not writable to storage) gets its `552` or `451` reply and the
+connection is closed: the rest of the message is unread and must not be taken
+as commands. A refused BDAT chunk is read and dropped first, except a single
+chunk larger than `messageSizeLimit`, which closes the connection unread.
+
 Lines are read with fixed bounds, line ending included:
 
 | Input | Limit | Over the limit |

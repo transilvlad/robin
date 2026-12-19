@@ -435,7 +435,7 @@ one address cannot hold every worker.
 - Client sends DATA at 5 KB/s (below 10 KB/s minimum)
 - After 5 seconds grace period, rate check begins
 - Transfer rate: 5000 bytes in 10s = 500 B/s (too slow)
-- Connection terminated with IOException
+- Client receives `451 4.3.2 Internal server error [...] Slow transfer detected` and the connection is closed
 - Metric: robin_dos_slowtransfer_rejection_total incremented
 - Log: "Slow transfer detected for 203.0.113.100: 5000 bytes in 10s (500 B/s, minimum: 10240 B/s)"
 ```

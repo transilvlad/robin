@@ -1,5 +1,6 @@
 package com.mimecast.robin.smtp.extension.server;
 
+import com.mimecast.robin.config.server.ListenerConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.main.Foundation;
@@ -13,6 +14,7 @@ import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.verb.Verb;
 import com.mimecast.robin.storage.LocalStorageClient;
 import com.mimecast.robin.storage.StorageProcessor;
+import com.mimecast.robin.util.Sleep;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -187,6 +189,51 @@ class ServerDataTest {
             assertTrue(connection.getOutput().contains("451 4.3.2 Internal server error"));
             assertTrue(closed.get());
             assertFalse(saved.get());
+            assertTrue(connection.getSocket().isClosed(), "The unread message must not be read as commands");
+        } finally {
+            Factories.setStorageClient(null);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void dataOverTheSizeLimitIsRefusedAndTheConnectionClosed(boolean blackholed) throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder("Subject: Big\r\n\r\n"
+                + "a".repeat(100) + "\r\n.\r\nRSET\r\n"));
+        connection.setSocket(new Socket());
+        connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com").setBlackholed(blackholed));
+
+        assertFalse(new ServerData().setEmailSizeLimit(50).process(connection, new Verb("DATA")));
+
+        assertTrue(connection.getOutput().contains("552 5.3.4"), connection.getOutput());
+        assertTrue(connection.getSocket().isClosed(), "The unread message must not be read as commands");
+    }
+
+    @Test
+    void slowDataIsRefusedAndTheConnectionClosed() throws IOException {
+        Factories.setStorageClient(() -> new LocalStorageClient() {
+            @Override
+            public OutputStream getStream() {
+                return new ByteArrayOutputStream() {
+                    @Override
+                    public void write(byte[] bytes, int offset, int length) {
+                        Sleep.nap(1100);
+                        super.write(bytes, offset, length);
+                    }
+                };
+            }
+        });
+        try {
+            ConnectionMock connection = new ConnectionMock(new StringBuilder("Subject: Slow\r\n\r\nBody\r\n.\r\n"));
+            connection.setSocket(new Socket());
+            connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com"));
+            ServerData data = new ServerData();
+            data.setListenerConfig(new ListenerConfig(Map.of("maxDataTimeoutSeconds", 1)));
+
+            assertFalse(data.process(connection, new Verb("DATA")));
+
+            assertTrue(connection.getOutput().contains("Slow transfer detected"), connection.getOutput());
+            assertTrue(connection.getSocket().isClosed(), "The unread message must not be read as commands");
         } finally {
             Factories.setStorageClient(null);
         }

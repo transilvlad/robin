@@ -192,7 +192,7 @@ public class ServerData extends ServerProcessor {
                     return false;
                 }
             } catch (LimitExceededException e) {
-                connection.write(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
+                refuseAndClose(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
                 return false;
             }
         } else {
@@ -207,7 +207,7 @@ public class ServerData extends ServerProcessor {
                     return false;
                 }
             } catch (LimitExceededException e) {
-                connection.write(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
+                refuseAndClose(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
                 return false;
             }
 
@@ -317,8 +317,7 @@ public class ServerData extends ServerProcessor {
                 return false;
             }
         } catch (LimitExceededException e) {
-            connection.write(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
-            // Don't close - connection may be reused for next envelope.
+            refuseAndClose(String.format(SmtpResponses.MESSAGE_SIZE_LIMIT_EXCEEDED_552, connection.getSession().getUID()));
             return false;
         }
 
@@ -374,35 +373,18 @@ public class ServerData extends ServerProcessor {
         connection.resetSmtpResponseSent();
 
         StorageClient storageClient = Factories.getStorageClient(connection, extension);
-        ListenerConfig config = getListenerConfig();
+        SlowTransferOutputStream dosStream = null;
 
         try (CountingOutputStream cos = new CountingOutputStream(openReceiptStream(storageClient))) {
             connection.setTimeout(connection.getSession().getExtendedTimeout());
 
             // Apply DoS protections if enabled.
-            if (config != null && config.isDosProtectionEnabled()) {
-                SlowTransferOutputStream dosStream = new SlowTransferOutputStream(
-                        cos,
-                        config.getMinDataRateBytesPerSecond(),
-                        config.getMaxDataTimeoutSeconds(),
-                        connection.getSession().getFriendAddr()
-                );
-                connection.readMultiline(dosStream, emailSizeLimit, headerFraming());
-                bytesReceived = cos.getByteCount();
-
-                // Check if slow transfer was detected.
-                if (dosStream.isSlowTransferDetected()) {
-                    connection.setTimeout(connection.getSession().getTimeout());
-                    SmtpMetrics.incrementDosSlowTransferRejection();
-                    connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID())
-                            + " Slow transfer detected");
-                    return false;
-                }
-            } else {
-                // No DoS protection, use normal stream.
-                connection.readMultiline(cos, emailSizeLimit, headerFraming());
-                bytesReceived = cos.getByteCount();
-            }
+            dosStream = slowTransferStream(cos);
+            connection.readMultiline(dosStream != null ? dosStream : cos, emailSizeLimit, headerFraming());
+            bytesReceived = cos.getByteCount();
+        } catch (LimitExceededException e) {
+            abortReceipt(storageClient, e);
+            throw e;
         } catch (IOException e) {
             abortReceipt(storageClient, e);
             if (e instanceof HeaderFraming.InvalidHeaderException) {
@@ -410,10 +392,16 @@ public class ServerData extends ServerProcessor {
             }
             if (e instanceof SubmissionLimits.QuotaException) throw e;
             if (e instanceof SmtpProtocolException) throw e;
-            log.error("Failed receiving SMTP DATA into durable storage: {}", e.getMessage());
-            if (!connection.isSmtpResponseSent()) {
-                connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
+
+            // The rest of the message is unread, so the connection is closed after the reply.
+            if (dosStream != null && dosStream.isSlowTransferDetected()) {
+                SmtpMetrics.incrementDosSlowTransferRejection();
+                refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID())
+                        + " Slow transfer detected");
+                return false;
             }
+            log.error("Failed receiving SMTP DATA into durable storage: {}", e.getMessage());
+            refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
             return false;
         } finally {
             connection.setTimeout(connection.getSession().getTimeout());
@@ -575,9 +563,8 @@ public class ServerData extends ServerProcessor {
                     if (e instanceof HeaderFraming.InvalidHeaderException) throw e;
                     if (e instanceof SubmissionLimits.QuotaException) throw e;
                     log.error("Failed receiving SMTP BDAT into durable storage: {}", e.getMessage());
-                    if (!connection.isSmtpResponseSent()) {
-                        connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
-                    }
+                    // The rest of the chunk may be unread, so the connection is closed after the reply.
+                    refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
                     return false;
                 }
 
@@ -623,6 +610,25 @@ public class ServerData extends ServerProcessor {
         }
     }
 
+    /**
+     * Wraps the receipt stream to detect slow transfers when DoS protection is enabled.
+     *
+     * @param output Receipt stream.
+     * @return SlowTransferOutputStream instance, or null when DoS protection is disabled.
+     */
+    private SlowTransferOutputStream slowTransferStream(OutputStream output) {
+        ListenerConfig config = getListenerConfig();
+        if (config == null || !config.isDosProtectionEnabled()) {
+            return null;
+        }
+        return new SlowTransferOutputStream(
+                output,
+                config.getMinDataRateBytesPerSecond(),
+                config.getMaxDataTimeoutSeconds(),
+                connection.getSession().getFriendAddr()
+        );
+    }
+
     private HeaderFraming headerFraming() {
         return connection.getSession().getEnvelopes().getLast().getHeaderFraming();
     }
@@ -633,7 +639,7 @@ public class ServerData extends ServerProcessor {
         return verb.getKey().equals("bdat") ? headerFraming().receivingStream(limited) : limited;
     }
 
-    private void abortReceipt(StorageClient client, IOException failure) {
+    private void abortReceipt(StorageClient client, Exception failure) {
         try {
             client.abort();
         } catch (IOException cleanupFailure) {

@@ -128,7 +128,8 @@ public abstract class SmtpFoundation {
      * @throws IOException Unable to communicate.
      */
     public void setTimeout(int timeout) throws IOException {
-        if (socket != null) {
+        // A refusal may have closed the socket already.
+        if (socket != null && !socket.isClosed()) {
             socket.setSoTimeout(timeout);
         }
     }
