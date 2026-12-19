@@ -156,12 +156,13 @@ Robin's own DKIM signing (`dkimSigning` in `rspamd.json5`) exports these, as scr
 - `robin_dkim_signing_failures_total` - Signatures not made, tagged by `domain` and `reason`:
   - `key_missing` - the key is missing, unreadable or invalid; the message is sent without that signature
   - `key_unauthorized` - Robin Admin refused Robin's API key (401 or 403); the message is sent without the domain's signature
-  - `signer_failed` - Rspamd or the native signer failed, timed out or returned no signature; the message is deferred
+  - `signer_declined` - Rspamd or the native signer answered without a signature; the message is sent without that signature
+  - `signer_failed` - Rspamd or the native signer failed or timed out; the message is deferred
   - `lookup_failed` - the signing lookup's database, or Robin Admin, did not answer; the message is deferred
 
 `domain` is the signing domain, or the sender domain for `key_unauthorized` and `lookup_failed`, which fail before a
 signing domain is known. Each failure counts once per attempt, so a deferred message counts again when its sender
-retries it. Alert on any `key_missing` or `key_unauthorized`: mail of that domain is going out unsigned and may fail
+retries it. Alert on any `key_missing`, `key_unauthorized` or `signer_declined`: mail of that domain is going out unsigned and may fail
 its DMARC policy. See [Robin's own DKIM signing](rspamd.md#robins-own-dkim-signing).
 
 These metrics help monitor email security filtering effectiveness and system stability.

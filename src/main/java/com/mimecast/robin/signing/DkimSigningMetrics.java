@@ -28,7 +28,11 @@ public final class DkimSigningMetrics {
          */
         KEY_UNAUTHORIZED("key_unauthorized"),
         /**
-         * The signer failed, timed out or returned no signature; the message is deferred.
+         * The signer answered without a signature; the message goes without that signature.
+         */
+        SIGNER_DECLINED("signer_declined"),
+        /**
+         * The signer failed or timed out; the message is deferred.
          */
         SIGNER_FAILED("signer_failed"),
         /**

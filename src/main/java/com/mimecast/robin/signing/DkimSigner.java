@@ -27,8 +27,10 @@ public interface DkimSigner {
      * @param domain     Signing domain ({@code d=} tag).
      * @param selector   DKIM selector ({@code s=} tag).
      * @param privateKey Base64-encoded PKCS8 private key (no PEM headers, no whitespace).
-     * @return The {@code DKIM-Signature} header value (without field name), or empty if signing failed.
-     * @throws IOException If the email file cannot be read.
+     * @return The {@code DKIM-Signature} header value (without field name), or empty if the signer will not
+     *         sign this message with this key; the message is then sent without that signature.
+     * @throws IOException If the email file cannot be read, or the signer cannot be reached or fails;
+     *                     the message is then deferred.
      */
     Optional<String> sign(File emailFile, String domain, String selector, String privateKey) throws IOException;
 
@@ -42,8 +44,9 @@ public interface DkimSigner {
      * @param domain     Signing domain ({@code d=} tag).
      * @param selector   DKIM selector ({@code s=} tag).
      * @param privateKey Base64-encoded PKCS8 private key (no PEM headers, no whitespace).
-     * @return The {@code DKIM-Signature} header value (without field name), or empty if signing failed.
-     * @throws IOException If signing fails due to I/O.
+     * @return The {@code DKIM-Signature} header value (without field name), or empty if the signer will not
+     *         sign this message with this key; the message is then sent without that signature.
+     * @throws IOException If the signer cannot be reached or fails; the message is then deferred.
      */
     default Optional<String> sign(byte[] emailBytes, String domain, String selector, String privateKey) throws IOException {
         File temp = File.createTempFile("dkim-sign-", ".eml");

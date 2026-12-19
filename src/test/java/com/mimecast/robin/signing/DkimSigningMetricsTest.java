@@ -45,11 +45,12 @@ class DkimSigningMetricsTest {
         String scrape = registry.scrape();
 
         assertTrue(scrape.contains("robin_dkim_signed_total{domain=\"example.com\"} 2.0"), scrape);
-        for (String reason : List.of("key_missing", "key_unauthorized", "signer_failed", "lookup_failed")) {
+        for (String reason : List.of("key_missing", "key_unauthorized", "signer_declined", "signer_failed",
+                "lookup_failed")) {
             assertTrue(scrape.contains("robin_dkim_signing_failures_total{domain=\"example.net\",reason=\""
                     + reason + "\"} 1.0"), scrape);
         }
-        assertEquals(List.of("key_missing", "key_unauthorized", "signer_failed", "lookup_failed"),
+        assertEquals(List.of("key_missing", "key_unauthorized", "signer_declined", "signer_failed", "lookup_failed"),
                 List.of(Reason.values()).stream().map(Reason::getTag).toList(), "Only these reasons are reported");
     }
 

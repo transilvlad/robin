@@ -1,9 +1,12 @@
 package com.mimecast.robin.signing;
 
+import org.apache.james.jdkim.DKIMVerifier;
+import org.apache.james.jdkim.exceptions.FailException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -11,6 +14,7 @@ import java.nio.file.Files;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.util.Base64;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -35,6 +39,7 @@ class NativeDkimSignerTest {
     private NativeDkimSigner signer;
     private File emailFile;
     private String privateKeyBase64;
+    private String publicKeyBase64;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -44,6 +49,7 @@ class NativeDkimSignerTest {
         keyGen.initialize(2048);
         KeyPair keyPair = keyGen.generateKeyPair();
         privateKeyBase64 = Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded());
+        publicKeyBase64 = Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
 
         emailFile = File.createTempFile("native-dkim-test-", ".eml");
         Files.writeString(emailFile.toPath(), EMAIL_CONTENT);
@@ -102,5 +108,42 @@ class NativeDkimSignerTest {
     void testSignThrowsOnInvalidKey() {
         assertThrows(IOException.class,
                 () -> signer.sign(emailFile, "example.com", "default", "not-valid-base64!!!"));
+    }
+
+    private DKIMVerifier verifier() {
+        return new DKIMVerifier((method, selector, token) -> List.of("v=DKIM1; k=rsa; p=" + publicKeyBase64));
+    }
+
+    private String signed(String email) throws IOException {
+        return "DKIM-Signature: " + signer.sign(email.getBytes(StandardCharsets.US_ASCII), "example.com", "default",
+                privateKeyBase64).orElseThrow() + "\r\n" + email;
+    }
+
+    @Test
+    void signsContentHeadersAndOversignsFrom() throws Exception {
+        String email = "From: sender@example.com\r\nTo: rcpt@example.com\r\nCc: copy@example.com\r\n"
+                + "Subject: Test\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nBody\r\n";
+        String message = signed(email);
+        assertTrue(message.contains("h=" + NativeDkimSigner.SIGNED_HEADERS + ";"), message);
+        assertEquals(1, verifier().verify(new ByteArrayInputStream(
+                message.getBytes(StandardCharsets.US_ASCII))).size());
+
+        for (String added : List.of("From: attacker@example.net\r\n", "Reply-To: attacker@example.net\r\n",
+                "Content-Type: text/html\r\n")) {
+            String tampered = message.replace("\r\n\r\nBody", "\r\n" + added + "\r\nBody");
+            assertThrows(FailException.class, () -> verifier().verify(new ByteArrayInputStream(
+                    tampered.getBytes(StandardCharsets.US_ASCII))), added);
+        }
+    }
+
+    @Test
+    void refusesKeysShorterThan1024Bits() throws Exception {
+        KeyPairGenerator keyGen = KeyPairGenerator.getInstance("RSA");
+        keyGen.initialize(512);
+        String weakKey = Base64.getEncoder().encodeToString(keyGen.generateKeyPair().getPrivate().getEncoded());
+
+        IOException failure = assertThrows(IOException.class,
+                () -> signer.sign(emailFile, "example.com", "default", weakKey));
+        assertTrue(failure.getMessage().contains("at least " + NativeDkimSigner.MIN_KEY_BITS), failure.getMessage());
     }
 }

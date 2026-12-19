@@ -53,12 +53,10 @@ class RspamdDkimSignerTest {
     }
 
     @Test
-    void testSignReturnsEmptyOnServerError() throws IOException {
+    void testSignFailsOnServerError() {
         server.enqueue(new MockResponse().setStatus("HTTP/1.1 500 Internal Server Error"));
 
-        Optional<String> result = signer.sign(emailFile, "example.com", "default", "FAKEKEY");
-
-        assertFalse(result.isPresent());
+        assertThrows(IOException.class, () -> signer.sign(emailFile, "example.com", "default", "FAKEKEY"));
     }
 
     @Test

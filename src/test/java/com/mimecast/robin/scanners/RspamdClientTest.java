@@ -446,11 +446,32 @@ class RspamdClientTest {
     }
 
     @Test
-    void testSignReturnsEmptyOnServerError() throws IOException {
+    void testSignFailsOnServerError() {
         mockWebServer.enqueue(new MockResponse().setStatus("HTTP/1.1 500 Internal Server Error"));
 
-        Optional<String> result = client.sign(cleanFile, "example.com", "default", "FAKEBASE64KEY");
-        assertFalse(result.isPresent(), "Sign should return empty on server error");
+        IOException failure = assertThrows(IOException.class,
+                () -> client.sign(cleanFile, "example.com", "default", "FAKEBASE64KEY"));
+        assertTrue(failure.getMessage().contains("HTTP 500"), failure.getMessage());
+    }
+
+    @Test
+    void testSignFailsOnReplyThatIsNotJson() {
+        mockWebServer.enqueue(new MockResponse().setStatus("HTTP/1.1 200 OK").setBody("<html>busy</html>"));
+        assertThrows(IOException.class, () -> client.sign(cleanFile, "example.com", "default", "FAKEBASE64KEY"));
+
+        mockWebServer.enqueue(new MockResponse().setStatus("HTTP/1.1 200 OK").setBody(""));
+        assertThrows(IOException.class, () -> client.sign(cleanFile, "example.com", "default", "FAKEBASE64KEY"));
+    }
+
+    @Test
+    void testSignReturnsEmptyWhenRspamdDeclinesTheKey() throws IOException {
+        // What Rspamd answers a key it cannot sign with.
+        mockWebServer.enqueue(new MockResponse()
+                .setStatus("HTTP/1.1 200 OK")
+                .setBody("{\"milter\":{\"add_headers\":{\"DKIM-Signature\":[]},\"remove_headers\":{\"X-Spam\":0}}}")
+                .addHeader("Content-Type", "application/json"));
+
+        assertFalse(client.sign(cleanFile, "example.com", "default", "FAKEBASE64KEY").isPresent());
     }
 
     /**

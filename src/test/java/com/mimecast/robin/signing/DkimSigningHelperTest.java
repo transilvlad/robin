@@ -11,6 +11,7 @@ import com.mimecast.robin.scanners.DkimSigningLookupStub;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.Session;
 import com.google.gson.Gson;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -134,14 +135,7 @@ class DkimSigningHelperTest {
 
         withSigning(Map.of("enabled", true, "keyPath", directory + "/$domain.$selector.key"),
                 List.<String[]>of(new String[]{"example.com", "s1"}), () -> {
-                    // A signer that is down or refuses, as Rspamd answering with an error.
-                    Factories.setDkimSigner(() -> (DkimSigner) (file, domain, selector, key) -> Optional.empty());
-                    IOException noSignature = assertThrows(IOException.class,
-                            () -> DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession));
-                    assertTrue(noSignature.getMessage().contains("domain=example.com"), noSignature.getMessage());
-                    assertEquals(MESSAGE, read(message), "Left unsigned, for its sender to retry");
-
-                    // A signer that cannot be reached.
+                    // A signer that cannot be reached, or that answers with an error.
                     Factories.setDkimSigner(() -> new DkimSigner() {
                         @Override
                         public Optional<String> sign(java.io.File file, String domain, String selector, String key)
@@ -151,10 +145,32 @@ class DkimSigningHelperTest {
                     });
                     IOException unreachable = assertThrows(IOException.class,
                             () -> DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession));
-                    assertTrue(unreachable.getMessage().contains("Connection refused"), unreachable.getMessage());
+                    assertTrue(unreachable.getMessage().contains("domain=example.com")
+                            && unreachable.getMessage().contains("Connection refused"), unreachable.getMessage());
                     assertEquals(MESSAGE, read(message), "Left unsigned, for its sender to retry");
-                    assertEquals(2.0, failures("example.com", "signer_failed"));
+                    assertEquals(1.0, failures("example.com", "signer_failed"));
                     assertNull(metrics.find("robin.dkim.signed").counter());
+                });
+    }
+
+    @Test
+    void aSignerThatAnswersWithoutASignatureLeavesOnlyItOutRatherThanHoldTheMessage() throws Exception {
+        Path message = Files.writeString(directory.resolve("qeml-declined-0.eml"), MESSAGE);
+        RelaySession relaySession = relaySession(message);
+        Files.writeString(directory.resolve("example.com.declined.key"), "AAAA");
+        Files.writeString(directory.resolve("example.com.signed.key"), "BBBB");
+
+        withSigning(Map.of("enabled", true, "keyPath", directory + "/$domain.$selector.key"),
+                List.of(new String[]{"example.com", "declined"}, new String[]{"example.com", "signed"}), () -> {
+                    // As Rspamd answers a key it cannot use, or when it is not set to sign what Robin sends it.
+                    Factories.setDkimSigner(() -> (DkimSigner) (file, domain, selector, key) ->
+                            "declined".equals(selector) ? Optional.empty() : Optional.of("v=1; s=" + selector));
+
+                    DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
+
+                    assertEquals("DKIM-Signature: v=1; s=signed\r\n" + MESSAGE, read(message));
+                    assertEquals(1.0, failures("example.com", "signer_declined"));
+                    assertNull(metrics.find("robin.dkim.signing.failures").tag("reason", "signer_failed").counter());
                 });
     }
 
@@ -226,6 +242,27 @@ class DkimSigningHelperTest {
                     DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
                     assertTrue(read(message).startsWith("DKIM-Signature: ")
                             && read(message).contains("s=s1; d=example.com;"), read(message));
+                });
+    }
+
+    @Test
+    void aKeyTooShortForTheNativeSignerLeavesItsSignatureOutRatherThanHoldTheMessage() throws Exception {
+        Path message = Files.writeString(directory.resolve("qeml-short-0.eml"), MESSAGE);
+        RelaySession relaySession = relaySession(message);
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(512);
+        Files.writeString(directory.resolve("example.com.short.key"), pem(generator.generateKeyPair().getPrivate()));
+        Files.writeString(directory.resolve("example.com.long.key"), pem(rsaKey()));
+
+        withSigning(Map.of("enabled", true, "backend", "native", "keyPath", directory + "/$domain.$selector.key"),
+                List.of(new String[]{"example.com", "short"}, new String[]{"example.com", "long"}), () -> {
+                    DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
+
+                    String signed = read(message);
+                    assertTrue(signed.contains("s=long; d=example.com;") && !signed.contains("s=short;"), signed);
+                    assertEquals(1.0, failures("example.com", "key_missing"));
+                    assertEquals(0.0, metrics.find("robin.dkim.signing.failures").tag("reason", "signer_failed")
+                            .counters().stream().mapToDouble(Counter::count).sum());
                 });
     }
 
@@ -311,15 +348,23 @@ class DkimSigningHelperTest {
         assertEquals(base64, DkimSigningHelper.privateKey(base64, nativeSigner), "PEM armour is optional");
         DkimSigningHelper.privateKey(ed25519, rspamd);
         DkimSigningHelper.privateKey("-----BEGIN RSA PRIVATE KEY-----\nMAA=\n-----END RSA PRIVATE KEY-----\n", rspamd);
+        // The bare key "rspamadm dkim_keygen -t ed25519" writes: 64 bytes that are no PKCS8 structure.
+        String rawEd25519 = Base64.getEncoder().encodeToString(new byte[64]);
+        assertEquals(rawEd25519, DkimSigningHelper.privateKey(rawEd25519 + "\n", rspamd), "Rspamd's own key form");
         assertEquals("AAAA", DkimSigningHelper.privateKey("AAAA", plugin), "A plugin's own keys are its to check");
 
-        for (String invalid : List.of("", "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n", "%%%",
-                "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
-                "-----BEGIN ENCRYPTED PRIVATE KEY-----\n" + base64 + "\n-----END ENCRYPTED PRIVATE KEY-----\n",
-                "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n")) {
+        for (String invalid : List.of("", "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n", "%%%")) {
             assertThrows(IOException.class, () -> DkimSigningHelper.privateKey(invalid, rspamd), invalid);
         }
         assertThrows(IOException.class, () -> DkimSigningHelper.privateKey(ed25519, nativeSigner));
+        assertThrows(IOException.class, () -> DkimSigningHelper.privateKey(rawEd25519, nativeSigner));
+        assertThrows(IOException.class, () -> DkimSigningHelper.privateKey(
+                "-----BEGIN RSA PRIVATE KEY-----\n" + base64 + "\n-----END RSA PRIVATE KEY-----\n", nativeSigner));
+        KeyPairGenerator shortRsa = KeyPairGenerator.getInstance("RSA");
+        shortRsa.initialize(512);
+        String shortKey = pem(shortRsa.generateKeyPair().getPrivate());
+        assertThrows(IOException.class, () -> DkimSigningHelper.privateKey(shortKey, nativeSigner));
+        DkimSigningHelper.privateKey(shortKey, rspamd);
         assertThrows(IOException.class, () -> DkimSigningHelper.privateKey("%%%", plugin));
         assertThrows(IOException.class, () -> DkimSigningHelper.privateKey("", plugin));
     }

@@ -13,6 +13,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
+import java.security.interfaces.RSAPrivateKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Base64;
 import java.util.Optional;
@@ -20,7 +21,10 @@ import java.util.Optional;
 /**
  * DKIM signer using Apache jDKIM — no external service required.
  * <p>
- * Signs with {@code rsa-sha256} using relaxed/simple canonicalization.
+ * Signs with {@code rsa-sha256} using relaxed/simple canonicalization. Besides the identity
+ * and content headers, the From header is signed once more than it occurs, so a second From
+ * cannot be added without breaking the signature (RFC 6376 section 8.15). Keys shorter than
+ * 1024 bits are refused (RFC 8301); keys shorter than 2048 bits are logged.
  * The private key must be PKCS8 DER content encoded as base64 (no PEM
  * headers, no whitespace), as {@link DkimSigningHelper} reads it from a PKCS8 PEM key.
  */
@@ -28,6 +32,22 @@ public class NativeDkimSigner implements DkimSigner {
     private static final Logger log = LogManager.getLogger(NativeDkimSigner.class);
 
     private static final String HEADER_PREFIX = "DKIM-Signature:";
+
+    /**
+     * Signed header fields. Absent fields are signed as empty, so they cannot be added later.
+     */
+    static final String SIGNED_HEADERS =
+            "from:from:to:cc:reply-to:subject:date:message-id:mime-version:content-type";
+
+    /**
+     * Shortest RSA key accepted for signing, in bits.
+     */
+    static final int MIN_KEY_BITS = 1024;
+
+    /**
+     * RSA key length in bits below which signing logs a warning.
+     */
+    private static final int RECOMMENDED_KEY_BITS = 2048;
 
     @Override
     public Optional<String> sign(File emailFile, String domain, String selector, String privateKey) throws IOException {
@@ -46,10 +66,19 @@ public class NativeDkimSigner implements DkimSigner {
             byte[] keyBytes = Base64.getDecoder().decode(privateKey);
             PrivateKey key = KeyFactory.getInstance("RSA")
                     .generatePrivate(new PKCS8EncodedKeySpec(keyBytes));
+            int bits = ((RSAPrivateKey) key).getModulus().bitLength();
+            if (bits < MIN_KEY_BITS) {
+                throw new IOException("DKIM key for " + domain + " has " + bits + " bits, at least "
+                        + MIN_KEY_BITS + " are required");
+            }
+            if (bits < RECOMMENDED_KEY_BITS) {
+                log.warn("DKIM key for domain={} selector={} has {} bits; use at least {}",
+                        domain, selector, bits, RECOMMENDED_KEY_BITS);
+            }
 
             DKIMSigner signer = new DKIMSigner(
                     "v=1; a=rsa-sha256; c=relaxed/simple; d=" + domain + "; s=" + selector
-                    + "; h=from:to:subject:date:message-id; bh=; b=", key);
+                    + "; h=" + SIGNED_HEADERS + "; bh=; b=", key);
 
             String result = signer.sign(emailStream);
 

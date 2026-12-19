@@ -521,8 +521,8 @@ public class RspamdClient {
      * @param domain     Signing domain (e.g., {@code "example.com"}).
      * @param selector   DKIM selector (e.g., {@code "default"}).
      * @param privateKey Base64-encoded private key content (no PEM headers/footers).
-     * @return DKIM-Signature header value, or empty if signing failed.
-     * @throws IOException If the email file cannot be read.
+     * @return DKIM-Signature header value, or empty if Rspamd answered without one.
+     * @throws IOException If the email file cannot be read, or Rspamd cannot be reached or answers with an error.
      */
     public Optional<String> sign(File emailFile, String domain, String selector, String privateKey) throws IOException {
         return sign(Files.readAllBytes(emailFile.toPath()), domain, selector, privateKey);
@@ -582,9 +582,10 @@ public class RspamdClient {
      * @param domain     Signing domain (e.g., {@code "example.com"}).
      * @param selector   DKIM selector (e.g., {@code "default"}).
      * @param privateKey Base64-encoded private key content (no PEM headers/footers).
-     * @return DKIM-Signature header value, or empty if signing failed.
+     * @return DKIM-Signature header value, or empty if Rspamd answered without one.
+     * @throws IOException If Rspamd cannot be reached or answers with an error.
      */
-    public Optional<String> sign(byte[] content, String domain, String selector, String privateKey) {
+    public Optional<String> sign(byte[] content, String domain, String selector, String privateKey) throws IOException {
         RequestBody body = RequestBody.create(content, APPLICATION_OCTET_STREAM);
         Request request = new Request.Builder()
                 .url(baseUrl + SCAN_ENDPOINT)
@@ -597,16 +598,17 @@ public class RspamdClient {
 
         try (Response response = httpClient.newCall(request).execute()) {
             if (!response.isSuccessful()) {
-                log.error("Rspamd DKIM sign request failed: HTTP {}", response.code());
-                return Optional.empty();
+                throw new IOException("Rspamd DKIM sign request failed: HTTP " + response.code());
             }
             String responseBody = response.body() != null ? response.body().string() : "{}";
             @SuppressWarnings("unchecked")
             Map<String, Object> result = gson.fromJson(responseBody, Map.class);
+            if (result == null) {
+                throw new IOException("Rspamd DKIM sign reply is empty");
+            }
             return extractDkimSignature(result);
-        } catch (Exception e) {
-            log.error("DKIM sign request failed for domain {}: {}", domain, e.getMessage());
-            return Optional.empty();
+        } catch (JsonParseException e) {
+            throw new IOException("Rspamd DKIM sign reply is not JSON: " + e.getMessage(), e);
         }
     }
 

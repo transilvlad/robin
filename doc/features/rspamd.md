@@ -106,6 +106,13 @@ unavailable key prevents authenticated outbound acceptance with a temporary
 failure, regardless of `onFailure: "continue"`. A sender-supplied DKIM header
 is not fresh signing proof.
 
+When Java `dkimSigning` uses `backend: "native"`, Robin signs From, To, Cc,
+Reply-To, Subject, Date, Message-ID, MIME-Version and Content-Type, and signs
+From once more than it occurs so another From cannot be added. A key shorter than
+1024 bits is treated as an invalid key: its signature is left out, the
+`key_missing` failure is counted and an error is logged. Keys shorter than 2048
+bits are logged as a warning.
+
 Returned DKIM, authentication-result, and spam headers are applied to the actual
 message source before mailbox/relay delivery. Header changes preserve existing
 raw header bytes and the complete binary body, avoiding MIME reserialization
@@ -212,7 +219,8 @@ it soonest:
 |---------|---------|
 | The lookup fails (database down, slow or failing) | Deferred |
 | Robin Admin down, slow or failing | Its last answer for the domain, up to `staleSeconds` old; with none, deferred |
-| The signer fails (Rspamd answering with an error, not at all or with no signature) | Deferred |
+| The signer fails (Rspamd answering with an error or not at all) | Deferred |
+| The signer answers without a signature (Rspamd given a key it cannot use, or not set to sign with keys Robin sends) | Sent without that signature, logged at ERROR |
 | The key file, or Robin Admin's key, is missing, unreadable or invalid | Sent without that signature, logged at ERROR |
 | Robin Admin refuses Robin's API key (401 or 403) | Sent without the domain's signatures, logged at ERROR |
 
@@ -220,9 +228,9 @@ A deferred message is refused with a temporary failure, so its sender retries
 it later. A key only an administrator can fix would hold every message of its
 domain until each bounced, so Robin sends the message without that signature,
 with its other signatures, and logs an ERROR naming the domain, the selector and
-where the key comes from; a refused API key is logged with the sender domain. A key is invalid when it is not base64, or not a PKCS8 RSA or
-Ed25519 key (or a PKCS1 RSA key with Rspamd); the native signer takes PKCS8 RSA
-keys only.
+where the key comes from; a refused API key is logged with the sender domain. A key is invalid when it is empty or not base64; the native
+signer takes PKCS8 RSA keys only. Rspamd checks its own keys, and reads PKCS8 and
+PKCS1 RSA keys and the Ed25519 keys `rspamadm dkim_keygen` writes.
 
 A bot response has no sender to retry it, so while the lookup or the signer
 fails Robin keeps it in the store folder and tries again on the relay queue's
