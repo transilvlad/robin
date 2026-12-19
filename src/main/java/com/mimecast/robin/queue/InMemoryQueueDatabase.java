@@ -4,6 +4,7 @@ import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -107,12 +108,11 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
             return claimed;
         }
 
-        List<IndexKey> keys = new ArrayList<>(readyIndex.headMap(indexKey(nowEpochSeconds, Long.MAX_VALUE, "￿"), true).keySet());
-        for (IndexKey key : keys) {
-            if (claimed.size() >= limit) {
-                break;
-            }
-            String uid = readyIndex.remove(key);
+        // Due keys are read one at a time, so a claim reads as many as it takes, not every due one.
+        Iterator<String> due = readyIndex.headMap(indexKey(nowEpochSeconds, Long.MAX_VALUE, "￿"), true).values().iterator();
+        while (claimed.size() < limit && due.hasNext()) {
+            String uid = due.next();
+            due.remove();
             QueueItem<T> item = items.get(uid);
             if (item == null || item.getState() != QueueItemState.READY) {
                 continue;

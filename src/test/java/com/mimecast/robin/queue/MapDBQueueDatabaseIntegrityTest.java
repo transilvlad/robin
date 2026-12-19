@@ -175,6 +175,37 @@ class MapDBQueueDatabaseIntegrityTest {
     }
 
     @Test
+    void anItemANodeCouldNotReadIsDeliveredByOneThatCan() {
+        File queueFile = tempDir.resolve("readable-again.db").toFile();
+        MapDBQueueDatabase<NewerPayload> database = new MapDBQueueDatabase<>(queueFile, 1, false, 0);
+        database.initialize();
+        try {
+            NewerPayload.readable = true;
+            database.enqueue(QueueItem.restore("claimed", 100, new NewerPayload()).readyAt(1));
+            database.enqueue(QueueItem.restore("ready", 101, new NewerPayload()).readyAt(1));
+            assertEquals(List.of("claimed"),
+                    database.claimReady(1, 2, "consumer", 1000).stream().map(QueueItem::getUid).toList());
+
+            // Rolled back to a version that cannot read them.
+            NewerPayload.readable = false;
+            assertEquals(List.of(), database.claimReady(10, 1001, "consumer", 2000));
+            assertEquals(0, database.releaseExpiredClaims(1001));
+            database.close();
+
+            // Upgraded again: they are in the queue's indexes still, so they are delivered.
+            NewerPayload.readable = true;
+            database = new MapDBQueueDatabase<>(queueFile, 1, false, 0);
+            database.initialize();
+            assertEquals(1, database.releaseExpiredClaims(1001));
+            assertEquals(List.of("ready", "claimed"),
+                    database.claimReady(10, 1002, "consumer", 2000).stream().map(QueueItem::getUid).toList());
+        } finally {
+            NewerPayload.readable = false;
+            database.close();
+        }
+    }
+
+    @Test
     void initializeFailsClearlyWhenAnItemCannotBeRead() {
         Path queueFile = tempDir.resolve("startup-unreadable.db");
         MapDBQueueDatabase<Payload> database = new MapDBQueueDatabase<>(queueFile.toFile(), 1);
@@ -204,6 +235,20 @@ class MapDBQueueDatabaseIntegrityTest {
         IllegalStateException thrown = assertThrows(IllegalStateException.class, database::initialize);
         assertTrue(thrown.getMessage().contains("MapDB queue file failed integrity check"));
         assertTrue(thrown.getMessage().contains("switch backend or rebuild queue file"));
+    }
+
+    /**
+     * A payload only a newer version reads.
+     */
+    private static class NewerPayload implements Serializable {
+        static volatile boolean readable;
+
+        private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
+            in.defaultReadObject();
+            if (!readable) {
+                throw new InvalidObjectException("payload of a newer version");
+            }
+        }
     }
 
     private static class Payload implements Serializable {

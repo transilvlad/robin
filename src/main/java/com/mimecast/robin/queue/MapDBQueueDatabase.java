@@ -14,6 +14,7 @@ import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -201,25 +202,31 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
             return claimed;
         }
 
+        // Due keys are read one at a time, so a claim reads as many as it takes, not every due one.
         String toKey = sortKey(nowEpochSeconds, Long.MAX_VALUE, "~");
-        List<String> readyKeys = new ArrayList<>(readyIndex.headMap(toKey, true).keySet());
-        for (String readyKey : readyKeys) {
-            if (claimed.size() >= limit) {
-                break;
-            }
+        boolean changed = false;
+        Iterator<String> readyKeys = readyIndex.headMap(toKey, true).keySet().iterator();
+        while (claimed.size() < limit && readyKeys.hasNext()) {
+            String readyKey = readyKeys.next();
             String uid = null;
             try {
-                uid = readyIndex.remove(readyKey);
+                // An item that cannot be read keeps its index entry, for a node that can read it.
+                uid = readyIndex.get(readyKey);
                 if (uid != null && quarantinedUids.contains(uid)) {
-                    log.warn("Skipping quarantined MapDB queue item during claim: uid={}", uid);
+                    // Met at every claim while it is due; its quarantine was logged.
+                    log.debug("Skipping quarantined MapDB queue item during claim: uid={}", uid);
                     continue;
                 }
                 QueueItem<T> item = readItem(uid);
                 if (item == null || item.getState() != QueueItemState.READY) {
+                    readyIndex.remove(readyKey);
+                    changed = true;
                     continue;
                 }
                 item.claim(consumerId, claimUntilEpochSeconds);
                 items.put(uid, item);
+                readyIndex.remove(readyKey);
+                changed = true;
                 claimedIndex.put(sortKey(item.getClaimedUntilEpochSeconds(), item.getCreatedAtEpochSeconds(), uid), uid);
                 claimed.add(copyItem(item).holdClaim());
             } catch (Exception | AssertionError e) {
@@ -227,7 +234,9 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
                 quarantineMutation(uid, "CLAIM", e);
             }
         }
-        commit();
+        if (changed) {
+            commit();
+        }
         return claimed;
     }
 
@@ -269,14 +278,20 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
         String toKey = sortKey(nowEpochSeconds, Long.MAX_VALUE, "~");
         List<String> claimKeys = new ArrayList<>(claimedIndex.headMap(toKey, true).keySet());
         for (String claimKey : claimKeys) {
-            String uid = claimedIndex.remove(claimKey);
+            String uid = claimedIndex.get(claimKey);
+            if (uid != null && quarantinedUids.contains(uid)) {
+                continue;
+            }
             try {
+                // An item that cannot be read keeps its index entry, for a node that can read it.
                 QueueItem<T> item = readItem(uid);
                 if (item == null || item.getState() != QueueItemState.CLAIMED) {
+                    claimedIndex.remove(claimKey);
                     continue;
                 }
                 item.readyAt(nowEpochSeconds);
                 items.put(uid, item);
+                claimedIndex.remove(claimKey);
                 readyIndex.put(sortKey(item.getNextAttemptAtEpochSeconds(), item.getCreatedAtEpochSeconds(), uid), uid);
                 released++;
             } catch (Exception | AssertionError e) {
