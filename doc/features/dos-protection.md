@@ -434,7 +434,7 @@ one address cannot hold every worker.
 - First 100 commands processed normally
 - Commands 101-110 trigger 1000ms tarpit delay
 - Commands 111-120 trigger 2000ms tarpit delay
-- After 3 tarpit violations, connection disconnected with 221 response
+- After 3 tarpit violations, connection disconnected with a 421 response, so the client tries again later
 ```
 
 ### Per-Connection Error Limit

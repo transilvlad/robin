@@ -1,5 +1,6 @@
 package com.mimecast.robin.smtp;
 
+import com.mimecast.robin.config.server.ListenerConfig;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
 import org.junit.jupiter.api.BeforeAll;
@@ -9,6 +10,8 @@ import org.junit.jupiter.api.parallel.Isolated;
 import javax.naming.ConfigurationException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Command rate limiting in {@link EmailReceipt}.
@@ -33,5 +36,19 @@ class EmailReceiptCommandRateTest {
 
             assertEquals("quit", connection.getSmtpAuditContext().getTerminationReason(), "Connection " + i);
         }
+    }
+
+    @Test
+    void aConnectionOverTheLimitIsToldToTryAgainLater() {
+        // The third command over the limit closes the connection; a 2xx reply would read as success.
+        ConnectionMock connection = new ConnectionMock(new StringBuilder(
+                "EHLO example.com\r\n" + "NOOP\r\n".repeat(5) + "QUIT\r\n"));
+        connection.getSession().setFriendAddr("127.0.0.1");
+        new EmailReceipt(connection, new ListenerConfig().setMaxCommandsPerMinute(3).setTarpitDelayMillis(0)).run();
+
+        assertTrue(connection.getOutput().endsWith(SmtpResponses.TOO_MANY_COMMANDS_421
+                + " [" + connection.getSession().getUID() + "]\r\n"), connection.getOutput());
+        assertFalse(connection.getOutput().contains("221 "), connection.getOutput());
+        assertEquals("rate_limit", connection.getSmtpAuditContext().getTerminationReason());
     }
 }

@@ -149,6 +149,11 @@ public final class SmtpResponses {
      */
     public static final String TOO_BUSY_421 = "421 4.3.2 Too busy, try again later";
 
+    /**
+     * 421 Too many commands from this connection.
+     */
+    public static final String TOO_MANY_COMMANDS_421 = "421 4.7.0 Too many commands, try again later";
+
     // ========== 5xx Permanent Failure Codes ==========
 
     /**

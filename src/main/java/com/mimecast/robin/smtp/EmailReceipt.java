@@ -738,7 +738,7 @@ public class EmailReceipt implements Runnable {
                     log.warn("Disconnecting {} after {} tarpit violations", clientIp, tarpitViolations);
                     SmtpMetrics.incrementDosCommandFloodRejection();
                     connection.getSmtpAuditContext().setTerminationReason("rate_limit");
-                    connection.write(SmtpResponses.CLOSING_221 + " [" + connection.getSession().getUID() + "]");
+                    connection.write(SmtpResponses.TOO_MANY_COMMANDS_421 + " [" + connection.getSession().getUID() + "]");
                     return false;
                 }
             }
