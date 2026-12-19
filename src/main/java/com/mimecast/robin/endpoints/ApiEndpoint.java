@@ -41,6 +41,54 @@ public class ApiEndpoint extends HttpEndpoint {
     static final int MIN_LOGS_QUERY = 3;
 
     /**
+     * Room for headers, JSON and multipart framing on top of an encoded message.
+     */
+    static final long REQUEST_FRAMING_BYTES = 1048576L;
+
+    /**
+     * Gets the largest request body accepted: by default enough for a message at the largest SMTP
+     * {@code messageSizeLimit}, base64 encoded in JSON, and no less than the endpoint default.
+     * <p>A configured {@code maxRequestBytes} is kept, with a warning when such a message would not fit.
+     *
+     * @param config Endpoint configuration.
+     * @return Bytes.
+     */
+    @Override
+    protected long maxRequestBytes(EndpointConfig config) {
+        long largestMessage = 0;
+        if (Config.getServer() != null) {
+            largestMessage = Math.max(Config.getServer().getSmtpConfig().getEmailSizeLimit(),
+                    Math.max(Config.getServer().getSecureConfig().getEmailSizeLimit(),
+                            Config.getServer().getSubmissionConfig().getEmailSizeLimit()));
+        }
+        return maxRequestBytes(config, largestMessage);
+    }
+
+    /**
+     * Gets the largest request body accepted for a message size limit.
+     *
+     * @param config         Endpoint configuration.
+     * @param largestMessage Largest message accepted over SMTP, in bytes, or 0 when unlimited.
+     * @return Bytes.
+     */
+    static long maxRequestBytes(EndpointConfig config, long largestMessage) {
+        long configured = config.getMaxRequestBytes();
+        if (largestMessage <= 0) {
+            return configured;
+        }
+        long needed = Math.min(1073741824L, (largestMessage + 2) / 3 * 4 + REQUEST_FRAMING_BYTES);
+        if (config.hasProperty("maxRequestBytes")) {
+            if (configured < needed) {
+                log.warn("API maxRequestBytes {} is below the {} bytes a message at the SMTP messageSizeLimit of {} "
+                        + "needs base64 encoded in JSON; larger messages are refused with 413",
+                        configured, needed, largestMessage);
+            }
+            return configured;
+        }
+        return Math.max(configured, needed);
+    }
+
+    /**
      * Starts the API endpoint with endpoint configuration.
      *
      * @param config EndpointConfig containing port and authentication settings (authType, authValue, allowList).

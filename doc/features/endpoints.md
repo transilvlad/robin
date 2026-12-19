@@ -128,7 +128,9 @@ passed to the second, the work pool. A login or health check therefore never wai
 - `queue` - Requests that may wait for a worker in each pool (default: 64). When the first pool is full, new
   connections are closed until a worker is free; when the work pool is full, requests are answered with `503` and
   `Retry-After: 1`.
-- `maxRequestBytes` - Largest request body accepted (default: 26214400, 25 MiB). A request declaring a larger
+- `maxRequestBytes` - Largest request body accepted (default: 26214400, 25 MiB; for the API endpoint, enough for a
+  message at the largest SMTP `messageSizeLimit` base64 encoded in JSON, plus 1 MiB, if that is more, and a lower
+  configured value is warned about at startup). A request declaring a larger
   `Content-Length` is answered with `413` before its body is read; a chunked body that grows past the limit is
   refused with `413` too.
 

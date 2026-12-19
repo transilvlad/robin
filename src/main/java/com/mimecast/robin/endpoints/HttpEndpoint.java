@@ -118,10 +118,11 @@ public abstract class HttpEndpoint {
             throw new IOException(name + " authType is " + config.getAuthType() + " but authValue is blank");
         }
         this.auth = new HttpAuth(config, name);
-        this.guard = new RequestGuard(config.getMaxRequestBytes(), new RequestHosts(config.getAllowedHosts()));
+        long maxRequestBytes = maxRequestBytes(config);
+        this.guard = new RequestGuard(maxRequestBytes, new RequestHosts(config.getAllowedHosts()));
         this.workThreads = config.getThreads();
         this.workQueue = config.getQueue();
-        fitRequestTime(config.getMaxRequestBytes(), name);
+        fitRequestTime(maxRequestBytes, name);
         String warning = openWarning(config, name);
         if (warning != null) {
             log.warn(warning);
@@ -143,6 +144,16 @@ public abstract class HttpEndpoint {
         return name + " has no authentication: anyone who can reach it can use it"
                 + (config.getAllowList().isEmpty() ? "" : " (allowList does not restrict access without authentication)")
                 + "; set authType and authValue, or bind it to a trusted network";
+    }
+
+    /**
+     * Gets the largest request body the endpoint accepts.
+     *
+     * @param config Endpoint configuration.
+     * @return Bytes.
+     */
+    protected long maxRequestBytes(EndpointConfig config) {
+        return config.getMaxRequestBytes();
     }
 
     /**
