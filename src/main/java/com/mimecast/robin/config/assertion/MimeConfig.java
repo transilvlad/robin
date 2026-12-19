@@ -14,6 +14,7 @@ import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.util.Magic;
 
 import java.io.IOException;
+import java.io.Serial;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +33,12 @@ import java.util.Map;
  */
 @SuppressWarnings("unchecked")
 public class MimeConfig extends ConfigFoundation {
+
+    /**
+     * Fixed to the value of earlier releases, so queued envelopes that hold one stay readable.
+     */
+    @Serial
+    private static final long serialVersionUID = 2215182797146831448L;
 
     /**
      * MIME headers.

@@ -2,6 +2,7 @@ package com.mimecast.robin.config.assertion.external;
 
 import com.mimecast.robin.config.BasicConfig;
 
+import java.io.Serial;
 import java.util.Map;
 
 /**
@@ -10,6 +11,12 @@ import java.util.Map;
  * <p>This may be present at envelope level only.
  */
 public class ExternalConfig extends BasicConfig {
+
+    /**
+     * Fixed to the value of earlier releases, so queued envelopes that hold one stay readable.
+     */
+    @Serial
+    private static final long serialVersionUID = 5485044686494333352L;
 
     /**
      * Constructs a new ExternalConfig instance.

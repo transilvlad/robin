@@ -1,19 +1,35 @@
 package com.mimecast.robin.queue;
 
+import com.mimecast.robin.config.BasicConfig;
+import com.mimecast.robin.config.assertion.AssertConfig;
+import com.mimecast.robin.config.assertion.MimeConfig;
+import com.mimecast.robin.config.assertion.external.ExternalConfig;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.security.SecurityPolicy;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InvalidClassException;
+import java.io.ObjectOutputStream;
+import java.lang.reflect.Field;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class QueuePayloadCodecTest {
@@ -151,8 +167,8 @@ class QueuePayloadCodecTest {
         MessageEnvelope envelope = new MessageEnvelope().setMail("sender@example.com").setFile("/tmp/store/queue/a.eml");
         envelope.setRcpts(new ArrayList<>(List.of("a@example.com", "b@example.com")));
         envelope.addScanResult(Map.of("scanner", "rspamd", "score", 4.5, "symbols",
-                List.of(Map.of("name", "BAYES_HAM", "score", new java.math.BigDecimal("-3.0"))),
-                "checked", java.time.Instant.ofEpochSecond(1000), "seen", new java.util.concurrent.ConcurrentHashMap<>(Map.of("a", 1L))));
+                List.of(Map.of("name", "BAYES_HAM", "score", new BigDecimal("-3.0"))),
+                "checked", Instant.ofEpochSecond(1000), "seen", new ConcurrentHashMap<>(Map.of("a", 1L))));
         Session session = new Session().setUID("session-1").setMx(List.of("example.com"));
         session.addEnvelope(envelope);
         session.getSessionTransactionList().addTransaction("SMTP", "220 mx.example.com ESMTP", false);
@@ -162,9 +178,9 @@ class QueuePayloadCodecTest {
         assertEquals(4.5, compact.getSession().getEnvelopes().getFirst().getScanResults().getFirst().get("score"));
 
         // Written by earlier versions as the whole object.
-        var bytes = new java.io.ByteArrayOutputStream();
+        var bytes = new ByteArrayOutputStream();
         bytes.write(0);
-        try (var output = new java.io.ObjectOutputStream(bytes)) {
+        try (var output = new ObjectOutputStream(bytes)) {
             output.writeObject(relaySession);
         }
         RelaySession legacy = QueuePayloadCodec.deserialize(bytes.toByteArray());
@@ -193,18 +209,44 @@ class QueuePayloadCodecTest {
     @Test
     void payloadsHoldingOtherClassesAreNotRead() {
         // A class Robin never queues, standing in for one whose reading runs code.
-        java.io.File foreign = new java.io.File("/etc/passwd");
-        var error = org.junit.jupiter.api.Assertions.assertThrows(QueuePayloadException.class,
+        File foreign = new File("/etc/passwd");
+        var error = assertThrows(QueuePayloadException.class,
                 () -> QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(new ArrayList<>(List.of(foreign)))));
-        assertTrue(error.getCause() instanceof java.io.InvalidClassException, String.valueOf(error.getCause()));
+        assertInstanceOf(InvalidClassException.class, error.getCause());
 
         MessageEnvelope envelope = new MessageEnvelope().setMail("sender@example.com");
         envelope.addScanResult(Map.of("file", foreign));
         Session session = new Session().setUID("session-2");
         session.addEnvelope(envelope);
         byte[] payload = QueuePayloadCodec.serialize(new RelaySession(session));
-        error = org.junit.jupiter.api.Assertions.assertThrows(QueuePayloadException.class,
+        error = assertThrows(QueuePayloadException.class,
                 () -> QueuePayloadCodec.deserialize(payload));
-        assertTrue(error.getCause() instanceof java.io.InvalidClassException, String.valueOf(error.getCause()));
+        assertInstanceOf(InvalidClassException.class, error.getCause());
+    }
+
+    @Test
+    void configurationAnEnvelopeHoldsKeepsTheSerialVersionOfEarlierReleases() throws Exception {
+        Map<Class<?>, Long> released = Map.of(
+                AssertConfig.class, -5313349816586226384L,
+                MimeConfig.class, 2215182797146831448L,
+                BasicConfig.class, -3066739134155692712L,
+                ExternalConfig.class, 5485044686494333352L);
+        for (Map.Entry<Class<?>, Long> entry : released.entrySet()) {
+            // Declared, so a change to the class does not change it.
+            Field declared = entry.getKey().getDeclaredField("serialVersionUID");
+            declared.setAccessible(true);
+            assertEquals(entry.getValue(), declared.getLong(null), entry.getKey().getName());
+        }
+    }
+
+    @Test
+    void envelopesWithAssertionsQueuedByEarlierReleasesAreRead() throws Exception {
+        // Queued in September 2026, before assertion configuration classes gained fields.
+        byte[] payload = Files.readAllBytes(Path.of("src/test/resources/queue/envelope-with-assertions.payload"));
+
+        RelaySession relaySession = QueuePayloadCodec.deserialize(payload);
+
+        assertEquals("tony@example.com", relaySession.getSession().getEnvelopes().getFirst().getRcpts().getFirst());
+        assertNotNull(relaySession.getSession().getEnvelopes().getFirst().getAssertions());
     }
 }

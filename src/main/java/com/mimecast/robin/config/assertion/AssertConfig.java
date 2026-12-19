@@ -5,6 +5,7 @@ import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.config.ConfigFoundation;
 import com.mimecast.robin.main.Factories;
 
+import java.io.Serial;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,12 @@ import java.util.Map;
  */
 @SuppressWarnings("unchecked")
 public class AssertConfig extends ConfigFoundation {
+
+    /**
+     * Fixed to the value of releases that queued envelopes with assertions, so they stay readable.
+     */
+    @Serial
+    private static final long serialVersionUID = -5313349816586226384L;
 
     /**
      * Constructs a new AssertConfig instance.

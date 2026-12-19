@@ -1,12 +1,19 @@
 package com.mimecast.robin.config;
 
 import java.io.IOException;
+import java.io.Serial;
 import java.util.Map;
 
 /**
  * Config generic implemetation.
  */
 public class BasicConfig extends ConfigFoundation {
+
+    /**
+     * Fixed to the value of earlier releases, so queued envelopes that hold one stay readable.
+     */
+    @Serial
+    private static final long serialVersionUID = -3066739134155692712L;
 
     /**
      * Constructs a new BasicConfig instance with given path.
