@@ -20,6 +20,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -35,6 +36,8 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -69,7 +72,8 @@ class SmtpListenerTest {
                             StandardCharsets.US_ASCII)).readLine().startsWith("220"));
                     try (Socket rejected = new Socket("127.0.0.1", port)) {
                         rejected.setSoTimeout(3000);
-                        assertEquals(-1, rejected.getInputStream().read());
+                        assertEquals(SmtpResponses.TOO_BUSY_421, new BufferedReader(new InputStreamReader(
+                                rejected.getInputStream(), StandardCharsets.US_ASCII)).readLine());
                     }
                     assertEquals(1, listener.getActiveThreads());
                 }
@@ -325,6 +329,22 @@ class SmtpListenerTest {
     }
 
     @Test
+    void connectionsPastTheGlobalLimitAreToldTheNodeIsBusy() throws Exception {
+        withListener(new LocalConnectionStore(), Map.of("maxTotalConnections", 1L), port -> {
+            try (Socket held = new Socket("127.0.0.1", port)) {
+                held.setSoTimeout(5000);
+                assertTrue(new BufferedReader(new InputStreamReader(held.getInputStream(),
+                        StandardCharsets.US_ASCII)).readLine().startsWith("220"));
+                try (Socket rejected = new Socket("127.0.0.1", port)) {
+                    rejected.setSoTimeout(5000);
+                    assertEquals(SmtpResponses.TOO_BUSY_421, new BufferedReader(new InputStreamReader(
+                            rejected.getInputStream(), StandardCharsets.US_ASCII)).readLine());
+                }
+            }
+        });
+    }
+
+    @Test
     void theGlobalLimitHoldsWhenConnectionsFromManyAddressesArriveTogether() throws Exception {
         Files.writeString(directory.resolve("server.json5"),
                 "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:false}}");
@@ -514,6 +534,42 @@ class SmtpListenerTest {
             failing.set(false);
             assertTrue(greeting("127.0.0.1", port).startsWith("220"));
         });
+    }
+
+    @Test
+    void aWorkerThatCannotBeStartedRefusesOnlyThatClient() throws Exception {
+        Files.writeString(directory.resolve("server.json5"),
+                "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:false}}");
+        Config.initServer(directory.resolve("server.json5").toString());
+        var listener = new SmtpListener(0, "127.0.0.1", new ListenerConfig(Map.of("dosProtectionEnabled", false)),
+                false, false);
+        Field field = SmtpListener.class.getDeclaredField("executor");
+        field.setAccessible(true);
+        ThreadPoolExecutor workers = (ThreadPoolExecutor) field.get(listener);
+        ThreadFactory threads = workers.getThreadFactory();
+        var starts = new AtomicInteger();
+        // As a JVM at its container's process limit fails to start a thread.
+        workers.setThreadFactory(task -> {
+            if (starts.getAndIncrement() == 0) {
+                throw new OutOfMemoryError("unable to create native thread");
+            }
+            return threads.newThread(task);
+        });
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            var serving = executor.submit(listener::listen);
+            try {
+                waitForBind(listener);
+                int port = listener.getListener().getLocalPort();
+                assertEquals(SmtpResponses.TOO_BUSY_421, greeting("127.0.0.1", port));
+                assertTrue(listener.isListening());
+                assertTrue(greeting("127.0.0.1", port).startsWith("220"));
+            } finally {
+                listener.serverShutdown();
+                serving.get();
+            }
+        } finally {
+            ConfigLoader.load("src/test/resources/cfg/");
+        }
     }
 
     private static void waitForBind(SmtpListener listener) {

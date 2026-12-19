@@ -386,6 +386,9 @@ one address cannot hold every worker.
 - Global connection limit prevents total resource exhaustion
 - Per-IP connection limit prevents single source from monopolizing resources
 - Connections from an address already at its per-IP limit on the node are rejected immediately, without taking a worker
+- A connection refused because the node is at `maxTotalConnections`, or because every worker of the listener is busy, is
+  told `421 4.3.2 Too busy, try again later` before it is closed, so the sending server retries later; implicit TLS
+  listeners close without a reply, as their clients expect a TLS handshake first
 - Metrics track rejection rates for monitoring
 
 **Example Scenario**:

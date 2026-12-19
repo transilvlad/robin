@@ -144,6 +144,11 @@ public final class SmtpResponses {
      */
     public static final String TIMEOUT_421 = "421 4.4.2 Timeout";
 
+    /**
+     * 421 Too many connections on this node.
+     */
+    public static final String TOO_BUSY_421 = "421 4.3.2 Too busy, try again later";
+
     // ========== 5xx Permanent Failure Codes ==========
 
     /**

@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,11 @@ public class SmtpListener {
      * Pause after a failed {@code accept()} so a persistent error does not spin the acceptor.
      */
     private static final int ACCEPT_RETRY_DELAY_MILLIS = 100;
+
+    /**
+     * Reply to a client refused because this node is too busy.
+     */
+    private static final byte[] TOO_BUSY = (SmtpResponses.TOO_BUSY_421 + "\r\n").getBytes(StandardCharsets.US_ASCII);
 
     /**
      * Logs a persistent {@code accept()} failure once a minute rather than on every retry.
@@ -221,6 +227,11 @@ public class SmtpListener {
         } catch (IOException e) {
             log.fatal("Error listening: {}", e.getMessage());
 
+        } catch (RuntimeException | Error e) {
+            // The server keeps no result of this thread, so nothing else would report it.
+            log.fatal("Listener for port {} stopped: {}", port, e.toString());
+            throw e;
+
         } finally {
             try {
                 if (listener != null && !listener.isClosed()) {
@@ -243,7 +254,8 @@ public class SmtpListener {
      * PROXY protocol header there, and checked by the client address the header gives.
      * <p>A failed {@code accept()}, such as when the process runs out of file descriptors,
      * is logged at most once a minute and retried after a short pause instead of stopping the listener.
-     * A failure while admitting one client closes only that client's socket.
+     * A failure while admitting one client closes only that client's socket, as does a worker thread that
+     * cannot be started.
      */
     private void acceptConnection() {
         while (!serverShutdown && !listener.isClosed()) {
@@ -269,10 +281,8 @@ public class SmtpListener {
                             safeAdmit(sock, client, true);
                         }
                     });
-                } catch (RejectedExecutionException e) {
-                    log.warn("SMTP listener overloaded on port {}; closing unserved connection", port);
-                    SmtpMetrics.incrementDosConnectionLimitRejection();
-                    closeSocket(sock);
+                } catch (RejectedExecutionException | OutOfMemoryError e) {
+                    refuseUnserved(sock, e);
                 }
                 continue;
             }
@@ -361,14 +371,31 @@ public class SmtpListener {
                 return;
             }
             executor.execute(() -> serve(sock, client, trackingKey, tracked, isGeoLimited, isWhitelisted));
-        } catch (RejectedExecutionException e) {
-            log.warn("SMTP listener overloaded on port {}; closing unserved connection", port);
-            SmtpMetrics.incrementDosConnectionLimitRejection();
-            closeSocket(sock);
+        } catch (RejectedExecutionException | OutOfMemoryError e) {
+            refuseUnserved(sock, e);
             if (tracked) {
                 releaseOnNode(trackingKey);
             }
         }
+    }
+
+    /**
+     * Refuses a connection no worker can serve: every worker is busy, or a worker thread cannot be
+     * started, as when the process is at its thread limit. Neither stops the listener.
+     *
+     * @param sock  The socket to refuse.
+     * @param cause Why no worker took the connection.
+     */
+    private void refuseUnserved(Socket sock, Throwable cause) {
+        if (cause instanceof OutOfMemoryError) {
+            if (acceptFailureLog.due("worker")) {
+                log.error("SMTP listener on port {} cannot start a worker: {}", port, cause.getMessage());
+            }
+        } else {
+            log.warn("SMTP listener overloaded on port {}; closing unserved connection", port);
+        }
+        SmtpMetrics.incrementDosConnectionLimitRejection();
+        refuseBusy(sock);
     }
 
     /**
@@ -548,7 +575,7 @@ public class SmtpListener {
             log.warn("Rejecting connection from {}: global connection limit reached ({} connections)",
                     remoteIp, maxTotal);
             SmtpMetrics.incrementDosConnectionLimitRejection();
-            closeSocket(sock);
+            refuseBusy(sock);
             return false;
         }
         return true;
@@ -603,6 +630,25 @@ public class SmtpListener {
         }
 
         return true;
+    }
+
+    /**
+     * Tells a client that this node is too busy, so it tries again later, and closes its socket.
+     * <p>The reply is written on a plain listener only: an implicit TLS client expects a handshake.
+     * It is a few bytes on a socket just accepted, whose send buffer is empty, so the write does not
+     * block, also on the accept thread.
+     *
+     * @param sock The socket to refuse.
+     */
+    private void refuseBusy(Socket sock) {
+        if (!secure) {
+            try {
+                sock.getOutputStream().write(TOO_BUSY);
+            } catch (IOException e) {
+                log.debug("Error writing busy reply: {}", e.getMessage());
+            }
+        }
+        closeSocket(sock);
     }
 
     /**
