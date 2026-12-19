@@ -359,7 +359,9 @@ The included Robin Admin Compose files and images share `ROBIN_ADMIN_VERSION`;
 update that value in `.suite/.env` when moving to another published version.
 The gateway's default host address and port are `127.0.0.1:3443`; if changing
 the bind address for a reverse proxy, set `ADMIN_HTTPS_BIND` (for example,
-`0.0.0.0`) only when network access is appropriately restricted.
+`0.0.0.0`) only when network access is appropriately restricted. The production
+overlay applies the same loopback default itself, so an explicit `-f` list that
+omits `docker-compose.override.yaml` does not publish Admin on every interface.
 
 ## Architecture
 

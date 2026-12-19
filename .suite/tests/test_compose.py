@@ -21,7 +21,7 @@ def bash():
 
 
 def production_model(fixture, backend="dovecot", production=True, overrides=None, postgres_tls=False,
-                     postgres_replica=False, overlays=(), profiles=()):
+                     postgres_replica=False, overlays=(), profiles=(), override_file=True):
     suite = fixture.root / ".suite"
     suite.mkdir()
     for path in SUITE.glob("docker-compose*.yaml"):
@@ -33,10 +33,11 @@ def production_model(fixture, backend="dovecot", production=True, overrides=None
     run(bash(), str(suite / "init-secrets.sh"))
     # Model merging must not fetch Admin or resolve a developer's real .env.
     admin = fixture.root / "admin.json"
-    admin.write_text(json.dumps({"services": {
-        name: {"image": "admin:fixture"} for name in
-        ("suite-admin", "suite-admin-agent", "suite-admin-gateway")
-    }}), encoding="utf-8")
+    services = {name: {"image": "admin:fixture"} for name in
+                ("suite-admin", "suite-admin-agent", "suite-admin-gateway")}
+    # Robin Admin's own Compose file publishes its gateway on every interface.
+    services["suite-admin-gateway"]["ports"] = ["3443:3443"]
+    admin.write_text(json.dumps({"services": services}), encoding="utf-8")
     admin_overlay = fixture.root / "admin-suite.json"
     admin_overlay.write_text('{"services": {}}', encoding="utf-8")
     values = {
@@ -63,17 +64,19 @@ def production_model(fixture, backend="dovecot", production=True, overrides=None
             ("ROUNDCUBE", "roundcube/roundcubemail:latest"))},
     }
     values.update(overrides or {})
-    return compose_model(suite, values, production, postgres_tls, postgres_replica, overlays, profiles)
+    return compose_model(suite, values, production, postgres_tls, postgres_replica, overlays, profiles,
+                         override_file)
 
 
 def compose_model(suite, values, production=True, postgres_tls=False, postgres_replica=False, overlays=(),
-                  profiles=()):
+                  profiles=(), override_file=True):
     (suite / ".env").write_text(
         "\n".join(f"{key}={value}" for key, value in values.items()) + "\n", encoding="utf-8")
     command = ["docker", "compose", "--project-directory", str(suite),
                "--env-file", str(suite / ".env"),
-               "-f", str(suite / "docker-compose.yaml"),
-               "-f", str(suite / "docker-compose.override.yaml")]
+               "-f", str(suite / "docker-compose.yaml")]
+    if override_file:
+        command.extend(["-f", str(suite / "docker-compose.override.yaml")])
     if production:
         command.extend(["-f", str(suite / "docker-compose.production.yaml")])
     if postgres_tls:
@@ -575,6 +578,14 @@ class ProductionHardeningModelTest(unittest.TestCase):
             if backend == "cyrus":
                 # Cyrus master, saslauthd, rsyslog and daemons need headroom beyond the children.
                 self.assertGreaterEqual(services["suite-cyrus"]["pids_limit"], children + 64)
+
+    def test_production_keeps_admin_on_loopback_without_the_local_override_file(self):
+        # Explicit -f lists skip docker-compose.override.yaml; exposure must not depend on it.
+        for override_file in (True, False):
+            with self.subTest(override_file=override_file), DockerFixture() as fixture:
+                services = production_model(fixture, override_file=override_file)["services"]
+                ports = services["suite-admin-gateway"]["ports"]
+                self.assertEqual([("127.0.0.1", 3443)], [(port.get("host_ip"), port["target"]) for port in ports])
 
     def test_postgres_reserves_connections_for_robin_and_caps_webmail_and_admin(self):
         limits = (SUITE / "db-init" / "04-connection-limits.sql").read_text(encoding="utf-8")

@@ -176,6 +176,12 @@ services:
     environment:
       - MAIL_HOSTNAME=${MAIL_HOSTNAME:?Set MAIL_HOSTNAME to your public mail hostname}
       - ROBIN_API_AUTH=${ROBIN_API_AUTH:?Set the unique API credential for trusted suite clients}
+  # Robin Admin's own Compose file publishes its gateway on every interface.
+  # docker-compose.override.yaml narrows it too, but explicit -f file lists skip
+  # that file, so production does not rely on it.
+  suite-admin-gateway:
+    ports: !override
+      - "${ADMIN_HTTPS_BIND:-127.0.0.1}:${ADMIN_HTTPS_PORT:-3443}:3443"
   suite-admin:
     environment:
       - ROBIN_API_AUTH=${ROBIN_API_AUTH:?Set the unique API credential for trusted suite clients}
