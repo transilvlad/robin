@@ -141,6 +141,12 @@ tricked into sending them from another site:
 - `415` when the body is `text/plain` or `application/x-www-form-urlencoded`. Send JSON as `application/json`;
   uploads take `message/rfc822`, `application/octet-stream` or `multipart/form-data` as before.
 
+A request served without credentials, as `authType` is `none` or its address is in the `allowList`, must be
+addressed (`Host`) to an IP address, `localhost`, a name without dots such as a container name, or a name in
+`allowedHosts`. Otherwise a site could point its own name at Robin's address (DNS rebinding) and read the endpoint
+from a visitor's browser. Such a request needs credentials, and without authentication it is refused with `403`.
+Add the names Robin is reached by, such as `robin.example.com`, to `allowedHosts`.
+
 A client must send its whole request within 60 seconds, and the answer must be sent within 600 seconds of the
 request being read, or the connection is closed. These are JVM-wide settings of the JDK HTTP server; set
 `-Dsun.net.httpserver.maxReqTime=<seconds>` and `-Dsun.net.httpserver.maxRspTime=<seconds>` to change them.

@@ -188,7 +188,9 @@
     ],
 
     // Host names, without ports, the endpoint is reached by besides IP addresses and names without dots,
-    // such as the public name of a reverse proxy in front of it. A browser's Origin may be one of them.
+    // such as the public name of a reverse proxy in front of it. A browser's Origin may be one of them, and a
+    // request served without credentials (no authType, or an allowList address) must be addressed to one,
+    // so a site cannot point its own name at this server (DNS rebinding) to read it from a visitor's browser.
     allowedHosts: [],
 
     // Workers serving requests (default: 16) and requests that may wait for one (default: 64).
@@ -236,7 +238,9 @@
     ],
 
     // Host names, without ports, the endpoint is reached by besides IP addresses and names without dots,
-    // such as the public name of a reverse proxy in front of it. A browser's Origin may be one of them.
+    // such as the public name of a reverse proxy in front of it. A browser's Origin may be one of them, and a
+    // request served without credentials (no authType, or an allowList address) must be addressed to one,
+    // so a site cannot point its own name at this server (DNS rebinding) to read it from a visitor's browser.
     allowedHosts: [],
 
     // Workers serving requests (default: 16) and requests that may wait for one (default: 64).

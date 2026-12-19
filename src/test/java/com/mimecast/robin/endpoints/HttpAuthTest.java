@@ -5,7 +5,14 @@ import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpContext;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpPrincipal;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -14,16 +21,20 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Unit tests for HttpAuth class.
+ * <p>Run apart from other tests, which may set up logging again while one here reads what is logged.
  */
+@Isolated
 class HttpAuthTest {
 
     /**
@@ -137,6 +148,39 @@ class HttpAuthTest {
         
         assertTrue(auth.isAuthenticated(exchange));
         assertFalse(auth.isAuthEnabled());
+    }
+
+    @Test
+    void aClientSendingManyHostNamesIsWarnedOfOnceAndALongNameIsCut() {
+        HttpAuth auth = new HttpAuth(new EndpointConfig(Map.of("authType", "none")), "Test");
+        List<String> warnings = new ArrayList<>();
+        Logger logger = (Logger) LogManager.getLogger(HttpAuth.class);
+        Level previousLevel = logger.getLevel();
+        AbstractAppender appender = new AbstractAppender("http-auth-test", null, null, true, Property.EMPTY_ARRAY) {
+            @Override
+            public void append(LogEvent event) {
+                warnings.add(event.getMessage().getFormattedMessage());
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.WARN);
+        try {
+            // The Host header is the client's to choose, before it has given any credentials.
+            for (int i = 0; i < 5; i++) {
+                MockHttpExchange exchange = new MockHttpExchange("203.0.113.77");
+                exchange.getRequestHeaders().set("Host", "rebind" + i + "." + "a".repeat(5000) + ".example.com");
+                assertFalse(auth.isAuthenticated(exchange));
+            }
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).contains("rebind0.aaa"), warnings.get(0));
+        assertTrue(warnings.get(0).length() < 600, warnings.get(0));
     }
 
     /**

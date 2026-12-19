@@ -1,6 +1,7 @@
 package com.mimecast.robin.endpoints;
 
 import com.sun.net.httpserver.HttpExchange;
+import org.apache.commons.lang3.StringUtils;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -11,9 +12,16 @@ import java.util.stream.Collectors;
 
 /**
  * Judges the names a request was addressed to, against an endpoint's {@code allowedHosts}.
- * <p>{@link #sameOrigin}: a browser's {@code Origin} must be this server, as told by {@code Host}, or by
- * {@code X-Forwarded-Host}, {@code X-Forwarded-Port} or {@code Forwarded} from a reverse proxy, or be a listed host.
- * This stops other sites making a visitor's browser change state here.
+ * <p>Two checks use them:
+ * <ul>
+ *   <li>{@link #sameOrigin}: a browser's {@code Origin} must be this server, as told by {@code Host}, or by
+ *   {@code X-Forwarded-Host}, {@code X-Forwarded-Port} or {@code Forwarded} from a reverse proxy, or be a listed
+ *   host. This stops other sites making a visitor's browser change state here.</li>
+ *   <li>{@link #safeHost}: a request served without credentials must be addressed to an IP address,
+ *   {@code localhost}, a name without dots such as a container name, or a listed host. A site can point its own name
+ *   at this server's address (DNS rebinding) to read it from a visitor's browser, but its name always has dots and
+ *   is not listed.</li>
+ * </ul>
  */
 final class RequestHosts {
     private final Set<String> allowedHosts;
@@ -72,6 +80,33 @@ final class RequestHosts {
         Integer forwardedPort = port(first(exchange, "X-Forwarded-Port"));
         return matches(first(exchange, "X-Forwarded-Host"), forwardedPort, null, originHost, originPort)
                 || matches(forwardedHost(exchange), forwardedPort, null, originHost, originPort);
+    }
+
+    /**
+     * Tells whether a request is addressed to a name a rebinding site cannot use.
+     *
+     * @param exchange HTTP exchange.
+     * @return True for no Host, an IP address, localhost, a name without dots, or a listed host.
+     */
+    boolean safeHost(HttpExchange exchange) {
+        String authority = first(exchange, "Host");
+        if (authority == null) {
+            return true;
+        }
+        String host = hostName(authority);
+        return host.isEmpty() || host.startsWith("[") || host.matches("[0-9.]+")
+                || "localhost".equals(host) || host.endsWith(".localhost")
+                || !host.contains(".") || allowedHosts.contains(host);
+    }
+
+    /**
+     * Gets the host of the Host header, for logs.
+     *
+     * @param exchange HTTP exchange.
+     * @return Host header, cut to the length of the longest host name, or an empty string.
+     */
+    static String host(HttpExchange exchange) {
+        return StringUtils.abbreviate(StringUtils.defaultString(first(exchange, "Host")), 255);
     }
 
     /**

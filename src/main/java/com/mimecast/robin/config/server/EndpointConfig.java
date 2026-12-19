@@ -116,8 +116,8 @@ public class EndpointConfig extends BasicConfig {
     }
 
     /**
-     * Gets host names, without ports, the endpoint is reached by, such as a reverse proxy's public name:
-     * a browser's Origin may be one.
+     * Gets host names, without ports, the endpoint is reached by besides IP addresses, localhost and names without
+     * dots: requests served without credentials must be addressed to one, and a browser's Origin may be one.
      *
      * @return List of host names.
      */

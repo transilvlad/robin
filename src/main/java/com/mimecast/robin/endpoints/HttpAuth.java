@@ -1,6 +1,7 @@
 package com.mimecast.robin.endpoints;
 
 import com.mimecast.robin.config.server.EndpointConfig;
+import com.mimecast.robin.util.LogThrottle;
 import com.sun.net.httpserver.HttpExchange;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -12,6 +13,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.List;
 
 /**
@@ -34,12 +36,14 @@ import java.util.List;
  */
 public class HttpAuth {
     private static final Logger log = LogManager.getLogger(HttpAuth.class);
+    private static final LogThrottle HOST_LOG = new LogThrottle(Duration.ofMinutes(1));
 
     private final String authType;
     private final String authValue;
     private final boolean authEnabled;
     private final List<String> allowList;
     private final String realm;
+    private final RequestHosts hosts;
 
     /**
      * Constructs an HttpAuth instance with the specified endpoint configuration.
@@ -53,6 +57,7 @@ public class HttpAuth {
         this.authEnabled = config.isAuthEnabled();
         this.allowList = config.getAllowList();
         this.realm = realm != null ? realm : "Restricted";
+        this.hosts = new RequestHosts(config.getAllowedHosts());
     }
 
     /**
@@ -67,19 +72,32 @@ public class HttpAuth {
     /**
      * Checks if the request contains valid authentication credentials or is from an allowed IP.
      *
+     * <p>A request served without credentials, as authentication is disabled or its IP is allowed, must be addressed
+     * to a name a DNS rebinding site cannot use (see {@link RequestHosts#safeHost}); otherwise it needs credentials,
+     * and is refused when authentication is disabled.
+     *
      * @param exchange The HTTP exchange object.
      * @return True if authentication is disabled, IP is allowed, or credentials are valid; false otherwise.
      */
     public boolean isAuthenticated(HttpExchange exchange) {
+        boolean safeHost = hosts.safeHost(exchange);
+        // By its address, not the Host, which is the client's to choose: each new one would be logged.
+        InetSocketAddress client = exchange.getRemoteAddress();
+        if (!safeHost && HOST_LOG.due(client == null || client.getAddress() == null ? ""
+                : client.getAddress().getHostAddress())) {
+            log.warn("Request from {} for Host {} needs credentials: it is not an address, localhost, a name "
+                    + "without dots or in allowedHosts", exchange.getRemoteAddress(), RequestHosts.host(exchange));
+        }
+
         // Check if IP is in allow list
-        if (isIpAllowed(exchange)) {
+        if (safeHost && isIpAllowed(exchange)) {
             log.trace("Authentication bypassed for allowed IP: {}", exchange.getRemoteAddress());
             return true;
         }
 
         // If authentication is not enabled, allow access
         if (!authEnabled) {
-            return true;
+            return safeHost;
         }
 
         String authHeader = exchange.getRequestHeaders().getFirst("Authorization");
@@ -288,11 +306,22 @@ public class HttpAuth {
 
     /**
      * Sends an HTTP 401 Unauthorized response with WWW-Authenticate header.
+     * <p>Without authentication there are no credentials to ask for, so a request refused for its Host is answered
+     * with 403.
      *
      * @param exchange The HTTP exchange object.
      * @throws IOException If an I/O error occurs.
      */
     public void sendAuthRequired(HttpExchange exchange) throws IOException {
+        if (!authEnabled) {
+            byte[] bytes = "Host not allowed: add it to allowedHosts".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+            exchange.sendResponseHeaders(403, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+            return;
+        }
         log.debug("Sending 401 Unauthorized to {}", exchange.getRemoteAddress());
 
         // Set appropriate WWW-Authenticate header based on auth type

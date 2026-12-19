@@ -125,6 +125,14 @@ class RequestGuardTest {
     }
 
     @Test
+    void aRequestWithoutCredentialsForANameARebindingSiteCouldUseIsRefused() throws Exception {
+        assertEquals(403, status("GET", "/client/queue/list", "Host: rebind.attacker.test"));
+        assertEquals(200, status("GET", "/client/queue/list", "Host: listed.example.com:" + port));
+        assertEquals(200, status("GET", "/client/queue/list", "Host: robin:" + port));
+        assertEquals(200, status("GET", "/client/queue/list", "Host: localhost"));
+    }
+
+    @Test
     void anOriginAReverseProxyForwardsIsThisServer() throws Exception {
         String delete = "/client/queue/delete";
         assertEquals(200, status("POST", delete, "Host: robin:8090", "Origin: https://mail.example.com:8443",
