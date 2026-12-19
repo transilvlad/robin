@@ -397,6 +397,10 @@
                             <addClasspath>true</addClasspath>
                             <mainClass>com.mimecast.robin.Main</mainClass>
                         </manifest>
+                        <!-- Dependencies such as dnsjava keep classes for newer Java versions under META-INF/versions. -->
+                        <manifestEntries>
+                            <Multi-Release>true</Multi-Release>
+                        </manifestEntries>
                     </archive>
                     <descriptorRefs>
                         <descriptorRef>jar-with-dependencies</descriptorRef>
