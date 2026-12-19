@@ -2,6 +2,7 @@ package com.mimecast.robin.smtp.extension.server;
 
 import com.mimecast.robin.auth.SqlAuthManager;
 import com.mimecast.robin.config.server.UserConfig;
+import com.mimecast.robin.endpoints.HttpAuth;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Extensions;
 import com.mimecast.robin.sasl.DovecotSaslAuthNative;
@@ -132,7 +133,7 @@ public class ServerAuth extends ServerProcessor {
                 } else if (Config.getServer().getUsers().isListEnabled()) {
                     // Scenario response.
                     Optional<UserConfig> opt = Config.getServer().getUsers().getUser(connection.getSession().getUsername());
-                    if (opt.isPresent() && opt.get().getPass().equals(connection.getSession().getPassword())) {
+                    if (opt.isPresent() && HttpAuth.secretEquals(connection.getSession().getPassword(), opt.get().getPass())) {
                         return acceptAuthentication(connection, authVerb.getType(), opt.get().getName());
                     } else {
                         return SubmissionLimits.authenticationFailed(connection);

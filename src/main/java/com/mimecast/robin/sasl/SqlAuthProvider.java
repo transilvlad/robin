@@ -1,5 +1,6 @@
 package com.mimecast.robin.sasl;
 
+import com.mimecast.robin.endpoints.HttpAuth;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.apache.commons.codec.digest.Crypt;
@@ -112,7 +113,7 @@ public class SqlAuthProvider implements AutoCloseable {
         }
 
         return switch (scheme) {
-            case "PLAIN", "" -> plainPassword.equals(hash);
+            case "PLAIN", "" -> HttpAuth.secretEquals(plainPassword, hash);
             case "SHA512-CRYPT", "BLF-CRYPT" -> verifyCrypt(plainPassword, hash);
             default -> {
                 log.warn("Unsupported password scheme: {}", scheme);
@@ -127,7 +128,7 @@ public class SqlAuthProvider implements AutoCloseable {
     private static boolean verifyCrypt(String plainPassword, String hash) {
         try {
             String computed = Crypt.crypt(plainPassword, hash);
-            return computed.equals(hash);
+            return HttpAuth.secretEquals(computed, hash);
         } catch (Exception e) {
             log.error("Crypt verification failed: {}", e.getMessage());
             return false;

@@ -166,7 +166,7 @@ public class HttpAuth {
      * @param expected  Expected secret.
      * @return True if both are set and equal.
      */
-    static boolean secretEquals(String presented, String expected) {
+    public static boolean secretEquals(String presented, String expected) {
         if (presented == null || expected == null) {
             return false;
         }

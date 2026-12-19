@@ -353,6 +353,18 @@ class ServerAuthTest {
     }
 
     @Test
+    void configuredPasswordMustMatchExactly() throws IOException {
+        Config.getServer().getMap().put("users", Map.of("listEnabled", true,
+                "list", List.of(Map.of("name", "tony@example.com", "pass", "stark"))));
+        for (String password : List.of("Stark", "star", "starkk", "")) {
+            assertFalse(new ServerAuth().process(auditedConnection(new StringBuilder()),
+                    new Verb("AUTH PLAIN " + plainPayload("tony@example.com", password))), password);
+        }
+        assertTrue(new ServerAuth().process(auditedConnection(new StringBuilder()),
+                new Verb("AUTH PLAIN " + plainPayload("tony@example.com", "stark"))));
+    }
+
+    @Test
     void configuredIdentityIsAuditedWithoutCaseOrWhitespaceNormalization() throws IOException {
         String username = " Name +\"quoted\"\\=\u00e9@example.com ";
         Config.getServer().getMap().put("users", Map.of("listEnabled", true,
