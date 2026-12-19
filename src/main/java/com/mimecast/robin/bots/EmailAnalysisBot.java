@@ -94,6 +94,11 @@ public class EmailAnalysisBot implements BotProcessor {
             log.info("Processing email analysis bot for: {} session: {}",
                     botAddress, connection.getSession().getUID());
 
+            if (!BotHelper.isReplyAllowed(connection, emailParser,
+                    botDefinition == null || botDefinition.isReplyToBulk())) {
+                return;
+            }
+
             boolean preferEnvelope = botDefinition != null && botDefinition.isReplyToEnvelope();
             String replyTo = BotReplyAddressResolver.resolveReplyAddress(connection, botAddress, preferEnvelope);
             if (replyTo == null || replyTo.isEmpty()) {

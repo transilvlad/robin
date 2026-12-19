@@ -274,6 +274,18 @@ public class BotConfig extends BasicConfig {
         }
 
         /**
+         * Checks if this bot replies to bulk and mailing list mail.
+         * <p>RFC 3834 asks personal responders not to answer it. The email analysis bot answers explicit,
+         * authorized requests, and campaign mail sent to it for analysis is bulk mail, so it replies by default.
+         * Other bots do not unless configured to.
+         *
+         * @return true if Precedence bulk, list or junk and List-Id do not stop a reply.
+         */
+        public boolean isReplyToBulk() {
+            return getBooleanProperty("replyToBulk", "email".equals(getBotName()));
+        }
+
+        /**
          * Gets authentication type (none, basic, bearer) for endpoint calls.
          *
          * @return Auth type string.

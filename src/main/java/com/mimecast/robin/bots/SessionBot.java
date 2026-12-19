@@ -65,6 +65,11 @@ public class SessionBot implements BotProcessor {
             log.info("Processing session bot for address: {} from session UID: {}",
                     botAddress, connection.getSession().getUID());
 
+            if (!BotHelper.isReplyAllowed(connection, emailParser,
+                    botDefinition != null && botDefinition.isReplyToBulk())) {
+                return;
+            }
+
             // Determine reply address.
             boolean preferEnvelope = botDefinition != null && botDefinition.isReplyToEnvelope();
             String replyTo = BotReplyAddressResolver.resolveReplyAddress(connection, botAddress, preferEnvelope);

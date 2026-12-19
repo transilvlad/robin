@@ -1,15 +1,22 @@
 package com.mimecast.robin.bots;
 
+import com.mimecast.robin.config.server.BotConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.main.Foundation;
+import com.mimecast.robin.mime.EmailParser;
+import com.mimecast.robin.mime.parts.MimePart;
+import com.mimecast.robin.mime.parts.TextMimePart;
+import com.mimecast.robin.mx.util.LocalDnsResolver;
 import com.mimecast.robin.queue.InMemoryQueueDatabase;
 import com.mimecast.robin.queue.PersistentQueue;
+import com.mimecast.robin.queue.QueueListFilter;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.scanners.DkimSigningLookup;
 import com.mimecast.robin.scanners.DkimSigningLookupStub;
 import com.mimecast.robin.signing.RobinAdminDkimKeySource;
 import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.Session;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -19,8 +26,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.xbill.DNS.Lookup;
+import org.xbill.DNS.Type;
 
+import java.io.ByteArrayInputStream;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -33,9 +46,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A bot response that cannot be signed is deferred, not lost.
+ * Bot replies follow RFC 3834, and a bot response that cannot be signed is deferred, not lost.
  */
-@Isolated // Replaces the queue, the storage path and the DKIM signing configuration.
+@Isolated // Replaces the queue, the storage path, the DNS resolver and the DKIM signing configuration.
 class BotHelperTest {
     private static final String MESSAGE = "From: robot@example.com\r\nSubject: report\r\n\r\nbody\r\n";
 
@@ -146,6 +159,87 @@ class BotHelperTest {
             } finally {
                 RobinAdminDkimKeySource.reset();
             }
+        }
+    }
+
+    private static Connection connection(String mail) {
+        Session session = new Session();
+        session.addEnvelope(new MessageEnvelope().setMail(mail));
+        return new Connection(session);
+    }
+
+    private static EmailParser parse(String headers) throws Exception {
+        return new EmailParser(new ByteArrayInputStream((headers + "\r\nBody\r\n")
+                .getBytes(StandardCharsets.US_ASCII))).parse();
+    }
+
+    @Test
+    void repliesToOrdinaryMessages() throws Exception {
+        try (EmailParser parser = parse("From: a@example.com\r\nAuto-Submitted: no (manual)\r\nPrecedence: first-class\r\n")) {
+            assertTrue(BotHelper.isReplyAllowed(connection("a@example.com"), parser, false));
+        }
+        assertTrue(BotHelper.isReplyAllowed(connection("a@example.com"), null, false));
+    }
+
+    @Test
+    void doesNotReplyToNullReversePath() throws Exception {
+        try (EmailParser parser = parse("From: a@example.com\r\n")) {
+            assertFalse(BotHelper.isReplyAllowed(connection(""), parser, true));
+        }
+        assertFalse(BotHelper.isReplyAllowed(new Connection(new Session()), null, true));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Auto-Submitted: auto-replied", "Auto-Submitted: Auto-Generated", "Precedence: bulk",
+            "Precedence: list", "Precedence: JUNK", "List-Id: <list.example.com>"})
+    void doesNotReplyToAutomaticOrListMessages(String header) throws Exception {
+        try (EmailParser parser = parse("From: a@example.com\r\n" + header + "\r\n")) {
+            assertFalse(BotHelper.isReplyAllowed(connection("a@example.com"), parser, false));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Precedence: bulk", "List-Id: <list.example.com>"})
+    void botsThatReplyToBulkMailStillDoNotReplyToAutomaticMessages(String header) throws Exception {
+        try (EmailParser parser = parse("From: a@example.com\r\n" + header + "\r\n")) {
+            assertTrue(BotHelper.isReplyAllowed(connection("a@example.com"), parser, true));
+        }
+        try (EmailParser parser = parse("From: a@example.com\r\n" + header + "\r\nAuto-Submitted: auto-generated\r\n")) {
+            assertFalse(BotHelper.isReplyAllowed(connection("a@example.com"), parser, true));
+        }
+    }
+
+    @Test
+    void onlyTheEmailAnalysisBotRepliesToBulkMailByDefault() {
+        assertTrue(new BotConfig.BotDefinition(Map.of("botName", "email")).isReplyToBulk());
+        assertFalse(new BotConfig.BotDefinition(Map.of("botName", "session")).isReplyToBulk());
+        assertFalse(new BotConfig.BotDefinition(Map.of("botName", "email", "replyToBulk", false)).isReplyToBulk());
+        assertTrue(new BotConfig.BotDefinition(Map.of("botName", "session", "replyToBulk", true)).isReplyToBulk());
+    }
+
+    @Test
+    void queuedResponseIsAutoRepliedWithNullReversePath() throws Exception {
+        Lookup.setDefaultResolver(new LocalDnsResolver());
+        LocalDnsResolver.put("robin-bot-reply.com", Type.MX, List.of("mx.robin-bot-reply.com."));
+        LocalDnsResolver.put("mx.robin-bot-reply.com", Type.A, List.of("192.0.2.25"));
+        // MX routing checks MTA-STS, which needs a readable truststore: use the JDK default.
+        var serverConfig = Config.getServer().getMap();
+        Object truststore = serverConfig.put("truststore", "");
+        try {
+            List<MimePart> parts = List.of(new TextMimePart("Report".getBytes(StandardCharsets.US_ASCII))
+                    .addHeader("Content-Type", "text/plain"));
+            BotHelper.queueBotResponse(new Session(), "robot+token@bots.example", "user@robin-bot-reply.com",
+                    "Report", parts);
+
+            var items = PersistentQueue.getInstance().list(0, 10, QueueListFilter.activeOnly()).items();
+            assertEquals(1, items.size());
+            MessageEnvelope envelope = items.getFirst().getPayload().getSession().getEnvelopes().getFirst();
+            assertEquals("", envelope.getMail());
+            String message = Files.readString(Path.of(envelope.getFile()), StandardCharsets.US_ASCII);
+            assertTrue(message.contains("Auto-Submitted: auto-replied\r\n"), message);
+            assertTrue(message.contains("From: robot@bots.example\r\n"), message);
+        } finally {
+            restore(serverConfig, "truststore", truststore);
         }
     }
 

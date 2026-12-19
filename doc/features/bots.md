@@ -153,6 +153,7 @@ With this configuration:
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `replyToEnvelope` | boolean | `false` | Applies to the `session` and `email` bots. `false` prefers header addresses (Reply-To/From) with envelope MAIL FROM as a fallback; `true` prefers envelope MAIL FROM with header addresses as a fallback. Overridable per message; see Reply-To Address Resolution below. |
+| `replyToBulk` | boolean | `true` for `email`, `false` otherwise | Applies to the `session` and `email` bots. Whether `Precedence: bulk`, `list` or `junk` and `List-Id` still get a reply; see Automatic Reply Rules below. |
 
 #### Report Bot Endpoint Options
 
@@ -197,6 +198,16 @@ Configure retries with the optional `retry` object next to the `bots` list in `b
 With the defaults, retries continue for about 24 hours: waits double from one minute to the 30 minute cap, then repeat every 30 minutes.
 
 Retry counts are available under `botRetry` in the `/health` endpoint (see Health Metrics below).
+
+### Automatic Reply Rules
+
+The `session` and `email` bots follow RFC 3834 so they cannot loop with other automatic responders or answer bulk mail:
+
+- No reply is sent when the request has a null reverse path (`MAIL FROM:<>`) or an `Auto-Submitted` header other than `no`.
+- Unless the bot's `replyToBulk` is `true`, no reply is sent either when the request has `Precedence: bulk`, `list` or `junk`, or a `List-Id` header. RFC 3834 asks this of personal responders; the `email` bot answers explicit, authorized requests to analyse mail, including campaign mail that always carries these headers, so `replyToBulk` defaults to `true` for it and `false` for the other bots.
+- Replies carry `Auto-Submitted: auto-replied` and are sent with a null reverse path, so a failed reply is dropped rather than bounced. The `From` header is the bot address without its token or reply address, and DKIM signing uses its domain.
+
+A reply can go to any address: the sieve reply address and the Reply-To and From headers are all chosen by the requester. Only an authorized request (matching `allowedIps` or carrying a valid token) reaches a bot, so keep these lists narrow and never leave both empty on an Internet-facing server.
 
 ## Available Bots
 

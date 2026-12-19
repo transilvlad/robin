@@ -2,6 +2,8 @@ package com.mimecast.robin.bots;
 
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.mime.EmailBuilder;
+import com.mimecast.robin.mime.EmailParser;
+import com.mimecast.robin.mime.headers.MimeHeaders;
 import com.mimecast.robin.mime.parts.MimePart;
 import com.mimecast.robin.mx.SessionRouting;
 import com.mimecast.robin.queue.QueueFiles;
@@ -9,6 +11,7 @@ import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.queue.RetryScheduler;
 import com.mimecast.robin.signing.DkimSigningHelper;
 import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.session.Session;
 import org.apache.logging.log4j.LogManager;
@@ -25,6 +28,8 @@ import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -90,6 +95,56 @@ public class BotHelper {
     }
 
     /**
+     * Precedence values marking bulk or mailing list mail, which gets no automatic reply.
+     */
+    private static final Set<String> NO_REPLY_PRECEDENCE = Set.of("bulk", "list", "junk");
+
+    /**
+     * Checks whether a bot may reply to a message, following RFC 3834 section 2.
+     * <p>No reply is sent for a null reverse path, nor for a message that is automatically
+     * submitted. This keeps bots from looping with other automatic responders.
+     * Unless the bot replies to bulk mail, no reply is sent for a message that is bulk, junk
+     * or from a mailing list either.
+     *
+     * @param connection  Connection that received the message.
+     * @param emailParser Parsed message, may be null.
+     * @param replyToBulk Whether Precedence bulk, list or junk and List-Id do not stop the reply.
+     * @return True if a reply may be sent.
+     */
+    public static boolean isReplyAllowed(Connection connection, EmailParser emailParser, boolean replyToBulk) {
+        var envelopes = connection.getSession().getEnvelopes();
+        String mail = envelopes.isEmpty() ? null : envelopes.getLast().getMail();
+        if (mail == null || mail.isBlank()) {
+            log.info("Bot reply skipped: message has a null reverse path");
+            return false;
+        }
+        if (emailParser == null) {
+            return true;
+        }
+        MimeHeaders headers = emailParser.getHeaders();
+        String autoSubmitted = headers.get("Auto-Submitted")
+                .map(header -> header.getCleanValue().toLowerCase(Locale.ROOT)).orElse("no");
+        if (!autoSubmitted.equals("no")) {
+            log.info("Bot reply skipped: message is Auto-Submitted: {}", autoSubmitted);
+            return false;
+        }
+        if (replyToBulk) {
+            return true;
+        }
+        String precedence = headers.get("Precedence")
+                .map(header -> header.getCleanValue().toLowerCase(Locale.ROOT)).orElse("");
+        if (NO_REPLY_PRECEDENCE.contains(precedence)) {
+            log.info("Bot reply skipped: message has Precedence: {}", precedence);
+            return false;
+        }
+        if (headers.get("List-Id").isPresent()) {
+            log.info("Bot reply skipped: message is from a mailing list");
+            return false;
+        }
+        return true;
+    }
+
+    /**
      * Writes the email to an .eml file in the store folder.
      *
      * @param emailStream The email content stream.
@@ -124,9 +179,9 @@ public class BotHelper {
      *   <li>Creates message envelope</li>
      *   <li>Creates outbound session</li>
      *   <li>Resolves MX records via SessionRouting</li>
-     *   <li>Builds MIME email with provided parts</li>
+     *   <li>Builds MIME email with provided parts, marked {@code Auto-Submitted: auto-replied}</li>
      *   <li>Writes email to store</li>
-     *   <li>Signs and queues it for delivery, see {@link #signAndQueue(RelaySession, int)}</li>
+     *   <li>Signs it, then queues it for delivery with a null reverse path so that it cannot cause a bounce loop, see {@link #signAndQueue(RelaySession, int)}</li>
      * </ul>
      *
      * @param originalSession Original SMTP session.
@@ -174,7 +229,8 @@ public class BotHelper {
         EmailBuilder builder = new EmailBuilder(routedSession, envelope)
                 .addHeader("Subject", envelope.getSubject())
                 .addHeader("To", replyTo)
-                .addHeader("From", envelope.getMail());
+                .addHeader("From", envelope.getMail())
+                .addHeader("Auto-Submitted", "auto-replied");
 
         // Add all provided MIME parts.
         for (MimePart part : mimeParts) {
@@ -220,8 +276,12 @@ public class BotHelper {
             return false;
         }
 
+        // Send with a null reverse path (RFC 3834 section 3.3), once signing has used the bot domain.
+        MessageEnvelope envelope = relaySession.getSession().getEnvelopes().getFirst();
+        envelope.setMail("");
+
         // Persist envelope files to queue folder and enqueue, then delete original.
-        Path originalFile = Path.of(relaySession.getSession().getEnvelopes().getFirst().getFile());
+        Path originalFile = Path.of(envelope.getFile());
         try {
             QueueFiles.enqueue(relaySession);
         } finally {
