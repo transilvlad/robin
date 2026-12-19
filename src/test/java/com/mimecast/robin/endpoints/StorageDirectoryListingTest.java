@@ -33,6 +33,19 @@ class StorageDirectoryListingTest {
     }
 
     @Test
+    void linksAreEncodedAndEscaped() throws IOException {
+        Files.createDirectories(testBasePath.resolve("a'b&c"));
+        Files.writeString(testBasePath.resolve("x'y#z.eml"), "Subject: Test\r\n\r\nTest");
+
+        String items = listing.generateItems(testBasePath, "in\"><script>alert(1)</script>");
+
+        assertFalse(items.contains("<script>"), items);
+        assertFalse(items.contains("\"><"), items);
+        assertTrue(items.contains("href=\"/store/in%22%3E%3Cscript%3Ealert%281%29%3C/script%3E/a%27b%26c/\""), items);
+        assertTrue(items.contains("/x%27y%23z.eml\""), items);
+    }
+
+    @Test
     void testGenerateItemsWithEmlFile() throws IOException {
         // Create a test .eml file
         Path emlFile = testBasePath.resolve("test.eml");

@@ -7,7 +7,6 @@ import org.apache.logging.log4j.Logger;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -71,9 +70,8 @@ public class StorageDirectoryListing {
      * Adds a parent directory navigation link.
      */
     private void addParentLink(StringBuilder items, String relativePath) {
-        Path relPath = Paths.get(relativePath);
-        Path parent = relPath.getParent();
-        String parentHref = baseUrl + "/" + (parent == null ? "" : parent.toString().replace('\\', '/'));
+        int slash = relativePath.lastIndexOf('/');
+        String parentHref = href(slash < 0 ? "" : relativePath.substring(0, slash));
         items.append("<li><span class='dir-icon'>📁</span><a href=\"")
                 .append(parentHref).append("\">.. (parent)</a></li>");
     }
@@ -82,21 +80,21 @@ public class StorageDirectoryListing {
      * Adds a directory item to the listing.
      */
     private void addDirectoryItem(StringBuilder items, String name, String relativePath) {
-        String href = baseUrl + "/" + (relativePath.isEmpty() ? name : relativePath + "/" + name) + "/";
+        String href = href((relativePath.isEmpty() ? name : relativePath + "/" + name) + "/");
         items.append("<li><span class='dir-icon'>📁</span><a href=\"")
                 .append(href).append("\">")
-                .append(escapeHtml(name)).append("</a></li>");
+                .append(ApiEndpointUtils.escapeHtml(name)).append("</a></li>");
     }
 
     /**
      * Adds a file item to the listing.
      */
     private void addFileItem(StringBuilder items, Path filePath, String name, String relativePath) {
-        String href = baseUrl + "/" + (relativePath.isEmpty() ? name : relativePath + "/" + name);
+        String href = href(relativePath.isEmpty() ? name : relativePath + "/" + name);
         long size = getFileSize(filePath);
         items.append("<li><span class='file-icon'>📧</span><a href=\"")
                 .append(href).append("\">")
-                .append(escapeHtml(name))
+                .append(ApiEndpointUtils.escapeHtml(name))
                 .append("</a> <span class='description'>&nbsp;(")
                 .append(size).append(" bytes)</span></li>");
     }
@@ -122,21 +120,13 @@ public class StorageDirectoryListing {
     }
 
     /**
-     * Escape minimal HTML characters.
+     * Builds the link to a store path, safe to put in an attribute: each path segment is URL encoded and the
+     * whole escaped for HTML, as names come from files on disk and the request.
+     *
+     * @param relativePath Path under the store, segments separated by slashes.
+     * @return Escaped link.
      */
-    private String escapeHtml(String s) {
-        if (s == null) return "";
-        StringBuilder out = new StringBuilder(s.length());
-        for (char c : s.toCharArray()) {
-            switch (c) {
-                case '<' -> out.append("&lt;");
-                case '>' -> out.append("&gt;");
-                case '"' -> out.append("&quot;");
-                case '\'' -> out.append("&#39;");
-                case '&' -> out.append("&amp;");
-                default -> out.append(c);
-            }
-        }
-        return out.toString();
+    private String href(String relativePath) {
+        return ApiEndpointUtils.escapeHtml(baseUrl + "/" + ApiEndpointUtils.encodePath(relativePath));
     }
 }
