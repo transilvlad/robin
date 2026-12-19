@@ -135,6 +135,19 @@ class RedisQueueDatabaseTest {
     }
 
     @Test
+    void aListingReadsOnlyThePagesPayloads() {
+        RedisQueueDatabase<QueueListWindowTest.Counted> counted = new RedisQueueDatabase<>();
+        counted.initialize();
+        try {
+            counted.clear();
+            QueueListWindowTest.assertReadsOnlyThePage(counted);
+        } finally {
+            counted.clear();
+            counted.close();
+        }
+    }
+
+    @Test
     void anItemWhosePayloadCannotBeReadIsListedAndDeleted() {
         QueueItem<RelaySession> corrupt = database.enqueue(QueueItem.ready(relaySession("session-corrupt")));
         database.enqueue(QueueItem.ready(relaySession("session-readable")));
@@ -152,6 +165,20 @@ class RedisQueueDatabaseTest {
 
         assertTrue(database.deleteByUID(corrupt.getUid()));
         assertEquals(1, database.size());
+    }
+
+    @Test
+    void anItemWhosePayloadIsGoneIsCountedAndListed() {
+        QueueItem<RelaySession> orphan = database.enqueue(QueueItem.ready(relaySession("session-orphan")));
+        database.enqueue(QueueItem.ready(relaySession("session-readable")));
+        try (var admin = new redis.clients.jedis.Jedis("localhost", 6379)) {
+            admin.del("robin:queue:" + orphan.getUid() + ":payload");
+        }
+
+        QueuePage<RelaySession> page = database.list(0, 10, QueueListFilter.activeOnly());
+        assertEquals(page.total(), page.items().size(), "The total counts the items listed");
+        assertEquals(orphan.getUid(), page.items().stream().filter(QueueItem::isUnreadable).findFirst().orElseThrow().getUid());
+        assertTrue(database.deleteByUID(orphan.getUid()));
     }
 
     @Test

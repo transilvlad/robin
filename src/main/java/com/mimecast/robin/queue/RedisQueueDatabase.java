@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +35,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase<T> {
     private static final Logger log = LogManager.getLogger(RedisQueueDatabase.class);
     private static final int MAX_MUTATION_ATTEMPTS = 5;
+    // Items whose metadata a listing reads in one round trip.
+    private static final int LIST_BATCH = 1000;
     // Opens a script that changes an item only while it is under the claim given by ARGV[1] to
     // ARGV[3], see claimFence: KEYS[1] is the item's meta hash.
     private static final String CLAIM_FENCE = """
@@ -450,23 +453,60 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
         }
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>Items are matched by their metadata, read a batch at a time, and only the page's payloads
+     * are read.
+     */
     @Override
     public QueuePage<T> list(int offset, int limit, QueueListFilter filter) {
         QueueListFilter effectiveFilter = filter != null ? filter : QueueListFilter.activeOnly();
+        int safeOffset = Math.max(0, offset);
+        int safeLimit = Math.max(0, limit);
         try (Jedis jedis = jedisPool.getResource()) {
             List<String> ids = jedis.zrange(createdKey(), 0, -1);
-            List<QueueItem<T>> matches = new ArrayList<>();
-            for (String uid : ids) {
-                QueueItem<T> item = getListed(jedis, uid);
-                if (item != null && effectiveFilter.matches(item)) {
-                    matches.add(item);
+            int total = 0;
+            Map<String, Map<String, String>> window = new LinkedHashMap<>();
+            for (int from = 0; from < ids.size(); from += LIST_BATCH) {
+                List<String> batch = ids.subList(from, Math.min(ids.size(), from + LIST_BATCH));
+                Pipeline pipeline = jedis.pipelined();
+                List<Response<Map<String, String>>> metas = new ArrayList<>(batch.size());
+                for (String uid : batch) {
+                    metas.add(pipeline.hgetAll(metaKey(uid)));
+                }
+                pipeline.sync();
+                for (int i = 0; i < batch.size(); i++) {
+                    Map<String, String> meta = metas.get(i).get();
+                    if (meta == null || meta.isEmpty()) {
+                        continue;
+                    }
+                    MetaFields fields = new MetaFields(meta, true);
+                    QueueItem<T> listed = applyMeta(QueueItem.unreadable(batch.get(i), fields.number("createdAt")), fields);
+                    if (!effectiveFilter.matches(listed)) {
+                        continue;
+                    }
+                    if (total >= safeOffset && window.size() < safeLimit) {
+                        window.put(batch.get(i), meta);
+                    }
+                    total++;
                 }
             }
-            int safeOffset = Math.max(0, offset);
-            int safeLimit = Math.max(0, limit);
-            int end = Math.min(matches.size(), safeOffset + safeLimit);
-            List<QueueItem<T>> page = safeOffset >= matches.size() ? List.of() : new ArrayList<>(matches.subList(safeOffset, end));
-            return new QueuePage<>(matches.size(), page);
+
+            Pipeline pipeline = jedis.pipelined();
+            List<Response<byte[]>> payloads = new ArrayList<>(window.size());
+            for (String uid : window.keySet()) {
+                payloads.add(pipeline.get(payloadKey(uid).getBytes()));
+            }
+            pipeline.sync();
+            List<QueueItem<T>> page = new ArrayList<>(window.size());
+            int i = 0;
+            for (Map.Entry<String, Map<String, String>> entry : window.entrySet()) {
+                QueueItem<T> item = getListed(entry.getKey(), entry.getValue(), payloads.get(i++).get());
+                if (item != null) {
+                    page.add(item);
+                }
+            }
+            return new QueuePage<>(total, page);
         } catch (Exception e) {
             log.error("Failed to list queue items: {}", e.getMessage(), e);
             throw new RuntimeException("Failed to list queue items", e);
@@ -525,22 +565,25 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
     /**
      * Gets a listed item, one that cannot be read included, so such an item does not fail every
      * listing it falls in and can be found, and deleted, by its UID. It is listed with the queue
-     * fields that can be read.
+     * fields that can be read; one whose payload is gone is listed the same way, as the listing
+     * counts it and a claim sets it aside as one that cannot be read.
      */
-    private QueueItem<T> getListed(Jedis jedis, String uid) {
-        Map<String, String> meta = jedis.hgetAll(metaKey(uid));
-        byte[] payload = jedis.get(payloadKey(uid).getBytes());
-        if (meta == null || meta.isEmpty() || payload == null) {
+    QueueItem<T> getListed(String uid, Map<String, String> meta, byte[] payload) {
+        if (meta == null || meta.isEmpty()) {
             return null;
         }
-        try {
-            return decodeItem(meta, payload);
-        } catch (QueuePayloadException | IllegalArgumentException e) {
-            // Its payload, or a queue field such as a count or a time, does not parse.
-            log.warn("Queue item {} listed without its payload, as it cannot be read: {}", uid, e.getMessage());
-            MetaFields fields = new MetaFields(meta, true);
-            return applyMeta(QueueItem.unreadable(uid, fields.number("createdAt")), fields);
+        String reason = "payload is missing";
+        if (payload != null) {
+            try {
+                return decodeItem(meta, payload);
+            } catch (QueuePayloadException | IllegalArgumentException e) {
+                // Its payload, or a queue field such as a count or a time, does not parse.
+                reason = e.getMessage();
+            }
         }
+        log.warn("Queue item {} listed without its payload, as it cannot be read: {}", uid, reason);
+        MetaFields fields = new MetaFields(meta, true);
+        return applyMeta(QueueItem.unreadable(uid, fields.number("createdAt")), fields);
     }
 
     @Override

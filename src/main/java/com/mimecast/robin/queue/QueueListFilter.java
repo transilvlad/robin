@@ -101,6 +101,15 @@ public class QueueListFilter {
         return this;
     }
 
+    /**
+     * Whether only an item's state, creation time and UID decide if it matches, so a queue can
+     * match items by its indexes without reading them.
+     */
+    public boolean matchesByStateAndOrder() {
+        return protocol == null && minRetryCount == null && maxRetryCount == null && ownerNode == null
+                && !unowned && search == null;
+    }
+
     public String getSearch() {
         return search;
     }

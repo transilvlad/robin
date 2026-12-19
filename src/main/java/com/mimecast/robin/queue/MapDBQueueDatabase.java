@@ -356,21 +356,46 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
         return new QueueStats(ready, claimed, dead, ready + claimed, oldestReady, oldestClaimed);
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>A filter on state and position alone is matched by the indexes, and only the page's items
+     * are read; any other reads every item.
+     */
     @Override
     public synchronized QueuePage<T> list(int offset, int limit, QueueListFilter filter) {
-        List<QueueItem<T>> all = new ArrayList<>();
-        for (Map.Entry<String, String> created : createdIndex.entrySet()) {
-            QueueItem<T> item = getListed(created.getValue(), parseEpoch(created.getKey()));
-            if (item != null && (filter == null || filter.matches(item))) {
-                all.add(item);
-            }
-        }
-
         int safeOffset = Math.max(0, offset);
         int safeLimit = Math.max(0, limit);
-        int end = Math.min(all.size(), safeOffset + safeLimit);
-        List<QueueItem<T>> slice = safeOffset >= all.size() ? List.of() : new ArrayList<>(all.subList(safeOffset, end));
-        return new QueuePage<>(all.size(), slice.stream().map(item -> item.isUnreadable() ? item : copyItem(item)).toList());
+        boolean byIndexes = filter == null || filter.matchesByStateAndOrder();
+        Set<String> ready = byIndexes ? new HashSet<>(readyIndex.values()) : Set.of();
+        Set<String> claimed = byIndexes ? new HashSet<>(claimedIndex.values()) : Set.of();
+        int total = 0;
+        List<QueueItem<T>> page = new ArrayList<>();
+        for (Map.Entry<String, String> created : createdIndex.entrySet()) {
+            String uid = created.getValue();
+            long createdAt = parseEpoch(created.getKey());
+            QueueItem<T> item;
+            if (byIndexes) {
+                QueueItemState state = ready.contains(uid) ? QueueItemState.READY
+                        : claimed.contains(uid) ? QueueItemState.CLAIMED : QueueItemState.DEAD;
+                if (filter != null && !filter.matches(QueueItem.<T>unreadable(uid, createdAt).setState(state))) {
+                    continue;
+                }
+                item = total >= safeOffset && page.size() < safeLimit ? getListed(uid, createdAt) : null;
+                if (item != null && item.isUnreadable()) {
+                    item.setState(state);
+                }
+            } else {
+                item = getListed(uid, createdAt);
+                if (item == null || filter != null && !filter.matches(item)) {
+                    continue;
+                }
+            }
+            if (total >= safeOffset && page.size() < safeLimit && item != null) {
+                page.add(item.isUnreadable() ? item : copyItem(item));
+            }
+            total++;
+        }
+        return new QueuePage<>(total, page);
     }
 
     /**
