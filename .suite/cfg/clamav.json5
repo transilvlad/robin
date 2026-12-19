@@ -4,5 +4,6 @@
   enabled: true,
   onVirus: "reject",
   timeout: 30,
-  scanAttachments: false
+  scanAttachments: false,
+  scanAttachmentsTimeout: 120
 }

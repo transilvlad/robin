@@ -17,6 +17,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 
 import javax.naming.ConfigurationException;
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -113,6 +114,50 @@ class AVStorageProcessorTest {
                     assertTrue(((String) result.get("part")).startsWith("unframed "));
                 }
             }
+        } finally {
+            config.clear();
+            config.putAll(original);
+            server.stop();
+        }
+    }
+
+    private static final String MULTIPART_EMAIL = "Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+            + "--b\r\nContent-Type: application/octet-stream\r\n\r\n"
+            + "--b\r\nContent-Type: application/octet-stream\r\n\r\nfirst\r\n"
+            + "--b\r\nContent-Type: application/octet-stream\r\n\r\nsecond\r\n--b--\r\n";
+
+    @Test
+    void attachmentScansSkipEmptyPartsAndShareOneDeadline() throws Exception {
+        int port;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            port = socket.getLocalPort();
+        }
+        ClamAVMockServer server = new ClamAVMockServer(port);
+        assertTrue(server.start());
+        Map<String, Object> config = Config.getServer().getClamAV().getMap();
+        Map<String, Object> original = new HashMap<>(config);
+        try {
+            config.putAll(Map.of("enabled", true, "host", "localhost", "port", port,
+                    "onVirus", "reject", "scanAttachments", true));
+            var connection = new ConnectionMock(new StringBuilder());
+            var envelope = new MessageEnvelope().setBytes(MULTIPART_EMAIL.getBytes(StandardCharsets.US_ASCII));
+            connection.getSession().addEnvelope(envelope);
+            try (EmailParser parser = new EmailParser(envelope.openMessageStream()).parse()) {
+                assertTrue(new AVStorageProcessor().process(connection, parser));
+            }
+            assertEquals(3, server.getConnections().size());
+
+            config.put("scanAttachmentsTimeout", 1L);
+            server.setScanDelay(1100);
+            connection = new ConnectionMock(new StringBuilder());
+            envelope = new MessageEnvelope().setBytes(MULTIPART_EMAIL.getBytes(StandardCharsets.US_ASCII));
+            connection.getSession().addEnvelope(envelope);
+            try (EmailParser parser = new EmailParser(envelope.openMessageStream()).parse()) {
+                assertFalse(new AVStorageProcessor().process(connection, parser));
+            }
+            // The deadline starts after the whole-message scan: the first attachment is still scanned.
+            assertEquals(5, server.getConnections().size());
+            assertTrue(connection.getOutput().startsWith("451"));
         } finally {
             config.clear();
             config.putAll(original);

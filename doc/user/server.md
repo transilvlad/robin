@@ -777,6 +777,10 @@ Below are concise examples for each auxiliary config file.
         // Scan email attachments individually for better results.
         scanAttachments: false,
 
+        // Total time in seconds allowed for scanning one message's attachments, counted from the
+        // end of the whole-message scan. When exceeded, the onFailure action applies.
+        scanAttachmentsTimeout: 120,
+
         // ClamAV server host.
         host: "localhost",
 

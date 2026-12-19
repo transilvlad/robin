@@ -613,6 +613,20 @@ public class ServerConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets {@code clamav.scanAttachmentsTimeout}: the total time allowed for scanning one message's attachments.
+     *
+     * @return Seconds, above zero; 120 by default.
+     * @throws IllegalArgumentException If it is not above zero.
+     */
+    public long getClamAVScanAttachmentsTimeout() {
+        long seconds = getClamAV().getLongProperty("scanAttachmentsTimeout", 120L);
+        if (seconds <= 0) {
+            throw new IllegalArgumentException("scanAttachmentsTimeout must be above 0: " + seconds);
+        }
+        return seconds;
+    }
+
+    /**
      * Gets Rspamd config.
      *
      * @return RspamdConfig instance.
@@ -831,6 +845,7 @@ public class ServerConfig extends ConfigFoundation {
         validateSection("", "", this::getIpv6PrefixLength);
         validateSection("scanners", "", this::getScanners);
         validateSection("queue", "", this::getQueueMaxDeliverySeconds);
+        validateSection("clamav", "", this::getClamAVScanAttachmentsTimeout);
         validateSection("smtpConfig", "", () -> getSmtpConfig().getProxyProtocolTrusted());
         validateSection("secureConfig", "", () -> getSecureConfig().getProxyProtocolTrusted());
         validateSection("submissionConfig", "", () -> getSubmissionConfig().getProxyProtocolTrusted());

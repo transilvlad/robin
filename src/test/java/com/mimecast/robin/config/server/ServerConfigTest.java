@@ -56,6 +56,19 @@ class ServerConfigTest {
     }
 
     @Test
+    void attachmentScansTakeTwoMinutesAtMostByDefaultAndTheLimitMustBeAboveZero() {
+        assertEquals(120, new ServerConfig(new HashMap<>(Map.of("clamav", new HashMap<>()))).getClamAVScanAttachmentsTimeout());
+        for (long seconds : new long[]{0, -1}) {
+            ServerConfig config = new ServerConfig(new HashMap<>(Map.of("clamav",
+                    new HashMap<>(Map.of("scanAttachmentsTimeout", seconds)))));
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, config::validate,
+                    "A limit of " + seconds + " fails at load, not every message with an attachment");
+            assertTrue(error.getMessage().endsWith(" clamav: scanAttachmentsTimeout must be above 0: " + seconds),
+                    error.getMessage());
+        }
+    }
+
+    @Test
     void ipv6ClientsAreCountedPerAddressByDefaultAndThePrefixLengthMustBeOneIPv6Has() {
         assertEquals(128, new ServerConfig(new HashMap<>()).getIpv6PrefixLength());
         assertEquals(64, new ServerConfig(new HashMap<>(Map.of("ipv6PrefixLength", 64L))).getIpv6PrefixLength());

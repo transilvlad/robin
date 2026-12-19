@@ -20,12 +20,15 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
@@ -87,15 +90,25 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
                 // Scan each non-text part with ClamAV for improved results if enabled.
                 // Unframed parts (preamble/epilogue content) are scanned too: RFC 2046 readers ignore
                 // them, but a lenient mail client may still render an attachment smuggled there.
+                // Empty parts hold nothing to scan, and all part scans share one deadline so a message
+                // with many parts cannot hold the connection for one ClamAV timeout per part.
                 if (clamAVConfig.getBooleanProperty("scanAttachments")) {
+                    long attachmentsDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(
+                            Config.getServer().getClamAVScanAttachmentsTimeout());
                     List<MimePart> scanned = new ArrayList<>(emailParser.getParts());
                     scanned.addAll(emailParser.getUnframedParts());
+                    Set<MimePart> unframed = Collections.newSetFromMap(new IdentityHashMap<>());
+                    unframed.addAll(emailParser.getUnframedParts());
                     for (MimePart part : scanned) {
-                        if (part instanceof FileMimePart) {
+                        if (part instanceof FileMimePart && part.getSize() > 0) {
+                            if (System.nanoTime() - attachmentsDeadline >= 0) {
+                                throw new UncheckedIOException(new IOException("ClamAV attachment scans exceeded "
+                                        + "scanAttachmentsTimeout"));
+                            }
                             String partInfo = part.getHeader("content-type") != null ?
                                     part.getHeader("content-type").getValue().replaceAll("\\s+", " ") :
                                     "unknown attachment";
-                            if (emailParser.getUnframedParts().contains(part)) {
+                            if (unframed.contains(part)) {
                                 partInfo = "unframed " + partInfo;
                             }
 
