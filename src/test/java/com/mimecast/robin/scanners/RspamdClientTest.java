@@ -99,6 +99,30 @@ class RspamdClientTest {
     }
 
     @Test
+    void scanSendsInternationalizedSmtpContextAsUtf8() throws Exception {
+        mockWebServer.enqueue(new MockResponse().setBody(createScanResponse(false, 0)));
+        client.setSmtpContext("192.0.2.1", "mx.exemple.fr", "mx.exemple.fr", "jos\u00e9@exemple.fr",
+                        "andr\u00e9@d\u00f6main.example")
+                .setAuthenticatedUser("jos\u00e9")
+                .scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8));
+        RecordedRequest request = mockWebServer.takeRequest();
+        assertEquals("jos\u00e9@exemple.fr", request.getHeader("From"));
+        assertEquals("andr\u00e9@d\u00f6main.example", request.getHeader("RCPT"));
+        assertEquals("jos\u00e9", request.getHeader("User"));
+    }
+
+    @Test
+    void scanLeavesOutContextValuesWithLineBreaks() throws Exception {
+        mockWebServer.enqueue(new MockResponse().setBody(createScanResponse(false, 0)));
+        client.setSmtpContext("192.0.2.1", "mx\r\nInjected: yes", null, "a@example.com", null)
+                .scanBytes(HAM_CONTENT.getBytes(StandardCharsets.UTF_8));
+        RecordedRequest request = mockWebServer.takeRequest();
+        assertNull(request.getHeader("Helo"));
+        assertNull(request.getHeader("Injected"));
+        assertEquals("a@example.com", request.getHeader("From"));
+    }
+
+    @Test
     void testConstructorWithCustomValues() {
         RspamdClient customClient = new RspamdClient(CUSTOM_HOST, 11333);
         assertNotNull(customClient);

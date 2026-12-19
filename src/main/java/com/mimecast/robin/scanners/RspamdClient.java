@@ -242,24 +242,25 @@ public class RspamdClient {
     private Map<String, Object> scan(RequestBody body) {
         lastScanResult = null;
         try {
+            // Standard Rspamd /checkv2 SMTP context headers.
+            // Without IP/Helo/From, Rspamd cannot perform SPF (it has no sender IP).
+            Headers.Builder context = new Headers.Builder();
+            addContextHeader(context, "IP", senderIp);
+            addContextHeader(context, "Helo", senderHelo);
+            addContextHeader(context, "Hostname", senderHostname);
+            addContextHeader(context, "From", envelopeFrom);
+            for (String recipient : envelopeRecipients) {
+                addContextHeader(context, "RCPT", recipient);
+            }
+            if (authenticatedUser != null && !authenticatedUser.isBlank()) {
+                addContextHeader(context, "User", authenticatedUser);
+            }
             Request.Builder requestBuilder = new Request.Builder()
                     .url(baseUrl + SCAN_ENDPOINT)
+                    .headers(context.build())
                     .header("Flags", "milter")
                     .header("MTA-Tag", emailDirection.name().toLowerCase(Locale.ROOT))
                     .post(body);
-
-            // Standard Rspamd /checkv2 SMTP context headers.
-            // Without IP/Helo/From, Rspamd cannot perform SPF (it has no sender IP).
-            if (senderIp != null && !senderIp.isEmpty()) requestBuilder.addHeader("IP", senderIp);
-            if (senderHelo != null && !senderHelo.isEmpty()) requestBuilder.addHeader("Helo", senderHelo);
-            if (senderHostname != null && !senderHostname.isEmpty()) requestBuilder.addHeader("Hostname", senderHostname);
-            if (envelopeFrom != null && !envelopeFrom.isEmpty()) requestBuilder.addHeader("From", envelopeFrom);
-            for (String recipient : envelopeRecipients) {
-                requestBuilder.addHeader("RCPT", recipient);
-            }
-            if (authenticatedUser != null && !authenticatedUser.isBlank()) {
-                requestBuilder.header("User", authenticatedUser);
-            }
             if (queueId != null) {
                 requestBuilder.header("Queue-Id", queueId);
             }
@@ -525,6 +526,26 @@ public class RspamdClient {
      */
     public Optional<String> sign(File emailFile, String domain, String selector, String privateKey) throws IOException {
         return sign(Files.readAllBytes(emailFile.toPath()), domain, selector, privateKey);
+    }
+
+    /**
+     * Adds an SMTP context header, sending SMTPUTF8 addresses and hostnames as UTF-8.
+     * <p>OkHttp refuses non-ASCII header values unless added this way. Values with a line
+     * break or NUL cannot be sent as one header, so they are left out.
+     *
+     * @param headers Headers to add to.
+     * @param name    Header name.
+     * @param value   Header value, skipped when null or empty.
+     */
+    private static void addContextHeader(Headers.Builder headers, String name, String value) {
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        if (value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0 || value.indexOf('\0') >= 0) {
+            log.warn("Rspamd {} context header left out: value contains a line break or NUL", name);
+            return;
+        }
+        headers.addUnsafeNonAscii(name, value);
     }
 
     /**
