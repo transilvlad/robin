@@ -375,14 +375,23 @@ public class EmailParser implements AutoCloseable {
      * @throws IOException If an error occurs while reading from the stream
      */
     private void parseHeaders() throws IOException {
-        readHeaders(headers);
+        readHeaders(headers, null);
     }
 
-    private boolean readHeaders(MimeHeaders target) throws IOException {
+    /**
+     * Reads a header section into the given collection.
+     *
+     * @param target Collection to add headers to.
+     * @param raw    Receives the raw lines read, may be null.
+     * @return True if the section ended with its header/body separator.
+     * @throws IOException If reading fails or the header framing is invalid.
+     */
+    private boolean readHeaders(MimeHeaders target, ByteArrayOutputStream raw) throws IOException {
         HeaderFraming framing = new HeaderFraming();
         byte[] bytes;
         StringBuilder header = new StringBuilder();
         while ((bytes = readLine()) != null) {
+            if (raw != null) raw.write(bytes);
             framing.accept(bytes, 0, bytes.length);
             // The general line reader also terminates on bare CR. It is never a header EOL.
             if (bytes.length > 0 && bytes[bytes.length - 1] == '\r') framing.finish();
@@ -535,7 +544,15 @@ public class EmailParser implements AutoCloseable {
                 if (isBoundaryLine(line, boundary)) {
                     retainUnframed(unframed, depth);
                     MimeHeaders partHeaders = new MimeHeaders();
-                    if (!readHeaders(partHeaders)) continue;
+                    ByteArrayOutputStream raw = new ByteArrayOutputStream();
+                    try {
+                        if (!readHeaders(partHeaders, raw)) continue;
+                    } catch (HeaderFraming.InvalidHeaderException e) {
+                        log.warn("MIME part headers are invalid, retaining opaque content: {}", e.getMessage());
+                        readContent(boundary, raw);
+                        parts.add(storeOpaque(raw.toByteArray()));
+                        continue;
+                    }
                     boolean implicitMessage = digest && partHeaders.get("Content-Type").isEmpty();
                     if (partHeaders.get("Content-Type").isEmpty()) {
                         partHeaders.put(new MimeHeader("Content-Type", implicitMessage ? "message/rfc822" : "text/plain"));
@@ -668,6 +685,8 @@ public class EmailParser implements AutoCloseable {
                     if (descendant instanceof FileMimePart file) ownedParts.add(file);
                 }
                 adoptUnframed(child.detachUnframedParts());
+            } catch (HeaderFraming.InvalidHeaderException e) {
+                log.warn("Enclosed message headers are invalid, retaining it opaque: {}", e.getMessage());
             }
         }
     }
@@ -732,15 +751,7 @@ public class EmailParser implements AutoCloseable {
             MessageDigest digestMD5 = MessageDigest.getInstance(HashType.MD_5.getKey());
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             MimePart part;
-            byte[] bytes;
-            while ((bytes = readLine()) != null) {
-                String line = new String(bytes);
-                if (atBoundary(line) || isBoundaryLine(line, boundary) || isEndBoundaryLine(line, boundary)) {
-                    pendingLine = bytes;
-                    break;
-                }
-                baos.write(bytes);
-            }
+            readContent(boundary, baos);
 
             byte[] content = baos.toByteArray();
             if (isBase64) {
@@ -792,6 +803,25 @@ public class EmailParser implements AutoCloseable {
 
         } catch (NoSuchAlgorithmException nsae) {
             throw new IOException("No such algorithm", nsae);
+        }
+    }
+
+    /**
+     * Copies raw part content up to the next boundary, leaving the boundary line to be read next.
+     *
+     * @param boundary MIME boundary of the enclosing multipart, may be null.
+     * @param out      Receives the content.
+     * @throws IOException If reading fails.
+     */
+    private void readContent(String boundary, ByteArrayOutputStream out) throws IOException {
+        byte[] bytes;
+        while ((bytes = readLine()) != null) {
+            String line = new String(bytes);
+            if (atBoundary(line) || isBoundaryLine(line, boundary) || isEndBoundaryLine(line, boundary)) {
+                pendingLine = bytes;
+                return;
+            }
+            out.write(bytes);
         }
     }
 

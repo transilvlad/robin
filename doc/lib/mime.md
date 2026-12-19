@@ -77,7 +77,9 @@ with a warning rather than inferring a parameter from its body.
 
 Header framing accepts LF and CRLF, including unambiguous mixed line endings.
 Standalone CR, ASCII controls other than folding TAB and line endings, and DEL
-in a header section throw `HeaderFraming.InvalidHeaderException` (an `IOException`).
+in the message header section throw `HeaderFraming.InvalidHeaderException` (an `IOException`).
+A MIME part or enclosed `message/rfc822` whose own headers break these rules does
+not fail the parse: the part is kept as an opaque file part, raw headers included.
 UTF-8 bytes are not interpreted as ASCII controls. Body bytes are opaque to this
 check; validation does not normalize or repair raw messages. Unambiguous
 header-only input ending at EOF remains supported.

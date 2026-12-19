@@ -244,4 +244,33 @@ class EmailParserContentTest {
             assertEquals("Second\r\n", ((TextMimePart) parser.getParts().get(3)).getContent());
         }
     }
+
+    @Test
+    void invalidPartHeadersKeepThePartOpaqueAndParseFollowingSiblings() throws Exception {
+        String bad = "Content-Type: application/octet-stream\r\nX-Bad: a\u0001b\r\n\r\nPayload\r\n";
+        try (EmailParser parser = parse("Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+                + "--b\r\n" + bad
+                + "--b\r\nContent-Type: text/plain\r\n\r\nSecond\r\n--b--\r\n")) {
+            assertEquals(3, parser.getParts().size());
+            assertArrayEquals(bad.getBytes(StandardCharsets.US_ASCII), parser.getParts().get(1).getBytes());
+            assertEquals("Second\r\n", ((TextMimePart) parser.getParts().get(2)).getContent());
+        }
+    }
+
+    @Test
+    void enclosedMessageWithInvalidHeadersStaysOpaque() throws Exception {
+        String enclosed = "Subject: a\rb\r\n\r\nBody\r\n";
+        try (EmailParser parser = parse("Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+                + "--b\r\nContent-Type: message/rfc822\r\n\r\n" + enclosed
+                + "--b\r\nContent-Type: text/plain\r\n\r\nSecond\r\n--b--\r\n")) {
+            assertEquals(3, parser.getParts().size());
+            assertArrayEquals(enclosed.getBytes(StandardCharsets.US_ASCII), parser.getParts().get(1).getBytes());
+            assertEquals("Second\r\n", ((TextMimePart) parser.getParts().get(2)).getContent());
+        }
+    }
+
+    @Test
+    void invalidRootHeadersStillFailTheParse() {
+        assertThrows(HeaderFraming.InvalidHeaderException.class, () -> parse("Subject: a\u0001b\r\n\r\nBody\r\n"));
+    }
 }
