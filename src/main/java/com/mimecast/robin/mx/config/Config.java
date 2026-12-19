@@ -85,6 +85,32 @@ public class Config {
     }
 
     /**
+     * HTTPS whole call timeout (in seconds), from connecting to reading the policy's last byte, as
+     * a server sending a byte at a time renews each read's timeout.
+     */
+    private int callTimeout = 120;
+
+    /**
+     * Gets HTTPS whole call timeout.
+     *
+     * @return Integer.
+     */
+    public int getCallTimeout() {
+        return callTimeout;
+    }
+
+    /**
+     * Sets whole call timeout.
+     *
+     * @param callTimeout Integer.
+     * @return Self.
+     */
+    public Config setCallTimeout(int callTimeout) {
+        this.callTimeout = callTimeout;
+        return this;
+    }
+
+    /**
      * Require HTTPS response Content-Type as text/plain.
      */
     protected boolean requireTextPlain = false;

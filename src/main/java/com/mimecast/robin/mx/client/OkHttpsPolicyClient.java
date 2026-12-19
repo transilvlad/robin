@@ -145,6 +145,7 @@ public class OkHttpsPolicyClient extends ConfigHandler implements HttpsPolicyCli
                 .connectTimeout(config.getConnectTimeout(), TimeUnit.SECONDS)
                 .writeTimeout(config.getWriteTimeout(), TimeUnit.SECONDS)
                 .readTimeout(config.getReadTimeout(), TimeUnit.SECONDS)
+                .callTimeout(config.getCallTimeout(), TimeUnit.SECONDS)
                 .sslSocketFactory(socketFactory, trustManager)
                 .followRedirects(false)
                 .followSslRedirects(false);

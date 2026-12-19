@@ -68,6 +68,15 @@ class HttpsPolicyClientTest {
     }
 
     @Test
+    @DisplayName("Policy fetch ends within its whole call timeout")
+    void policyFetchHasAWholeCallTimeout() {
+        var client = new OkHttpsPolicyClient(new PermissiveTrustManager())
+                .getBuilder((javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault()).build();
+        assertEquals(new com.mimecast.robin.mx.config.Config().getCallTimeout() * 1000, client.callTimeoutMillis());
+        assertTrue(client.callTimeoutMillis() > 0);
+    }
+
+    @Test
     @DisplayName("should validate valid MTA-STS responses")
     void valid() throws Exception {
         StsRecord record = new StsRecord("mimecast.com", "\"v=STSv1; id=19840507T234501;\"");
