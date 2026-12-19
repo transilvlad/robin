@@ -106,9 +106,10 @@ public class ApiEndpoint extends HttpEndpoint {
 
         // User integration endpoints.
         createContext("/users", usersHandler::handle);
+        createPriorityContext("/users/authenticate", usersHandler::handle);
 
         // Mail proxy authentication endpoint (nginx auth_http).
-        createContext("/mail/proxy-auth", mailProxyAuthHandler::handle);
+        createPriorityContext("/mail/proxy-auth", mailProxyAuthHandler::handle);
 
         // Storage browser endpoint.
         createContext("/store", storeHandler::handle);
@@ -117,7 +118,7 @@ public class ApiEndpoint extends HttpEndpoint {
         createContext("/store-rocksdb", storeRocksDbHandler::handle);
 
         // Health endpoint, shared with the service endpoint.
-        createContext("/health", exchange -> {
+        createPriorityContext("/health", exchange -> {
             HealthStatus.State state = HealthStatus.current();
             sendJson(exchange, HealthStatus.httpCode(state), HealthStatus.json(state));
         });

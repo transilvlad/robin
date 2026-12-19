@@ -136,7 +136,7 @@ public class ServiceEndpoint extends HttpEndpoint {
         log.info("Prometheus data available at http://localhost:{}/metrics/prometheus", port);
 
         // Health endpoint.
-        createContext("/health", this::handleHealth);
+        createPriorityContext("/health", this::handleHealth);
         log.info("Health available at http://localhost:{}/health", port);
     }
 

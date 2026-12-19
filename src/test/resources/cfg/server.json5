@@ -193,9 +193,10 @@
     // so a site cannot point its own name at this server (DNS rebinding) to read it from a visitor's browser.
     allowedHosts: [],
 
-    // Workers serving requests (default: 16) and requests that may wait for one (default: 64).
-    // A client that stalls holds one worker until it is cut off; when every worker is busy and
-    // the queue is full, new connections are closed.
+    // Workers in each of two pools (default: 16) and requests that may wait for one (default: 64).
+    // The first reads requests and serves health checks and logins; the work pool serves the rest.
+    // A client that stalls holds one worker until it is cut off; when the first pool is full new
+    // connections are closed, and when the work pool is full requests are answered with 503.
     threads: 16,
     queue: 64,
 
@@ -243,9 +244,10 @@
     // so a site cannot point its own name at this server (DNS rebinding) to read it from a visitor's browser.
     allowedHosts: [],
 
-    // Workers serving requests (default: 16) and requests that may wait for one (default: 64).
-    // A client that stalls holds one worker until it is cut off; when every worker is busy and
-    // the queue is full, new connections are closed.
+    // Workers in each of two pools (default: 16) and requests that may wait for one (default: 64).
+    // The first reads requests and serves health checks and logins; the work pool serves the rest.
+    // A client that stalls holds one worker until it is cut off; when the first pool is full new
+    // connections are closed, and when the work pool is full requests are answered with 503.
     threads: 16,
     queue: 64,
 

@@ -118,12 +118,16 @@ When authentication is enabled, all endpoints except `/health` require valid cre
 
 ### Request handling
 
-The service and API endpoints each serve requests on a bounded pool of workers, so a client that is slow
-to send its request or to read the answer holds one worker rather than the whole port. Both take these keys:
+The service and API endpoints each serve requests on two bounded pools of workers, so a client that is slow
+to send its request or to read the answer holds one worker rather than the whole port. The first pool reads each
+request's headers and serves `/health`, `/users/authenticate` and `/mail/proxy-auth` itself; every other request is
+passed to the second, the work pool. A login or health check therefore never waits behind slow work such as
+`/client/send`. Both take these keys, which size each pool:
 
-- `threads` - Workers serving requests (default: 16).
-- `queue` - Requests that may wait for a worker (default: 64). When every worker is busy and the queue is full,
-  new connections are closed until a worker is free.
+- `threads` - Workers in each pool (default: 16).
+- `queue` - Requests that may wait for a worker in each pool (default: 64). When the first pool is full, new
+  connections are closed until a worker is free; when the work pool is full, requests are answered with `503` and
+  `Retry-After: 1`.
 - `maxRequestBytes` - Largest request body accepted (default: 26214400, 25 MiB). A request declaring a larger
   `Content-Length` is answered with `413` before its body is read; a chunked body that grows past the limit is
   refused with `413` too.
@@ -147,9 +151,13 @@ addressed (`Host`) to an IP address, `localhost`, a name without dots such as a 
 from a visitor's browser. Such a request needs credentials, and without authentication it is refused with `403`.
 Add the names Robin is reached by, such as `robin.example.com`, to `allowedHosts`.
 
-A client must send its whole request within 60 seconds, and the answer must be sent within 600 seconds of the
-request being read, or the connection is closed. These are JVM-wide settings of the JDK HTTP server; set
-`-Dsun.net.httpserver.maxReqTime=<seconds>` and `-Dsun.net.httpserver.maxRspTime=<seconds>` to change them.
+A client must send its whole request, body included, within the request time, and the answer must be sent within
+600 seconds of the request being read, or the connection is closed. The request time counts any wait for a worker; it
+is 60 seconds plus the time to upload `maxRequestBytes` at 128 KiB a second (260 seconds for the default 25 MiB),
+fitted to the largest `maxRequestBytes` of the endpoints when the first starts. The answer time includes the
+handler's work, so it also bounds how long a `/client/send` case may run before its connection is closed. These are
+JVM-wide settings of the JDK HTTP server; set `-Dsun.net.httpserver.maxReqTime=<seconds>` and
+`-Dsun.net.httpserver.maxRspTime=<seconds>` to change them.
 
 Endpoints
 ---------

@@ -756,6 +756,9 @@ Success status codes:
 
 Retryable errors:
 - `500`, `503`, network timeout
+- `503` with `Retry-After: 1` and `{"error":"Server busy, retry shortly"}` when every worker of the endpoint's work
+  pool is busy and its queue is full. `/health`, `/users/authenticate` and `/mail/proxy-auth` run on a separate pool
+  and are not refused this way.
 
 Non-retryable errors:
 - `400`, `401`, `403`, `404`, `405`

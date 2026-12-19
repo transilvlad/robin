@@ -3,6 +3,7 @@ package com.mimecast.robin.endpoints;
 import com.mimecast.robin.config.server.EndpointConfig;
 import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.util.LogThrottle;
+import com.sun.net.httpserver.Filter;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
@@ -44,11 +45,33 @@ public abstract class HttpEndpoint {
      */
     private static final LogThrottle REJECTED_LOG = new LogThrottle(Duration.ofMinutes(1));
 
+    /**
+     * Seconds a client has to send a request with no body.
+     */
+    static final long BASE_REQUEST_SECONDS = 60;
+
+    /**
+     * Slowest upload, in bytes a second, a request body at the size limit must still be accepted at.
+     */
+    static final long SLOWEST_UPLOAD_BYTES = 131072;
+
+    /**
+     * Request time limit given on the command line, or null.
+     */
+    private static final String GIVEN_MAX_REQ_TIME = System.getProperty("sun.net.httpserver.maxReqTime");
+
+    /**
+     * Set once the first server is made, after which the JDK no longer reads the time limits.
+     */
+    private static volatile boolean timeLimitsFixed;
+
     static {
         // The JDK server reads these once, when the first server is made: a client that stalls while
         // sending its request, or while reading the answer, is cut off rather than holding a worker.
-        // A -D setting on the command line wins.
-        setDefaultProperty("sun.net.httpserver.maxReqTime", "60");
+        // The request time runs from the connection, through any wait for a worker, until the body is read,
+        // so configure() raises it to fit the largest body; the response time runs from then until the answer
+        // is sent, so it bounds the handler too. A -D setting on the command line wins.
+        setDefaultProperty("sun.net.httpserver.maxReqTime", String.valueOf(BASE_REQUEST_SECONDS));
         setDefaultProperty("sun.net.httpserver.maxRspTime", "600");
     }
 
@@ -66,6 +89,13 @@ public abstract class HttpEndpoint {
      * Checks applied to every request before its handler.
      */
     protected RequestGuard guard = new RequestGuard(EndpointConfig.DEFAULT_MAX_REQUEST_BYTES, new RequestHosts(List.of()));
+
+    /**
+     * Workers for requests that are not served first, made with the first such context.
+     */
+    private ThreadPoolExecutor work;
+    private int workThreads = EndpointConfig.DEFAULT_THREADS;
+    private int workQueue = EndpointConfig.DEFAULT_QUEUE;
 
     /**
      * Starts the HTTP endpoint with the given configuration.
@@ -89,6 +119,9 @@ public abstract class HttpEndpoint {
         }
         this.auth = new HttpAuth(config, name);
         this.guard = new RequestGuard(config.getMaxRequestBytes(), new RequestHosts(config.getAllowedHosts()));
+        this.workThreads = config.getThreads();
+        this.workQueue = config.getQueue();
+        fitRequestTime(config.getMaxRequestBytes(), name);
         String warning = openWarning(config, name);
         if (warning != null) {
             log.warn(warning);
@@ -110,6 +143,42 @@ public abstract class HttpEndpoint {
         return name + " has no authentication: anyone who can reach it can use it"
                 + (config.getAllowList().isEmpty() ? "" : " (allowList does not restrict access without authentication)")
                 + "; set authType and authValue, or bind it to a trusted network";
+    }
+
+    /**
+     * Gets the seconds a client needs to send a request with a body of a size, at the slowest upload accepted.
+     *
+     * @param maxRequestBytes Largest request body.
+     * @return Seconds.
+     */
+    static long requestSeconds(long maxRequestBytes) {
+        return BASE_REQUEST_SECONDS + (maxRequestBytes + SLOWEST_UPLOAD_BYTES - 1) / SLOWEST_UPLOAD_BYTES;
+    }
+
+    /**
+     * Raises the JVM-wide request time limit to fit a body size, unless it was given on the command line.
+     * <p>The JDK reads the limit when the first server is made, so a later endpoint that needs more is only warned.
+     *
+     * @param maxRequestBytes Largest request body.
+     * @param name            Endpoint name, for logs.
+     */
+    private static synchronized void fitRequestTime(long maxRequestBytes, String name) {
+        if (GIVEN_MAX_REQ_TIME != null) {
+            return;
+        }
+        long needed = requestSeconds(maxRequestBytes);
+        long current = Long.parseLong(System.getProperty("sun.net.httpserver.maxReqTime",
+                String.valueOf(BASE_REQUEST_SECONDS)));
+        if (needed <= current) {
+            return;
+        }
+        if (timeLimitsFixed) {
+            log.warn("{} accepts {} byte bodies, which need {} seconds at {} bytes a second, but the request time "
+                            + "limit is already {} seconds; set -Dsun.net.httpserver.maxReqTime={}",
+                    name, maxRequestBytes, needed, SLOWEST_UPLOAD_BYTES, current, needed);
+            return;
+        }
+        System.setProperty("sun.net.httpserver.maxReqTime", String.valueOf(needed));
     }
 
     /**
@@ -137,34 +206,70 @@ public abstract class HttpEndpoint {
      * @throws IOException If the port cannot be bound.
      */
     protected static HttpServer createServer(int port, int threads, int queue) throws IOException {
+        timeLimitsFixed = true;
         HttpServer httpServer = HttpServer.create(new InetSocketAddress(port), 10);
-        AtomicInteger number = new AtomicInteger();
-        ThreadPoolExecutor workers = new ThreadPoolExecutor(threads, threads, 60, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(queue),
-                task -> {
-                    Thread thread = new Thread(task, "http-" + port + "-" + number.incrementAndGet());
-                    thread.setDaemon(true);
-                    return thread;
-                },
-                (task, executor) -> {
-                    if (REJECTED_LOG.due(String.valueOf(port))) {
-                        log.warn("HTTP port {} is busy: {} workers and {} queued requests; closing new connections",
-                                port, threads, queue);
-                    }
-                    throw new RejectedExecutionException("HTTP workers busy");
-                });
-        workers.allowCoreThreadTimeOut(true);
-        httpServer.setExecutor(new CleanLogContextExecutor(workers));
+        httpServer.setExecutor(new CleanLogContextExecutor(workers("http-" + port + "-", port, threads, queue,
+                "closing new connections")));
         return httpServer;
     }
 
     /**
-     * Registers a handler for a path, behind the {@link RequestGuard}.
+     * Makes a bounded pool of daemon workers that refuses work when it is full.
+     *
+     * @param prefix  Thread name prefix.
+     * @param port    Port served, for logs.
+     * @param threads Workers.
+     * @param queue   Tasks that may wait.
+     * @param refusal What happens to refused work, for logs.
+     * @return Worker pool.
+     */
+    private static ThreadPoolExecutor workers(String prefix, int port, int threads, int queue, String refusal) {
+        AtomicInteger number = new AtomicInteger();
+        ThreadPoolExecutor workers = new ThreadPoolExecutor(threads, threads, 60, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(queue),
+                task -> {
+                    Thread thread = new Thread(task, prefix + number.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                (task, executor) -> {
+                    if (REJECTED_LOG.due(prefix)) {
+                        log.warn("HTTP port {} is busy: {} workers and {} queued requests; {}",
+                                port, threads, queue, refusal);
+                    }
+                    throw new RejectedExecutionException("HTTP workers busy");
+                });
+        workers.allowCoreThreadTimeOut(true);
+        return workers;
+    }
+
+    /**
+     * Registers a handler for a path, behind the {@link RequestGuard}, run on the endpoint's work pool.
+     * <p>The server's own workers only read the request line and headers and pass the request on, so slow
+     * work here never delays a context made with {@link #createPriorityContext}. When the work pool and its
+     * queue are full the request is answered with 503.
      *
      * @param path    Path the handler serves, and those under it.
      * @param handler Request handler.
      */
     protected void createContext(String path, HttpHandler handler) {
+        if (work == null) {
+            work = workers("http-" + server.getAddress().getPort() + "-work-", server.getAddress().getPort(),
+                    workThreads, workQueue, "answering 503");
+        }
+        List<Filter> filters = server.createContext(path, handler).getFilters();
+        filters.add(new WorkDispatch(new CleanLogContextExecutor(work)));
+        filters.add(guard);
+    }
+
+    /**
+     * Registers a handler for a path, behind the {@link RequestGuard}, run on the server's own workers.
+     * <p>For quick answers that must not wait behind other work, such as health checks and logins.
+     *
+     * @param path    Path the handler serves, and those under it.
+     * @param handler Request handler.
+     */
+    protected void createPriorityContext(String path, HttpHandler handler) {
         server.createContext(path, handler).getFilters().add(guard);
     }
 
@@ -176,6 +281,10 @@ public abstract class HttpEndpoint {
             server.stop(0);
             if (server.getExecutor() instanceof CleanLogContextExecutor executor) {
                 executor.workers.shutdownNow();
+            }
+            if (work != null) {
+                work.shutdownNow();
+                work = null;
             }
             server = null;
         }
@@ -209,6 +318,63 @@ public abstract class HttpEndpoint {
                     Session.clearLogContext();
                 }
             });
+        }
+    }
+
+    /**
+     * Passes a request to the work pool, answering 503 when it is full.
+     * <p>The exchange is finished on the work pool: the JDK server keeps the connection until it is closed.
+     */
+    private static final class WorkDispatch extends Filter {
+        private final Executor work;
+
+        WorkDispatch(Executor work) {
+            this.work = work;
+        }
+
+        @Override
+        public String description() {
+            return "Runs requests on the endpoint's work pool";
+        }
+
+        @Override
+        public void doFilter(HttpExchange exchange, Chain chain) throws IOException {
+            try {
+                work.execute(() -> {
+                    try {
+                        chain.doFilter(exchange);
+                    } catch (Exception | Error e) {
+                        log.debug("Request {} {} failed: {}", exchange.getRequestMethod(),
+                                exchange.getRequestURI().getPath(), e.toString());
+                        finish(exchange, 500, "Internal server error");
+                        if (e instanceof Error error) {
+                            throw error;
+                        }
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                exchange.getResponseHeaders().set("Retry-After", "1");
+                finish(exchange, 503, "Server busy, retry shortly");
+            }
+        }
+
+        /**
+         * Answers with a JSON error, unless an answer was started, and closes the exchange.
+         */
+        private static void finish(HttpExchange exchange, int code, String error) {
+            try {
+                if (exchange.getResponseCode() == -1) {
+                    byte[] body = ("{\"error\":\"" + error + "\"}").getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+                    exchange.getResponseHeaders().set("Connection", "close");
+                    exchange.sendResponseHeaders(code, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            } catch (IOException e) {
+                log.debug("Could not answer {}: {}", code, e.getMessage());
+            } finally {
+                exchange.close();
+            }
         }
     }
 
