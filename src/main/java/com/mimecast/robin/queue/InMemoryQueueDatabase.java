@@ -296,6 +296,23 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
     }
 
     @Override
+    public synchronized List<QueueItem<T>> purgeDead(long deadBeforeEpochSeconds, int limit) {
+        List<QueueItem<T>> purged = new ArrayList<>();
+        // An item dies after it is created, so only those created before the time can have died before it.
+        for (String uid : new ArrayList<>(createdIndex.headMap(indexKey(deadBeforeEpochSeconds, 0, ""), false).values())) {
+            if (purged.size() >= limit) {
+                break;
+            }
+            QueueItem<T> item = items.get(uid);
+            if (item != null && item.getState() == QueueItemState.DEAD
+                    && item.getUpdatedAtEpochSeconds() < deadBeforeEpochSeconds && deleteInternal(uid)) {
+                purged.add(item);
+            }
+        }
+        return purged;
+    }
+
+    @Override
     public synchronized void clear() {
         items.clear();
         createdIndex.clear();

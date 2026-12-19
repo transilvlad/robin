@@ -200,6 +200,16 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
         return database.deleteByUIDs(uids);
     }
 
+    /**
+     * Removes up to {@code limit} items dead since before the given time.
+     *
+     * @return The removed items, so their files can be removed too.
+     * @see QueueDatabase#purgeDead(long, int)
+     */
+    public List<QueueItem<T>> purgeDead(long deadBeforeEpochSeconds, int limit) {
+        return database.purgeDead(deadBeforeEpochSeconds, limit);
+    }
+
     public void clear() {
         database.clear();
     }

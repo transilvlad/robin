@@ -119,7 +119,7 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
         }
         List<String> watched = new ArrayList<>();
         for (QueueMutation<T> mutation : mutations) {
-            if (mutation.item().hasHeldClaim()) {
+            if (mutation.type() != QueueMutationType.ACK || mutation.item().hasHeldClaim()) {
                 watched.add(metaKey(mutation.item().getUid()));
             }
         }
@@ -133,16 +133,21 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
         }
         try (jedis) {
             // The batch is written in one transaction, so a failed write leaves nothing applied for
-            // a retry to find stale. Watching the claimed items aborts it if any claim changes
-            // between the check and the write; it is then checked again.
+            // a retry to find stale. Watching the items aborts it if any claim changes, or an item
+            // is removed, between the check and the write; it is then checked again. An item that
+            // is gone is not written again, as a dead one an administrator retries after it was
+            // removed with its files, as the other backends do not either.
             for (int attempt = 1; ; attempt++) {
                 if (!watched.isEmpty()) {
                     jedis.watch(watched.toArray(new String[0]));
                 }
                 Set<String> stale = new LinkedHashSet<>();
                 for (QueueMutation<T> mutation : mutations) {
-                    if (mutation.item().hasHeldClaim()
-                            && mutation.isStale(storedClaim(jedis.hgetAll(metaKey(mutation.item().getUid()))))) {
+                    if (mutation.type() == QueueMutationType.ACK && !mutation.item().hasHeldClaim()) {
+                        continue;
+                    }
+                    QueueItem<T> stored = storedClaim(jedis.hgetAll(metaKey(mutation.item().getUid())));
+                    if (mutation.isStale(stored) || stored == null && mutation.type() != QueueMutationType.ACK) {
                         stale.add(mutation.item().getUid());
                     }
                 }
@@ -634,6 +639,63 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
         } catch (Exception e) {
             log.error("Failed to delete queue item {}: {}", uid, e.getMessage(), e);
             throw new RuntimeException("Failed to delete queue item", e);
+        }
+    }
+
+    @Override
+    public List<QueueItem<T>> purgeDead(long deadBeforeEpochSeconds, int limit) {
+        // Checked again as it is removed, so an item an administrator retried meanwhile is kept.
+        String script = """
+                local meta = KEYS[1]
+                if redis.call('HGET', meta, 'state') ~= ARGV[1]
+                    or tonumber(redis.call('HGET', meta, 'updatedAt') or '0') >= tonumber(ARGV[2]) then
+                  return 0
+                end
+                redis.call('DEL', meta, KEYS[2])
+                for i = 3, 6 do
+                  redis.call('ZREM', KEYS[i], ARGV[3])
+                end
+                return 1
+                """;
+        List<QueueItem<T>> purged = new ArrayList<>();
+        try (Jedis jedis = jedisPool.getResource()) {
+            int skipped = 0;
+            while (purged.size() < limit) {
+                // Dead items are scored by when they were created, before they died, so only those
+                // created before the time can have died before it.
+                List<String> ids = jedis.zrangeByScore(deadKey(), Double.NEGATIVE_INFINITY, deadBeforeEpochSeconds - 1,
+                        skipped, Math.min(LIST_BATCH, limit - purged.size()));
+                if (ids.isEmpty()) {
+                    break;
+                }
+                Pipeline pipeline = jedis.pipelined();
+                List<Response<Map<String, String>>> metas = new ArrayList<>(ids.size());
+                List<Response<byte[]>> payloads = new ArrayList<>(ids.size());
+                for (String uid : ids) {
+                    metas.add(pipeline.hgetAll(metaKey(uid)));
+                    payloads.add(pipeline.get(payloadKey(uid).getBytes()));
+                }
+                pipeline.sync();
+                for (int i = 0; i < ids.size(); i++) {
+                    String uid = ids.get(i);
+                    Object removed = jedis.eval(script,
+                            List.of(metaKey(uid), payloadKey(uid), createdKey(), readyKey(), claimedKey(), deadKey()),
+                            List.of(QueueItemState.DEAD.name(), String.valueOf(deadBeforeEpochSeconds), uid));
+                    if (((Number) removed).intValue() == 0) {
+                        skipped++;
+                        continue;
+                    }
+                    QueueItem<T> item = getListed(uid, metas.get(i).get(), payloads.get(i).get());
+                    purged.add(item != null ? item : QueueItem.unreadable(uid, 0));
+                }
+            }
+            return purged;
+        } catch (Exception e) {
+            log.error("Failed to purge dead queue items: {}", e.getMessage(), e);
+            if (purged.isEmpty()) {
+                throw new RuntimeException("Failed to purge dead queue items", e);
+            }
+            return purged; // Removed already, and their files are only known from here.
         }
     }
 

@@ -8,6 +8,9 @@
   // Maximum number of messages to claim per dispatcher batch.
   maxClaimBatch: 10,
 
+  // Days a dead item is kept with its message files before housekeeping removes them.
+  deadRetentionDays: 30,
+
   // MapDB backend configuration (disabled for tests - using in-memory instead).
   queueMapDB: {
     enabled: false

@@ -10,7 +10,8 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
- * The claim fencing of {@link QueueClaimFencingTest}, on PostgreSQL and MariaDB queue tables.
+ * The claim fencing of {@link QueueClaimFencingTest}, and the dead item removal of
+ * {@link QueueDeadRetentionTest}, on PostgreSQL and MariaDB queue tables.
  */
 @Tag("integration")
 @Tag("suite")
@@ -42,6 +43,7 @@ class SqlQueueClaimFencingIntegrationTest {
             QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(queue);
             QueueClaimFencingTest.assertExtendsHeldClaims(queue);
             QueueClaimFencingTest.assertPostponesWithoutThePayload(queue);
+            QueueDeadRetentionTest.assertPurgesOnlyLongDeadItems(queue);
         } finally {
             queue.close();
             try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");

@@ -11,6 +11,8 @@
   nodeId: "",
   // Each node keeps its own store and one queue, so no other queue's files are in its queue folder.
   fileSweep: true,
+  // Days a dead item is kept with its message files before housekeeping removes them.
+  deadRetentionDays: 30,
   retry: {
     totalRetries: 168,
     firstWaitMinutes: 5,

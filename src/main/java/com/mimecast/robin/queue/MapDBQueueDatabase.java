@@ -460,6 +460,38 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     }
 
     @Override
+    public synchronized List<QueueItem<T>> purgeDead(long deadBeforeEpochSeconds, int limit) {
+        Set<String> live = new HashSet<>(readyIndex.values());
+        live.addAll(claimedIndex.values());
+        List<QueueItem<T>> purged = new ArrayList<>();
+        // An item dies after it is created, so only those created before the time can have died
+        // before it; and only those in neither index of live items are read.
+        for (String uid : new ArrayList<>(createdIndex.headMap(sortKey(deadBeforeEpochSeconds, 0, ""), false).values())) {
+            if (purged.size() >= limit) {
+                break;
+            }
+            if (live.contains(uid)) {
+                continue;
+            }
+            QueueItem<T> item;
+            try {
+                item = readItem(uid);
+            } catch (QueuePayloadException e) {
+                // Left for an administrator, as its state cannot be read.
+                continue;
+            }
+            if (item != null && item.getState() == QueueItemState.DEAD
+                    && item.getUpdatedAtEpochSeconds() < deadBeforeEpochSeconds && deleteInternal(uid)) {
+                purged.add(item);
+            }
+        }
+        if (!purged.isEmpty()) {
+            commit();
+        }
+        return purged;
+    }
+
+    @Override
     public synchronized boolean deleteUnlessClaimed(String uid, long nowEpochSeconds) {
         return QueueDatabase.super.deleteUnlessClaimed(uid, nowEpochSeconds);
     }

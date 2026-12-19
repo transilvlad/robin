@@ -8,10 +8,12 @@ import org.apache.logging.log4j.Logger;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Queue file utilities.
@@ -22,6 +24,9 @@ import java.util.List;
  */
 public final class QueueFiles {
     private static final Logger log = LogManager.getLogger(QueueFiles.class);
+
+    // A queue item UID, safe to name its files by.
+    private static final Pattern ITEM_UID = Pattern.compile("[0-9A-Za-z][0-9A-Za-z-]*");
 
     private QueueFiles() {}
 
@@ -131,6 +136,29 @@ public final class QueueFiles {
             log.warn("Keeping queue files of items the queue may still have taken: items={}",
                     relaySessions.stream().map(RelaySession::getUID).toList());
             throw new IOException("Unable to enqueue item: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Delete the files in the storage/queue folder named for a queue item, as of one whose payload
+     * cannot be read: {@code qeml-<uid>-<envelope>.eml}, with any suffix.
+     *
+     * @param uid Queue item UID.
+     */
+    public static void deleteItemFiles(String uid) {
+        if (uid == null || !ITEM_UID.matcher(uid).matches()) return;
+        Path queueDir = Paths.get(Config.getServer().getStorage().getStringProperty("path", "/tmp/store"), "queue");
+        if (!Files.isDirectory(queueDir)) return;
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(queueDir, "qeml-" + uid + "-*.eml")) {
+            for (Path file : files) {
+                try {
+                    Files.deleteIfExists(file);
+                } catch (IOException e) {
+                    log.error("Failed deleting queue file {}: {}", file, e.getMessage());
+                }
+            }
+        } catch (IOException e) {
+            log.error("Failed listing queue files of item {}: {}", uid, e.getMessage());
         }
     }
 

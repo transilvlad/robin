@@ -945,6 +945,57 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
     }
 
     @Override
+    public List<QueueItem<T>> purgeDead(long deadBeforeEpochSeconds, int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        String select = "SELECT * FROM " + tableName + " WHERE state = ? AND updated_epoch < ?" + ownerCondition()
+                + " LIMIT ?";
+        // Checked again, so a row an administrator retried meanwhile is kept.
+        String delete = "DELETE FROM " + tableName + " WHERE queue_uid = ? AND state = ? AND updated_epoch < ?";
+        try (Connection connection = dataSource.getConnection()) {
+            List<QueueItem<T>> dead = new ArrayList<>();
+            try (PreparedStatement statement = connection.prepareStatement(select)) {
+                statement.setString(1, QueueItemState.DEAD.name());
+                statement.setLong(2, deadBeforeEpochSeconds);
+                int index = bindOwner(statement, 3);
+                statement.setInt(index, limit);
+                try (ResultSet rs = statement.executeQuery()) {
+                    while (rs.next()) {
+                        dead.add(readListedItem(rs));
+                    }
+                }
+            }
+            if (dead.isEmpty()) {
+                return List.of();
+            }
+            List<QueueItem<T>> purged = new ArrayList<>();
+            try (PreparedStatement statement = connection.prepareStatement(delete)) {
+                for (QueueItem<T> item : dead) {
+                    statement.setString(1, item.getUid());
+                    statement.setString(2, QueueItemState.DEAD.name());
+                    statement.setLong(3, deadBeforeEpochSeconds);
+                    statement.addBatch();
+                }
+                int[] counts = statement.executeBatch();
+                for (int i = 0; i < counts.length; i++) {
+                    // SUCCESS_NO_INFO (-2) still means the statement executed.
+                    if (counts[i] > 0 || counts[i] == Statement.SUCCESS_NO_INFO) {
+                        purged.add(dead.get(i));
+                    }
+                }
+            }
+            if (!purged.isEmpty()) {
+                cachedStats = null;
+            }
+            return purged;
+        } catch (SQLException e) {
+            log.error("Failed to purge dead queue items: {}", e.getMessage(), e);
+            throw new RuntimeException("Failed to purge dead queue items", e);
+        }
+    }
+
+    @Override
     public int deleteByUIDs(List<String> uids) {
         if (uids == null || uids.isEmpty()) {
             return 0;

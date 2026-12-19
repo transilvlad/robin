@@ -60,6 +60,11 @@
   // storage path: the files of another queue, or of the one used before a backend change, would go.
   fileSweep: false,
 
+  // Days a dead item, one whose delivery failed for good, is kept with its message files for an
+  // administrator to list, retry or delete before housekeeping removes them. Unset or 0 keeps
+  // them forever.
+  deadRetentionDays: 30,
+
   // MapDB backend configuration.
   // MapDB is enabled by default for file-based queue persistence.
   queueMapDB: {

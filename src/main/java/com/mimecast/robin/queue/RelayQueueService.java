@@ -95,6 +95,7 @@ public class RelayQueueService {
     private static volatile long lastHousekeepingEpochSeconds = 0L;
     private static volatile long nextHousekeepingEpochSeconds = 0L;
     private static volatile long nextFileSweepEpochSeconds = 0L;
+    private static volatile long nextDeadPurgeEpochSeconds = 0L;
     private static volatile long nextQueueReportEpochSeconds = 0L;
     private static volatile long currentDispatchIdleMillis = DISPATCH_IDLE_MIN_MILLIS;
     private static volatile int currentOutcomeQueueDepth = 0;
@@ -151,6 +152,14 @@ public class RelayQueueService {
                     QueueFileSweep.sweep(queue, Instant.ofEpochSecond(now));
                 } catch (Exception e) {
                     log.error("Queue folder not swept: {}", e.getMessage(), e);
+                }
+            }
+            if (now >= nextDeadPurgeEpochSeconds) {
+                nextDeadPurgeEpochSeconds = now + QueueDeadRetention.INTERVAL.toSeconds();
+                try {
+                    QueueDeadRetention.purge(queue, now, QueueDeadRetention.days());
+                } catch (Exception e) {
+                    log.error("Dead queue items not removed: {}", e.getMessage(), e);
                 }
             }
         };

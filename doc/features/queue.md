@@ -572,6 +572,11 @@ left alone:
   once, see [SQL startup and upgrades](#sql-startup-and-upgrades).
 - **Node IDs.** Upgrade every node sharing a table before giving any of them a node ID, see
   [Running several nodes](#running-several-nodes).
+- **Dead item retention.** Hourly housekeeping removes dead items, and their queue files,
+  `deadRetentionDays` after they died. Left unset it keeps them forever, as earlier releases
+  did, so an upgrade removes nothing; the shipped `queue.json5` sets 30 days. Before setting
+  it, export or retry any dead items older than that you want to keep: removal cannot be
+  undone. See [Queue Unavailable](#queue-unavailable).
 
 ## Backend Selection Priority
 
@@ -613,6 +618,7 @@ Robin checks available disk space before MapDB startup, during queue housekeepin
 | `diskSafety.enabled` | Boolean | `true` | Enable disk-space checks for message storage and MapDB queue paths |
 | `diskSafety.minUsableBytes` | Integer | `1073741824` | Minimum usable bytes required before accepting durable writes |
 | `fileSweep` | Boolean | `false` | Hourly removal of queue folder files that no queue item refers to, a day after they were written |
+| `deadRetentionDays` | Integer | `0` (shipped `30`) | Days a dead item and its queue files are kept before housekeeping removes them; `0` or unset keeps them forever |
 
 ### Queue Unavailable
 
@@ -629,6 +635,8 @@ Bots act on a message only once the queue took it. A copy already saved to a loc
 Files kept for an item the database never applied would stay on disk. With `fileSweep: true`, each hour the queue removes the files in `<storage.path>/queue/` that no queue item refers to, once a day has passed since they were written or linked; younger files may belong to an item still being added. An item in any state, owned by any node, keeps its files, and nothing is removed while the queue cannot say which items exist, nor while it holds no items waiting for delivery: a new, replaced or wrongly configured queue database holds none either. This also removes the files of an item an administrator deleted through another node, and the temporary files of DKIM signing that a stopped node left behind.
 
 The sweep is off by default, as it would remove the files of any other queue keeping files in the same storage path: another node's or deployment's queue sharing the path, or the queue used before the queue backend was changed, whose items the new queue does not know. Enable it once this node's queue is the only one keeping files in `<storage.path>/queue/`, and after the items of a previous backend were delivered or moved. Each node logs at startup whether the sweep is on and which folder it sweeps. The suite enables it, as each of its nodes keeps its own store and one queue.
+
+Dead items, whose delivery failed for good, stay listed for an administrator to retry or delete for `deadRetentionDays` after they died (the shipped configuration sets `30`). Then hourly housekeeping removes them and their files in `<storage.path>/queue/`, at most 25,000 an hour, so mail that could not be delivered does not fill the queue database and storage for good. Unset or `0` keeps them forever, as earlier releases did. A SQL queue shared by nodes has each node remove only the rows it may deliver, whose files are on its disk. An item retried meanwhile is kept, and a retry arriving after its item was removed does not bring it back. The files of an item whose stored payload cannot be read are found by its UID.
 
 ### Retry Configuration
 

@@ -14,6 +14,9 @@
   // one queue, so no other queue's files are in its queue folder.
   fileSweep: true,
 
+  // Days a dead item is kept with its message files before housekeeping removes them; unset keeps them.
+  deadRetentionDays: 30,
+
   // Retry backoff configuration for message relay attempts.
   // Uses second-precision geometric progression, capped after jitter.
   // Waits of 5, 10, 20 and 40 minutes, then hourly, until mail is five days old (RFC 5321 4.5.4.1).

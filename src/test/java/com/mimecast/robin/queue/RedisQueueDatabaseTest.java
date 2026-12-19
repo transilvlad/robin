@@ -8,11 +8,13 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import redis.clients.jedis.Jedis;
+import redis.clients.jedis.exceptions.JedisConnectionException;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -269,6 +271,35 @@ class RedisQueueDatabaseTest {
     }
 
     @Test
+    void aPurgeThatFailsPartWayReturnsTheItemsItRemoved() {
+        AtomicInteger read = new AtomicInteger();
+        RedisQueueDatabase<RelaySession> failing = new RedisQueueDatabase<>() {
+            @Override
+            QueueItem<RelaySession> getListed(String uid, Map<String, String> meta, byte[] payload) {
+                if (read.incrementAndGet() == 2) {
+                    throw new JedisConnectionException("Connection reset");
+                }
+                return super.getListed(uid, meta, payload);
+            }
+        };
+        failing.initialize();
+        try {
+            List<QueueItem<RelaySession>> dead = List.of(
+                    failing.enqueue(QueueItem.ready(relaySession("session-dead-1"))),
+                    failing.enqueue(QueueItem.ready(relaySession("session-dead-2"))));
+            failing.applyMutations(new QueueMutationBatch<>(
+                    dead.stream().map(item -> QueueMutation.dead(item, "550 No such user")).toList(), List.of()));
+
+            List<QueueItem<RelaySession>> purged = failing.purgeDead(Instant.now().getEpochSecond() + 60, 10);
+
+            assertEquals(1, purged.size(), "Their files are only known from here, so they are still returned");
+            assertFalse(failing.existingUIDs(List.of(purged.getFirst().getUid())).contains(purged.getFirst().getUid()));
+        } finally {
+            failing.close();
+        }
+    }
+
+    @Test
     void testRescheduleMakesClaimedItemReadyAgain() {
         RelaySession relaySession = relaySession("retry");
         QueueItem<RelaySession> item = database.enqueue(QueueItem.ready(relaySession));
@@ -408,6 +439,8 @@ class RedisQueueDatabaseTest {
             QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(strings);
             QueueClaimFencingTest.assertExtendsHeldClaims(strings);
             QueueClaimFencingTest.assertPostponesWithoutThePayload(strings);
+            strings.clear();
+            QueueDeadRetentionTest.assertPurgesOnlyLongDeadItems(strings);
         } finally {
             strings.clear();
             strings.close();

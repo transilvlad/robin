@@ -215,6 +215,16 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
     int deleteByUIDs(List<String> uids);
 
     /**
+     * Removes up to {@code limit} items dead since before the given time, oldest first as near as
+     * the backend can tell, so dead items do not pile up. A SQL queue shared by nodes removes only
+     * the rows this node may deliver, whose files are on its disk.
+     *
+     * @return The removed items, so their files can be removed too; one whose payload cannot be
+     * read is removed and returned without it.
+     */
+    List<QueueItem<T>> purgeDead(long deadBeforeEpochSeconds, int limit);
+
+    /**
      * Clears the full queue state, including dead items.
      */
     void clear();
