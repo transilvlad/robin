@@ -45,6 +45,12 @@ class SqlQueuePoolConfigTest {
     }
 
     @Test
+    void mariaDbInsertsABatchRowByRow() {
+        assertEquals("false", mariaDB(Map.of()).getDataSourceProperties().getProperty("useBulkStmtsForInserts"),
+                "A MariaDB logging statements refuses bulk inserts");
+    }
+
+    @Test
     void aZeroSocketTimeoutLeavesTheDriverDefaultAndTheWaitHasAFloor() {
         HikariConfig pgSQL = pgSQL(Map.of("connectionTimeoutMillis", 0L, "socketTimeoutSeconds", 0L));
         assertEquals(250, pgSQL.getConnectionTimeout(), "Hikari refuses less than 250 ms");

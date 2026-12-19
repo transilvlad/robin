@@ -55,6 +55,14 @@ public class QueueMariaDB<T extends Serializable> extends SQLQueueDatabase<T> {
     }
 
     @Override
+    HikariConfig poolConfig() {
+        HikariConfig config = super.poolConfig();
+        // A server logging statements (binlog_format=STATEMENT) refuses bulk inserts, so a batch inserts row by row.
+        config.addDataSourceProperty("useBulkStmtsForInserts", "false");
+        return config;
+    }
+
+    @Override
     protected void setSocketTimeout(HikariConfig config, int seconds) {
         // The MariaDB driver takes milliseconds.
         config.addDataSourceProperty("socketTimeout", String.valueOf(seconds * 1000L));

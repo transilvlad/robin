@@ -72,7 +72,7 @@ class SqlQueueClaimLockIntegrationTest {
     }
 
     @Test
-    void mariaDbClaimsWhileItLogsStatements() throws Exception {
+    void mariaDbQueuesAndClaimsWhileItLogsStatements() throws Exception {
         String jdbcUrl = System.getProperty("robin.integration.mariadbJdbcUrl");
         Assumptions.assumeTrue(jdbcUrl != null, "Supply robin.integration.mariadbJdbcUrl to test MariaDB");
         Assumptions.assumeTrue(logsStatements(jdbcUrl), "Needs a MariaDB with log_bin on and binlog_format=STATEMENT");
@@ -82,6 +82,8 @@ class SqlQueueClaimLockIntegrationTest {
         try {
             queue.enqueue(QueueItem.restore("a", 100, "a payload").readyAt(1));
             queue.enqueue(QueueItem.restore("b", 101, "b payload").readyAt(1));
+            queue.applyMutations(QueueMutationBatch.<String>builder().addNewItems(List.of("c payload", "d payload")).build());
+            assertEquals(4, queue.stats().totalCount(), "A batch of new rows is inserted row by row");
 
             assertEquals(List.of("a"), queue.claimReady(1, 5, "worker", 60).stream().map(QueueItem::getUid).toList(),
                     "Refused at READ COMMITTED, the claim runs at the connection's own level");

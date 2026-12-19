@@ -1,15 +1,18 @@
 package com.mimecast.robin.queue;
 
 import com.mimecast.robin.smtp.session.Session;
+import com.zaxxer.hikari.HikariConfig;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -170,7 +173,7 @@ class SqlQueueOwnershipIntegrationTest {
         try {
             queue.initialize();
             byte[] payload = QueuePayloadCodec.serialize(new RelaySession(new Session()));
-            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+            try (var connection = connect(queue);
                  var statement = connection.prepareStatement("INSERT INTO " + table + " (queue_uid, state, next_attempt_at,"
                          + " owner_node, created_epoch, updated_epoch, data) VALUES (?, 'READY', ?, ?, ?, 0, ?)")) {
                 connection.setAutoCommit(false);
@@ -215,7 +218,7 @@ class SqlQueueOwnershipIntegrationTest {
         int otherRows = 20_000;
         try {
             queue.initialize();
-            try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+            try (var connection = connect(queue);
                  var statement = connection.prepareStatement("INSERT INTO " + table + " (queue_uid, state, next_attempt_at,"
                          + " owner_node, created_epoch, updated_epoch, data) VALUES (?, 'READY', ?, ?, ?, 0, ?)")) {
                 connection.setAutoCommit(false);
@@ -241,6 +244,18 @@ class SqlQueueOwnershipIntegrationTest {
                 statement.execute("DROP TABLE IF EXISTS " + table);
             }
         }
+    }
+
+    /**
+     * Connects with the queue's driver settings, so a batch inserts as the queue's own do.
+     */
+    private static Connection connect(SQLQueueDatabase<?> queue) throws SQLException {
+        HikariConfig config = queue.poolConfig();
+        Properties properties = new Properties();
+        properties.putAll(config.getDataSourceProperties());
+        properties.setProperty("user", config.getUsername());
+        properties.setProperty("password", config.getPassword());
+        return DriverManager.getConnection(config.getJdbcUrl(), properties);
     }
 
     private static void assertNodesClaimOnlyTheirOwnRows(String jdbcUrl, String type, String id, String blob)
