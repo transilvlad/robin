@@ -211,6 +211,18 @@
     // With basic or bearer, a blank value (such as a secret that did not resolve) stops the endpoint from starting.
     authValue: "",
 
+    // Failed logins on /users/authenticate and /mail/proxy-auth, see doc/features/endpoints.md.
+    // A client address, or an account from one address, failing too often within the window is refused;
+    // failures for an account from anywhere only delay its failed answers, so it is never locked out.
+    loginFailures: {
+      enabled: true,
+      windowSeconds: 900,
+      perClient: 20,
+      perAccountAndClient: 10,
+      delayStepMillis: 500,
+      maxDelayMillis: 5000
+    },
+
     // IP addresses or CIDR blocks allowed without authentication.
     allowList: [
       // "127.0.0.1",

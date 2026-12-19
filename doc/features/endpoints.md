@@ -490,8 +490,10 @@ Endpoints
   - Request body: JSON
     - `username` (required)
     - `password` (required)
+    - `clientIp` (optional) - address of the client whose login is checked, when the caller knows it
   - Response: `application/json; charset=utf-8`
   - Returns backend source, username, and boolean `authenticated`
+  - Failed logins are throttled as described in [Failed logins](#failed-logins)
 
 - **`GET /mail/proxy-auth`** — nginx mail proxy `auth_http` endpoint.
   - Disabled unless `proxyAuth.enabled` is set in `dovecot.json5`; requires the SQL authentication backend.
@@ -499,6 +501,34 @@ Endpoints
   - Logins resolve to a canonical user (exact user, then alias or auto alias pointing at an existing user)
   - Success: `Auth-Status: OK`, `Auth-Server` (backend IP), `Auth-Port`, `Auth-User` (canonical user)
   - Failure: `Auth-Status` with a reason and `Auth-Wait` (seconds); database outages report a temporary problem
+  - Failed logins are throttled as described in [Failed logins](#failed-logins), by `Client-IP` and by the mailbox the
+    login resolves to, so aliases of a mailbox count together. A refused login gets
+    `Auth-Status: Too many failed logins, try again later`; the delay is added to `Auth-Wait`, which nginx waits out.
+
+### Failed logins
+
+`/users/authenticate` and `/mail/proxy-auth` count failed logins in the API's `loginFailures` section:
+
+```json5
+loginFailures: {
+  enabled: true,            // false counts nothing
+  windowSeconds: 900,       // failures are remembered this long from the first
+  perClient: 20,            // failures from one public client address before it is refused; 0 for no limit
+  perAccountAndClient: 10,  // failures for one account from one address before that pair is refused; 0 for no limit
+  delayStepMillis: 500,     // each failure for an account after the first delays its failed answers this much more
+  maxDelayMillis: 5000      // longest delay, at most 9000, under Cyrus's 10 second wait for the users API
+}
+```
+
+Nothing counted for an account alone refuses a login, so a device with an old password, or someone who knows the
+address, cannot lock the owner out: an account is refused only from the address its failures came from, and its
+failures elsewhere only delay failed answers. A right password is answered at once. Delayed answers do not hold a
+worker. `perClient` does not refuse a loopback, link-local or private address: webmail, and a proxy that does not
+pass the client's address on, log every user in from one such address, and refusing it would lock them all out.
+Those addresses are refused per account only. Refusals need the client's address: nginx sends it to `/mail/proxy-auth` as `Client-IP`, while Cyrus checks
+logins through saslauthd and PAM, which pass no address, so its `/users/authenticate` calls are only delayed; put
+the nginx proxy in front of Cyrus to refuse a guessing client. With a shared limit store (`distributed-rate.json5`) the
+counts are shared by every node.
 
 - **`GET /store[/path]`** — Browse local message storage directory.
   - Path parameter: relative path within the configured storage directory

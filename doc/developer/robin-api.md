@@ -30,6 +30,7 @@ If auth is not required or the client IP is in the allow list, omit the header.
 Body (JSON):
 - `username` (required, string)
 - `password` (required, string)
+- `clientIp` (optional, string, address of the client whose login is checked)
 
 ```bash
 curl -s -X POST \
@@ -41,6 +42,11 @@ curl -s -X POST \
 Response:
 - `200`: `{"source":"config","username":"tony@example.com","authenticated":true}`
 - `200`: `{"source":"config","username":"tony@example.com","authenticated":false}` (invalid credentials)
+- `429`: `{"error":"Too many failed logins"}` when `clientIp` failed too often, for any account (20 by default) or
+  for this one (10), within 15 minutes; the password is not checked until `Retry-After` seconds pass. Without
+  `clientIp` nothing is refused, but failed answers for an account are delayed by half a second for each of its
+  recent failures after the first, up to 5 seconds. See `loginFailures` in
+  [Failed logins](../features/endpoints.md#failed-logins).
 - `503`: `{"error":"Users API backend is not configured"}`
 
 ### 1.3 Check user exists

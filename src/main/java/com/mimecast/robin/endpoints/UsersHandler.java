@@ -43,6 +43,7 @@ public class UsersHandler implements ApiHandler {
     private final HttpEndpoint endpoint;
     private final HttpAuth auth;
     private final Gson gson = ApiEndpointUtils.getGson();
+    private final LoginThrottle throttle;
 
     /**
      * Backend types for user operations.
@@ -63,8 +64,20 @@ public class UsersHandler implements ApiHandler {
      * @param auth     The authentication handler.
      */
     public UsersHandler(HttpEndpoint endpoint, HttpAuth auth) {
+        this(endpoint, auth, new LoginThrottle(LoginThrottle.Settings.DEFAULT));
+    }
+
+    /**
+     * Constructs a new UsersHandler with its own login throttle.
+     *
+     * @param endpoint The parent HTTP endpoint for response utilities.
+     * @param auth     The authentication handler.
+     * @param throttle Throttle of failed logins.
+     */
+    UsersHandler(HttpEndpoint endpoint, HttpAuth auth, LoginThrottle throttle) {
         this.endpoint = endpoint;
         this.auth = auth;
+        this.throttle = throttle;
     }
 
     @Override
@@ -208,16 +221,31 @@ public class UsersHandler implements ApiHandler {
             return;
         }
 
+        // Callers are mail servers checking logins for many clients, so the caller's own address says nothing.
+        // A caller that knows the client's address may send it; without one, failures only slow failed answers.
+        String client = map.get("clientIp") instanceof String value ? value.trim() : "";
+        if (throttle.refused(username, client)) {
+            log.warn("Refusing /users/authenticate for {} from {}: too many failed logins", username, client);
+            exchange.getResponseHeaders().set("Retry-After", String.valueOf(throttle.retryAfterSeconds()));
+            endpoint.sendJson(exchange, 429, "{\"error\":\"Too many failed logins\"}");
+            return;
+        }
+
         try {
             boolean authenticated = backend == UsersBackend.SQL
                     ? sqlAuthenticate(username, password)
                     : configAuthenticate(username, password);
+            long delay = 0;
+            if (!authenticated) {
+                throttle.failed(username, client);
+                delay = throttle.delayMillis(username);
+            }
 
             Map<String, Object> response = new HashMap<>();
             response.put("source", backend.name().toLowerCase());
             response.put("username", username);
             response.put("authenticated", authenticated);
-            endpoint.sendJson(exchange, 200, gson.toJson(response));
+            endpoint.sendJsonLater(exchange, 200, gson.toJson(response), delay);
         } catch (Exception e) {
             log.error("Error processing /users/authenticate for {}: {}", username, e.getMessage());
             endpoint.sendJson(exchange, 500, "{\"error\":\"Internal Server Error\"}");

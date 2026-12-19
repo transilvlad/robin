@@ -33,14 +33,21 @@ import java.util.function.Supplier;
  *
  * <p>The endpoint is disabled unless {@code proxyAuth.enabled} is set in {@code dovecot.json5}
  * and requires the SQL authentication backend.
+ *
+ * <p>Failed logins are counted by {@link LoginThrottle}, by {@code Client-IP} and by the mailbox the login resolves
+ * to, so aliases of one mailbox count together. A refused client, or mailbox and client pair, is answered without
+ * checking the password. Failures for a mailbox from any client only lengthen {@code Auth-Wait}, which nginx waits
+ * out itself; they never refuse a login.
  */
 public class MailProxyAuthHandler implements ApiHandler {
     private static final Logger log = LogManager.getLogger(MailProxyAuthHandler.class);
     private static final String PATH = "/mail/proxy-auth";
     private static final String INVALID = "Invalid login or password";
     private static final String TEMPORARY = "Temporary server problem, try again later";
+    private static final String TOO_MANY = "Too many failed logins, try again later";
 
     private final HttpEndpoint endpoint;
+    private final LoginThrottle throttle;
     private final HttpAuth auth;
     private final Supplier<DovecotConfig.ProxyAuth> configSupplier;
     private final Supplier<Directory> directorySupplier;
@@ -82,9 +89,20 @@ public class MailProxyAuthHandler implements ApiHandler {
      * @param auth     The authentication handler.
      */
     public MailProxyAuthHandler(HttpEndpoint endpoint, HttpAuth auth) {
+        this(endpoint, auth, new LoginThrottle(LoginThrottle.Settings.DEFAULT));
+    }
+
+    /**
+     * Constructs a new MailProxyAuthHandler backed by the shared SQL authentication manager.
+     *
+     * @param endpoint The parent HTTP endpoint for response utilities.
+     * @param auth     The authentication handler.
+     * @param throttle Throttle of failed logins.
+     */
+    MailProxyAuthHandler(HttpEndpoint endpoint, HttpAuth auth, LoginThrottle throttle) {
         this(endpoint, auth,
                 () -> Config.getServer().getDovecot().getProxyAuth(),
-                MailProxyAuthHandler::sqlDirectory);
+                MailProxyAuthHandler::sqlDirectory, throttle);
     }
 
     /**
@@ -98,10 +116,26 @@ public class MailProxyAuthHandler implements ApiHandler {
     public MailProxyAuthHandler(HttpEndpoint endpoint, HttpAuth auth,
                                 Supplier<DovecotConfig.ProxyAuth> configSupplier,
                                 Supplier<Directory> directorySupplier) {
+        this(endpoint, auth, configSupplier, directorySupplier, new LoginThrottle(LoginThrottle.Settings.DEFAULT));
+    }
+
+    /**
+     * Constructs a new MailProxyAuthHandler with explicit suppliers and login throttle.
+     *
+     * @param endpoint          The parent HTTP endpoint for response utilities.
+     * @param auth              The authentication handler.
+     * @param configSupplier    Supplier of the proxy authentication configuration.
+     * @param directorySupplier Supplier of the user directory (may return null when unavailable).
+     * @param throttle          Throttle of failed logins.
+     */
+    MailProxyAuthHandler(HttpEndpoint endpoint, HttpAuth auth,
+                         Supplier<DovecotConfig.ProxyAuth> configSupplier,
+                         Supplier<Directory> directorySupplier, LoginThrottle throttle) {
         this.endpoint = endpoint;
         this.auth = auth;
         this.configSupplier = configSupplier;
         this.directorySupplier = directorySupplier;
+        this.throttle = throttle;
     }
 
     @Override
@@ -131,7 +165,8 @@ public class MailProxyAuthHandler implements ApiHandler {
         String method = header(exchange, "Auth-Method").toLowerCase(Locale.ROOT);
         String login = percentDecode(header(exchange, "Auth-User")).trim().toLowerCase(Locale.ROOT);
         String password = percentDecode(header(exchange, "Auth-Pass"));
-        String clientIp = header(exchange, "Client-IP");
+        // nginx sends the client's address; without it every user would share the proxy's, so none is used.
+        String clientIp = header(exchange, "Client-IP").trim();
 
         String backend = switch (protocol) {
             case "imap" -> config.getImap();
@@ -155,6 +190,12 @@ public class MailProxyAuthHandler implements ApiHandler {
             return;
         }
 
+        if (throttle.clientRefused(clientIp)) {
+            log.warn("Proxy auth refused for {} ({}) from {}: too many failed logins", login, protocol, clientIp);
+            fail(exchange, TOO_MANY, config, login);
+            return;
+        }
+
         Directory directory = directorySupplier.get();
         if (directory == null) {
             log.error("Proxy auth unavailable: SQL authentication backend is not initialized");
@@ -165,9 +206,17 @@ public class MailProxyAuthHandler implements ApiHandler {
         String canonical;
         try {
             Optional<String> resolved = resolve(directory, login);
+            // Failures count against the mailbox, so its aliases share one count.
+            String account = resolved.orElse(login);
+            if (throttle.refused(account, clientIp)) {
+                log.warn("Proxy auth refused for {} ({}) from {}: too many failed logins", login, protocol, clientIp);
+                fail(exchange, TOO_MANY, config, account);
+                return;
+            }
             if (resolved.isEmpty() || !directory.authenticate(resolved.get(), password)) {
                 log.info("Proxy auth failed for {} ({}) from {}", login, protocol, clientIp);
-                fail(exchange, INVALID, config);
+                throttle.failed(account, clientIp);
+                fail(exchange, INVALID, config, account);
                 return;
             }
             canonical = resolved.get();
@@ -248,8 +297,21 @@ public class MailProxyAuthHandler implements ApiHandler {
     }
 
     private void fail(HttpExchange exchange, String status, DovecotConfig.ProxyAuth config) throws IOException {
+        sendFailure(exchange, status, config.getFailureWait());
+    }
+
+    /**
+     * Answers a failed login with the configured wait, lengthened by the mailbox's recent failures.
+     */
+    private void fail(HttpExchange exchange, String status, DovecotConfig.ProxyAuth config, String account)
+            throws IOException {
+        long delaySeconds = (throttle.delayMillis(account) + 999) / 1000;
+        sendFailure(exchange, status, config.getFailureWait() + delaySeconds);
+    }
+
+    private void sendFailure(HttpExchange exchange, String status, long wait) throws IOException {
         exchange.getResponseHeaders().set("Auth-Status", status);
-        exchange.getResponseHeaders().set("Auth-Wait", String.valueOf(config.getFailureWait()));
+        exchange.getResponseHeaders().set("Auth-Wait", String.valueOf(wait));
         endpoint.sendText(exchange, 200, status);
     }
 

@@ -27,9 +27,9 @@ import java.util.function.Supplier;
  * Attempts and uploaded bytes consume budget even if the transaction later fails.
  * <p>With a shared limit store the budgets and concurrent sessions are shared by every node; while
  * the store cannot be reached, and without one, they are process-local.
- * <p>Failed logins are counted per name the client gave, which may be made up, so each node counts
- * at most {@code capacity} names a window in the shared store, and the failures of further names
- * on its own, in its bounded map. A flood of made-up names then cannot fill Redis, but an account
+ * <p>Failed logins are counted per name the client gave, which may be made up, by a {@link FailureCounter}:
+ * each node counts at most {@code capacity} names a window in the shared store, and the failures of further
+ * names on its own, in its bounded map. A flood of made-up names then cannot fill Redis, but an account
  * first attacked after one is locked per node, not across the cluster, until the window ends.
  */
 public final class SubmissionLimits {
@@ -113,12 +113,10 @@ public final class SubmissionLimits {
     private static final class Usage {
         long started;
         final long[] quantities = new long[Resource.values().length];
-        long failures;
         final Set<String> connections = new HashSet<>();
         Usage(long started) { this.started = started; }
         void resetWindow(long now) {
             java.util.Arrays.fill(quantities, 0);
-            failures = 0;
             started = now;
         }
     }
@@ -127,14 +125,10 @@ public final class SubmissionLimits {
     private final int capacity;
     private final Supplier<SharedLimitStore> shared;
     private final Map<String, Usage> usage = new HashMap<>();
-    private final Map<String, Usage> failedAuthentication = new HashMap<>();
+    private final FailureCounter failures;
     private final Map<String, String> authenticatedSessions = new HashMap<>();
     // Shared session leases by session ID; a session admitted locally has none.
     private final Map<String, String> sharedSessions = new HashMap<>();
-    // Names whose failed logins this node counts in the shared store, by when it began this window.
-    private final Map<String, Long> sharedFailureNames = new HashMap<>();
-    // When names counted on this node only may be logged again.
-    private Long sharedFailureNamesLogAt;
 
     public SubmissionLimits(LongSupplier clock, int capacity) {
         this(clock, capacity, () -> null);
@@ -145,6 +139,7 @@ public final class SubmissionLimits {
         this.clock = clock;
         this.capacity = capacity;
         this.shared = shared;
+        this.failures = new FailureCounter("submission:failures:", clock, capacity, shared);
     }
 
     // The outage is logged once by the shared Redis client.
@@ -157,10 +152,7 @@ public final class SubmissionLimits {
     }
 
     private Usage get(String key, Policy policy, long now) {
-        return get(usage, key, policy, now);
-    }
-
-    private Usage get(Map<String, Usage> entries, String key, Policy policy, long now) {
+        Map<String, Usage> entries = usage;
         Usage result = entries.get(key);
         if (result == null) {
             if (entries.size() >= capacity) {
@@ -189,68 +181,13 @@ public final class SubmissionLimits {
     public boolean canAuthenticate(String principal) {
         Policy policy = Policy.read();
         if (!policy.enabled || policy.account.authFailures == 0) return true;
-        String key = normalize(principal);
-        // Failures counted on this node: while the shared store was unavailable, or of names it does not count.
-        if (!canAuthenticateLocally(key, policy)) return false;
-        SharedLimitStore store = shared.get();
-        if (store != null) {
-            try {
-                return store.count("submission:failures:" + key) < policy.account.authFailures;
-            } catch (DistributedRedis.Unavailable e) {
-                sharedUnavailable(e);
-            }
-        }
-        return true;
-    }
-
-    private synchronized boolean canAuthenticateLocally(String key, Policy policy) {
-        if (!failedAuthentication.containsKey(key)) return true;
-        return get(failedAuthentication, key, policy, clock.getAsLong()).failures < policy.account.authFailures;
+        return failures.below(normalize(principal), policy.account.authFailures, policy.windowNanos);
     }
 
     public void recordFailure(String principal) {
         Policy policy = Policy.read();
         if (!policy.enabled || policy.account.authFailures == 0) return;
-        String key = normalize(principal);
-        SharedLimitStore store = shared.get();
-        if (store != null && sharesFailures(key, policy)) {
-            try {
-                store.charge(List.of(new SharedLimitStore.Charge("submission:failures:" + key, 1, 0)),
-                        windowSeconds(policy));
-                return;
-            } catch (DistributedRedis.Unavailable e) {
-                sharedUnavailable(e);
-            }
-        }
-        recordFailureLocally(key, policy);
-    }
-
-    /**
-     * Decides whether a name's failed logins are counted in the shared store: at most
-     * {@code capacity} names a window from this node, so made-up names cannot fill Redis.
-     */
-    private synchronized boolean sharesFailures(String key, Policy policy) {
-        long now = clock.getAsLong();
-        Long began = sharedFailureNames.get(key);
-        if (began != null && now - began < policy.windowNanos) return true;
-        if (began == null && sharedFailureNames.size() >= capacity) {
-            sharedFailureNames.values().removeIf(since -> now - since >= policy.windowNanos);
-            if (sharedFailureNames.size() >= capacity) {
-                if (sharedFailureNamesLogAt == null || now - sharedFailureNamesLogAt >= 0) {
-                    sharedFailureNamesLogAt = now + policy.windowNanos;
-                    log.warn("Failed logins for more than {} names within {} seconds; further names are counted "
-                            + "on this node only", capacity, windowSeconds(policy));
-                }
-                return false;
-            }
-        }
-        sharedFailureNames.put(key, now);
-        return true;
-    }
-
-    private synchronized void recordFailureLocally(String key, Policy policy) {
-        Usage account = get(failedAuthentication, key, policy, clock.getAsLong());
-        if (account.failures < Long.MAX_VALUE) account.failures++;
+        failures.record(normalize(principal), policy.windowNanos);
     }
 
     public boolean admit(String principal, String sessionId) {
@@ -281,7 +218,8 @@ public final class SubmissionLimits {
         Usage account = get("account:" + accountKey, policy, now);
         String domainKey = domain(accountKey);
         Usage realm = domainKey == null ? null : get("domain:" + domainKey, policy, now);
-        if ((policy.account.authFailures > 0 && !canAuthenticateLocally(accountKey, policy))
+        if ((policy.account.authFailures > 0
+                && !failures.belowLocally(accountKey, policy.account.authFailures, policy.windowNanos))
                 || (policy.account.connections > 0 && account.connections.size() >= policy.account.connections)
                 || (realm != null && policy.domain.connections > 0 && realm.connections.size() >= policy.domain.connections)) {
             return false;
@@ -309,8 +247,7 @@ public final class SubmissionLimits {
      */
     private boolean admitShared(SharedLimitStore store, String accountKey, String sessionId, Policy policy) {
         if (policy.account.authFailures > 0
-                && (store.count("submission:failures:" + accountKey) >= policy.account.authFailures
-                || !canAuthenticateLocally(accountKey, policy))) {
+                && !failures.below(accountKey, policy.account.authFailures, policy.windowNanos)) {
             return false;
         }
         Map<String, Integer> slots = new HashMap<>();

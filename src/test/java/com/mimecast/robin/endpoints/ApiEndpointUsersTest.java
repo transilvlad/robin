@@ -44,6 +44,8 @@ class ApiEndpointUsersTest {
         Map<String, Object> configMap = new HashMap<>();
         configMap.put("port", TEST_PORT);
         configMap.put("authType", "none");
+        // Failed answers are delayed only briefly, so the tests run quickly.
+        configMap.put("loginFailures", Map.of("delayStepMillis", 1L, "maxDelayMillis", 20L));
 
         apiEndpoint.start(new EndpointConfig(configMap));
 
@@ -153,6 +155,42 @@ class ApiEndpointUsersTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> badMap = gson.fromJson(badResponse.body(), Map.class);
         assertEquals(Boolean.FALSE, badMap.get("authenticated"));
+    }
+
+    @Test
+    void testUsersAuthenticateNeverLocksAnAccountOutByItsNameAlone() throws Exception {
+        for (int i = 0; i <= LoginThrottle.Settings.DEFAULT.perAccountAndClient(); i++) {
+            HttpResponse<String> failed = authenticate("{\"username\":\"tony@example.com\",\"password\":\"old\"}");
+            assertEquals(200, failed.statusCode());
+        }
+
+        HttpResponse<String> right = authenticate("{\"username\":\"tony@example.com\",\"password\":\"stark\"}");
+
+        assertEquals(200, right.statusCode());
+        assertEquals(Boolean.TRUE, gson.fromJson(right.body(), Map.class).get("authenticated"));
+    }
+
+    @Test
+    void testUsersAuthenticateRefusesAClientThatKeepsFailingForAnAccount() throws Exception {
+        String guess = "{\"username\":\"guessed@example.com\",\"password\":\"guess\",\"clientIp\":\"192.0.2.7\"}";
+        for (int i = 0; i < LoginThrottle.Settings.DEFAULT.perAccountAndClient(); i++) {
+            assertEquals(200, authenticate(guess).statusCode());
+        }
+
+        HttpResponse<String> refused = authenticate(guess);
+        assertEquals(429, refused.statusCode());
+        assertTrue(refused.headers().firstValue("Retry-After").isPresent());
+
+        HttpResponse<String> elsewhere = authenticate(guess.replace("192.0.2.7", "192.0.2.8"));
+        assertEquals(200, elsewhere.statusCode());
+    }
+
+    private HttpResponse<String> authenticate(String body) throws Exception {
+        return httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/users/authenticate"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build(), HttpResponse.BodyHandlers.ofString());
     }
 
     @Test

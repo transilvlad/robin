@@ -15,8 +15,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -225,6 +227,54 @@ public abstract class HttpEndpoint {
      * @throws IOException If an I/O error occurs.
      */
     void sendJson(HttpExchange exchange, int code, String json) throws IOException {
+        sendJsonLater(exchange, code, json, 0);
+    }
+
+    /**
+     * Most answers waiting to be sent late; beyond them answers are sent at once.
+     */
+    static final int MAX_DELAYED = 10_000;
+
+    private static final AtomicInteger DELAYED = new AtomicInteger();
+
+    private static final ScheduledExecutorService DELAYER = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "http-delayed-answers");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /**
+     * Sends a JSON response after a delay, without holding a worker meanwhile.
+     * <p>The worker returns at once and the answer is sent from a timer, so slowing a client down does not let it
+     * take every worker. When {@link #MAX_DELAYED} answers already wait, the answer is sent at once.
+     *
+     * @param exchange    The HTTP exchange object.
+     * @param code        The HTTP status code.
+     * @param json        The JSON string to send.
+     * @param delayMillis Delay in milliseconds; 0 sends at once.
+     * @throws IOException If an I/O error occurs when sending at once.
+     */
+    void sendJsonLater(HttpExchange exchange, int code, String json, long delayMillis) throws IOException {
+        if (delayMillis > 0 && DELAYED.incrementAndGet() <= MAX_DELAYED) {
+            DELAYER.schedule(() -> {
+                try {
+                    writeJson(exchange, code, json);
+                } catch (IOException e) {
+                    log.debug("Delayed answer not sent: {}", e.getMessage());
+                    exchange.close();
+                } finally {
+                    DELAYED.decrementAndGet();
+                }
+            }, delayMillis, TimeUnit.MILLISECONDS);
+            return;
+        }
+        if (delayMillis > 0) {
+            DELAYED.decrementAndGet();
+        }
+        writeJson(exchange, code, json);
+    }
+
+    private void writeJson(HttpExchange exchange, int code, String json) throws IOException {
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(code, bytes.length);

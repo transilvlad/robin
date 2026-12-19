@@ -58,8 +58,9 @@ public class ApiEndpoint extends HttpEndpoint {
         ClientSendHandler clientSendHandler = new ClientSendHandler(this, auth);
         ClientQueueHandler clientQueueHandler = new ClientQueueHandler(this, auth);
         QueueOperationsHandler queueHandler = new QueueOperationsHandler(this, auth);
-        UsersHandler usersHandler = new UsersHandler(this, auth);
-        MailProxyAuthHandler mailProxyAuthHandler = new MailProxyAuthHandler(this, auth);
+        LoginThrottle loginThrottle = new LoginThrottle(LoginThrottle.Settings.from(config));
+        UsersHandler usersHandler = new UsersHandler(this, auth, loginThrottle);
+        MailProxyAuthHandler mailProxyAuthHandler = new MailProxyAuthHandler(this, auth, loginThrottle);
         StoreHandler storeHandler = new StoreHandler(this, auth, storagePathOverride);
         StoreRocksDbHandler storeRocksDbHandler = new StoreRocksDbHandler(this, auth);
 
