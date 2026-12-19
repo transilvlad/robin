@@ -4,6 +4,7 @@
   enabled: false,
 
   // Path to the MaxMind GeoLite2-Country .mmdb database file.
+  // A missing or corrupt file is retried at most once a minute; until then defaultAction applies.
   databasePath: "/usr/local/robin/GeoLite2-Country.mmdb",
 
   // Default action when the country is not found in the database or the database is unavailable.

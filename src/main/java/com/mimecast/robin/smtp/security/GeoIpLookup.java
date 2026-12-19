@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Performs country lookups using an offline MaxMind GeoLite2 database.
@@ -19,8 +20,15 @@ import java.net.UnknownHostException;
 public class GeoIpLookup {
     private static final Logger log = LogManager.getLogger(GeoIpLookup.class);
 
+    /**
+     * Minimum time between attempts to load a database that failed to load.
+     */
+    private static final long RETRY_INTERVAL_MILLIS = TimeUnit.MINUTES.toMillis(1);
+
     private static volatile DatabaseReader reader;
     private static volatile String loadedPath;
+    private static volatile String failedPath;
+    private static volatile long retryAtMillis;
 
     /**
      * Private constructor for utility class.
@@ -65,25 +73,53 @@ public class GeoIpLookup {
 
     /**
      * Initializes or re-initializes the database reader if the path has changed.
+     * <p>A database that failed to load is retried at most once a minute, so a missing
+     * or corrupt file does not cost every connection a lock, a load attempt and an error log.
      *
      * @param databasePath Path to the MaxMind database file.
      */
     private static void ensureReader(String databasePath) {
-        if (reader == null || !databasePath.equals(loadedPath)) {
-            synchronized (GeoIpLookup.class) {
-                if (reader == null || !databasePath.equals(loadedPath)) {
-                    try {
-                        DatabaseReader newReader = new DatabaseReader.Builder(new File(databasePath)).build();
-                        reader = newReader;
-                        loadedPath = databasePath;
-                        log.info("GeoIP database loaded from {}", databasePath);
-                    } catch (IOException e) {
-                        log.error("Failed to load GeoIP database from {}: {}", databasePath, e.getMessage());
-                        reader = null;
-                    }
-                }
+        if (isReady(databasePath) || isBackingOff(databasePath)) {
+            return;
+        }
+        synchronized (GeoIpLookup.class) {
+            if (isReady(databasePath) || isBackingOff(databasePath)) {
+                return;
+            }
+            try {
+                DatabaseReader newReader = new DatabaseReader.Builder(new File(databasePath)).build();
+                reader = newReader;
+                loadedPath = databasePath;
+                failedPath = null;
+                log.info("GeoIP database loaded from {}", databasePath);
+            } catch (IOException e) {
+                log.error("Failed to load GeoIP database from {}, retrying in {}s: {}",
+                        databasePath, TimeUnit.MILLISECONDS.toSeconds(RETRY_INTERVAL_MILLIS), e.getMessage());
+                reader = null;
+                retryAtMillis = System.currentTimeMillis() + RETRY_INTERVAL_MILLIS;
+                failedPath = databasePath;
             }
         }
+    }
+
+    /**
+     * Checks if a reader for the given path is loaded.
+     *
+     * @param databasePath Path to the MaxMind database file.
+     * @return True if the reader is loaded from this path.
+     */
+    private static boolean isReady(String databasePath) {
+        return reader != null && databasePath.equals(loadedPath);
+    }
+
+    /**
+     * Checks if the given path failed to load less than a retry interval ago.
+     *
+     * @param databasePath Path to the MaxMind database file.
+     * @return True if loading should not be attempted yet.
+     */
+    private static boolean isBackingOff(String databasePath) {
+        return databasePath.equals(failedPath) && System.currentTimeMillis() < retryAtMillis;
     }
 
     /**
@@ -95,5 +131,6 @@ public class GeoIpLookup {
     static void setReader(DatabaseReader testReader) {
         reader = testReader;
         loadedPath = null;
+        failedPath = null;
     }
 }
