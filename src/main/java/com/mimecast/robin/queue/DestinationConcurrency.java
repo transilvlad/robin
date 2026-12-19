@@ -31,12 +31,14 @@ import java.util.TreeMap;
  * and the other attempts are suspended without being tried, until a delivery gets a reply. So a
  * destination that is down holds one worker, not all of them, whatever the concurrency limit.
  * <p>Recipient domains are also grouped by mail provider, the registrable domain of the MX host
- * their deliveries used, such as {@code outlook.com} for every domain hosted by Microsoft 365. A
- * provider is failing once deliveries to two of its domains got no reply within a minute of each
- * other, and none of its domains replied since; then it is tried by one delivery at a time too,
- * whichever domain it is for, and stays failing while those get no reply. So a provider that is
- * down holds one worker however many domains it hosts, while a single dead server at a provider
- * fails only its own domain.
+ * that answered their deliveries, such as {@code outlook.com} for every domain hosted by Microsoft
+ * 365. A provider is failing once deliveries to two of its domains got no reply within a minute of
+ * each other, from addresses that answered for the provider before, and none of its domains
+ * replied since; then it is tried by one delivery at a time too, whichever domain it is for, and
+ * stays failing while those get no reply. So a provider that is down holds one worker however many
+ * domains it hosts, while a single dead server at a provider fails only its own domain. A domain
+ * whose MX names a provider's host that never answered, as a sender may set up to have the
+ * provider's other domains suspended, fails only itself.
  * <p>Before any of its deliveries has failed, a destination that stopped answering is bounded too:
  * deliveries that started over a second after its last reply, a greeting to one still running
  * included, wait on it, and at most a share of the workers may wait on one destination, so mail to
@@ -67,11 +69,9 @@ final class DestinationConcurrency {
     // How long a delivery trying a failing destination may run before it is treated as hung, 0 for ever.
     private final long maxProbeSeconds;
     // The provider of each MX destination, learned from its deliveries, least recently used first.
-    private final Map<String, String> providers = new LinkedHashMap<>(16, 0.75f, true) {
-        @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-            return size() > MAX_PROVIDER_DESTINATIONS;
-        }
-    };
+    private final Map<String, String> providers = lruMap();
+    // The provider of each server address that answered a delivery, least recently used first.
+    private final Map<String, String> answering = lruMap();
     // Destinations of each provider whose last delivery got no reply, since it last replied, with when.
     private final Map<String, Map<String, Long>> silent = new HashMap<>();
     private long nextSweep;
@@ -92,6 +92,9 @@ final class DestinationConcurrency {
     private static final Set<String> UNREPORTED_PROTOCOLS = Set.of("lmtp", "dovecot-lda", "stalwart-direct");
 
     private record Failure(long since, String error) {}
+
+    // The MX host a delivery's server answered as, and its address.
+    private record Server(String host, String address) {}
 
     // Whether a delivery got a reply from its server.
     private enum Reply { ANSWERED, UNANSWERED, UNKNOWN }
@@ -118,6 +121,14 @@ final class DestinationConcurrency {
         this.shared = shared;
         this.silentLimit = silentLimit;
         this.maxProbeSeconds = Math.max(0, maxProbeSeconds);
+    }
+
+    private static Map<String, String> lruMap() {
+        return new LinkedHashMap<>(16, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                return size() > MAX_PROVIDER_DESTINATIONS;
+            }
+        };
     }
 
     /**
@@ -366,15 +377,18 @@ final class DestinationConcurrency {
      * once another of the provider's domains got no reply either; a delivery that got a reply
      * clears both. A delivery that failed before reaching a server, such as on DNS, changes
      * neither.
+     *
+     * @param answeredBy The server that last replied to the delivery, or null when none did or it is not known.
      */
-    private synchronized void record(Set<String> destinations, RelayQueueWorkResult result, boolean answered, long now) {
+    private synchronized void record(Set<String> destinations, RelayQueueWorkResult result, Server answeredBy,
+                                     long now) {
         QueueMutation<RelaySession> outcome = result != null ? result.mutation() : null;
         if (outcome == null || destinations.isEmpty()) {
             return;
         }
-        learnProvider(destinations, outcome);
         // A server tried earlier in the delivery, such as another MX, may have replied.
-        Reply reply = answered ? Reply.ANSWERED : reply(outcome);
+        Reply reply = answeredBy != null ? Reply.ANSWERED : reply(outcome);
+        learnProvider(destinations, outcome, reply == Reply.ANSWERED ? answeredBy : null);
         if (now >= nextSweep) {
             // Forget destinations no longer tried, such as dead domains mail stopped going to.
             failing.values().removeIf(failure -> now - failure.since() >= FAILING_MEMORY_SECONDS);
@@ -386,6 +400,7 @@ final class DestinationConcurrency {
         for (String key : destinations) {
             String provider = providers.get(key);
             if (reply == Reply.UNANSWERED) {
+                provider = silentProvider(key, outcome);
                 boolean providerFailing = provider != null && recordSilent(provider, key, now, outcome.lastError());
                 if (failing.put(key, new Failure(now, outcome.lastError())) == null && !providerFailing) {
                     log.warn("Queue destination {} is not responding ({}); it is tried by one delivery at a time "
@@ -442,23 +457,57 @@ final class DestinationConcurrency {
     }
 
     /**
-     * Learns the provider of an MX destination from the MX host its delivery used.
+     * Learns the provider of an MX destination from the MX host that answered its delivery, and
+     * remembers that host's address as answering for the provider.
+     * <p>Only a server that answered is attributed: the MX host a domain names is chosen by whoever
+     * owns the domain, who may name a provider's host that never answers mail, such as its web
+     * server. When the delivery's session did not report which server answered, a delivered
+     * message was answered by the last server it used.
+     *
+     * @param answeredBy The server that last replied, or null when none did or it is not known.
      */
-    private void learnProvider(Set<String> destinations, QueueMutation<RelaySession> outcome) {
-        RelaySession relay = outcome.item() != null ? outcome.item().getPayload() : null;
-        if (relay == null || relay.getSession() == null || !"mx".equalsIgnoreCase(relay.getProtocol())) {
+    private void learnProvider(Set<String> destinations, QueueMutation<RelaySession> outcome, Server answeredBy) {
+        RelaySession relay = mxRelay(outcome);
+        if (relay == null) {
             return;
         }
-        String host = relay.getSession().getFriendRdns();
-        if (host == null || host.isBlank()) {
+        if (answeredBy == null && outcome.type() == QueueMutationType.ACK) {
+            answeredBy = new Server(relay.getSession().getFriendRdns(), relay.getSession().getFriendAddr());
+        }
+        if (answeredBy == null || answeredBy.host() == null || answeredBy.host().isBlank()) {
             return;
         }
-        String provider = "mx-provider:" + provider(host);
+        String provider = "mx-provider:" + provider(answeredBy.host());
+        if (answeredBy.address() != null && !answeredBy.address().isBlank()) {
+            answering.put(answeredBy.address(), provider);
+        }
         for (String destination : destinations) {
             if (destination.startsWith("mx-domain:")) {
                 providers.put(destination, provider);
             }
         }
+    }
+
+    /**
+     * Gets the provider a delivery that got no reply counts against: that of the address it last
+     * tried, when that address answered for a provider before, as a provider's mail servers do
+     * until it goes down. The destination is then grouped with that provider.
+     *
+     * @return The provider, or null when the address never answered.
+     */
+    private String silentProvider(String destination, QueueMutation<RelaySession> outcome) {
+        RelaySession relay = mxRelay(outcome);
+        String address = relay != null ? relay.getSession().getFriendAddr() : null;
+        String provider = address != null ? answering.get(address) : null;
+        if (provider != null && destination.startsWith("mx-domain:")) {
+            providers.put(destination, provider);
+        }
+        return provider;
+    }
+
+    private static RelaySession mxRelay(QueueMutation<RelaySession> outcome) {
+        RelaySession relay = outcome.item() != null ? outcome.item().getPayload() : null;
+        return relay != null && relay.getSession() != null && "mx".equalsIgnoreCase(relay.getProtocol()) ? relay : null;
     }
 
     /**
@@ -561,7 +610,7 @@ final class DestinationConcurrency {
         private final Set<String> keys;
         private final String sharedLeaseId;
         private Session listening;
-        private boolean replied;
+        private Server answeredBy;
         private boolean closed;
 
         /**
@@ -612,12 +661,14 @@ final class DestinationConcurrency {
         }
 
         /**
-         * Records that the delivery's server replied while the delivery runs.
+         * Records that the delivery's server replied while the delivery runs, and which one, as
+         * the session it listens to names the server it is trying.
          */
         void replied(long now) {
             synchronized (DestinationConcurrency.this) {
                 if (closed) return;
-                replied = true;
+                answeredBy = listening != null ? new Server(listening.getFriendRdns(), listening.getFriendAddr())
+                        : new Server(null, null);
                 for (String group : groups) {
                     lastReply.merge(group, now, Math::max);
                 }
@@ -628,11 +679,11 @@ final class DestinationConcurrency {
          * Records whether the delivery got a reply from its destination.
          */
         void record(RelayQueueWorkResult result, long now) {
-            boolean answered;
+            Server server;
             synchronized (DestinationConcurrency.this) {
-                answered = replied;
+                server = answeredBy;
             }
-            DestinationConcurrency.this.record(destinations, result, answered, now);
+            DestinationConcurrency.this.record(destinations, result, server, now);
         }
 
         @Override public void close() {

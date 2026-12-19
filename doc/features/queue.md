@@ -95,10 +95,11 @@ flowing. Suspended attempts are counted in
 destination stops responding and when it responds again.
 
 MX destinations are also grouped by mail provider: the registrable domain of the
-MX host their last delivery used, such as `outlook.com` for every domain hosted
-by Microsoft 365 or `google.com` for Google Workspace. Once deliveries to two of
-a provider's domains got no reply within a minute of each other, with none of
-its domains replying since, the provider is not responding: each node tries it
+MX host that answered their last delivery, such as `outlook.com` for every domain
+hosted by Microsoft 365 or `google.com` for Google Workspace. Once deliveries to
+two of a provider's domains got no reply within a minute of each other, from
+addresses that answered for that provider before, with none of its domains
+replying since, the provider is not responding: each node tries it
 with one delivery at a time, for whichever of its domains, and suspends attempts
 to all its other domains as above, until one of those deliveries gets a reply,
 however long each takes. So a provider that is down holds one worker
@@ -106,8 +107,11 @@ per node however many domains it hosts, while one customer's dead server at a
 hosting provider fails only that customer's domain, and dead servers of
 unrelated customers, whose retries rarely fail within the same minute, rarely
 fail the hosting provider. Each node learns a domain's provider from its own
-deliveries to it, remembering up to 100,000 domains, so a domain it has not
-delivered to yet is tried once before it is grouped.
+deliveries to it, remembering up to 100,000 domains and server addresses, so a
+domain it has not delivered to yet is tried once before it is grouped. Only a
+server that answered counts: a domain whose MX names a provider's host that
+takes no mail, such as its web server, fails only itself, so whoever owns a
+domain cannot have a provider's other domains suspended.
 
 A destination that just went down cannot hold every worker before its first
 delivery has failed either. Deliveries started over a second after a

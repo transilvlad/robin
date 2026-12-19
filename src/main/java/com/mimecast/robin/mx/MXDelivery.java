@@ -52,8 +52,9 @@ public class MXDelivery {
                             .setReplyListener(queued.getReplyListener());
                     // Delivery borrows queue-owned envelopes; never close/delete their sources here.
                     queued.getEnvelopes().forEach(attempt::addEnvelope);
-                    sender.accept(attempt);
+                    // Set first, so a reply listener of the queued session sees the server that replies.
                     queued.setFriendRdns(mx.getHostname()).setFriendAddr(address);
+                    sender.accept(attempt);
                     result.clear();
                     result.getTransactions().addAll(attempt.getSessionTransactionList().getTransactions());
                     result.getEnvelopes().addAll(attempt.getSessionTransactionList().getEnvelopes());

@@ -183,10 +183,15 @@ class DestinationConcurrencyTest {
         assertEquals(1, limits.failingDestinations(), "A server that never greeted is failing");
     }
 
-    /** An MX item for a domain whose delivery used the given MX host. */
+    /** An MX item for a domain whose delivery used the given MX host, at an address of the provider's. */
     private QueueItem<RelaySession> hosted(String domain, String mxHost) {
+        return hosted(domain, mxHost, mxHost == null ? null : "address-of-" + DestinationConcurrency.provider(mxHost));
+    }
+
+    /** An MX item for a domain whose delivery used the given MX host and address. */
+    private QueueItem<RelaySession> hosted(String domain, String mxHost, String address) {
         var item = item("mx", domain);
-        item.getPayload().getSession().setFriendRdns(mxHost);
+        item.getPayload().getSession().setFriendRdns(mxHost).setFriendAddr(address);
         return item;
     }
 
@@ -224,8 +229,9 @@ class DestinationConcurrencyTest {
     @Test
     void aSingleDeadServerAtAProviderFailsOnlyItsOwnDomain() {
         var limits = new DestinationConcurrency(0, 5);
-        var dead = hosted("dead.example", "mail.dead-example.hosting.example.net");
-        var other = hosted("other.example", "mail.other-example.hosting.example.net");
+        var dead = hosted("dead.example", "mail.dead-example.hosting.example.net", "203.0.113.1");
+        var other = hosted("other.example", "mail.other-example.hosting.example.net", "203.0.113.2");
+        deliver(limits, dead, null, 900);
         deliver(limits, other, null, 1000);
         deliver(limits, dead, "101 Connection refused", 1001);
         deliver(limits, dead, "101 Connection refused", 1002);
@@ -239,9 +245,12 @@ class DestinationConcurrencyTest {
     @Test
     void domainsThatGetNoReplyAMinuteOrMoreApartDoNotFailTheirProvider() {
         var limits = new DestinationConcurrency(0, 5);
-        var first = hosted("first.example", "server1.hosting.example.net");
-        var second = hosted("second.example", "server2.hosting.example.net");
-        var third = hosted("third.example", "server3.hosting.example.net");
+        var first = hosted("first.example", "server1.hosting.example.net", "203.0.113.1");
+        var second = hosted("second.example", "server2.hosting.example.net", "203.0.113.2");
+        var third = hosted("third.example", "server3.hosting.example.net", "203.0.113.3");
+        for (var domain : List.of(first, second, third)) {
+            deliver(limits, domain, null, 900);
+        }
         deliver(limits, first, "101 Connection refused", 1000);
         deliver(limits, second, "101 Connection refused", 1000 + DestinationConcurrency.SILENT_DOMAINS_WINDOW_SECONDS);
         assertFalse(limits.isFailing("mx-provider:example.net"), "Dead servers of unrelated customers");
@@ -271,6 +280,45 @@ class DestinationConcurrencyTest {
             }
             assertTrue(limits.isFailing("mx-provider:outlook.com"));
         }
+    }
+
+    @Test
+    void aDomainNamingAProvidersHostThatNeverAnsweredFailsOnlyItself() {
+        var limits = new DestinationConcurrency(0, 5);
+        var customer = hosted("customer.example", "customer-example.mail.protection.outlook.com", "52.101.0.1");
+        deliver(limits, customer, null, 1000);
+        // Domains whose MX names a host of the provider's that takes no mail, such as its web server.
+        for (String domain : List.of("x.example", "y.example", "z.example")) {
+            deliver(limits, hosted(domain, "www.outlook.com", "52.96.0.1"), "101 Connect timed out", 1001);
+        }
+        assertFalse(limits.isFailing("mx-provider:outlook.com"));
+        assertTrue(limits.isFailing("mx-domain:x.example"));
+        try (var probe = limits.tryAcquire(hosted("x.example", "www.outlook.com", "52.96.0.1"), 1002, 0).orElseThrow()) {
+            assertTrue(limits.suspension(customer, 1002, 0).isEmpty(), "The provider's domains are still tried");
+        }
+    }
+
+    @Test
+    void aDomainIsGroupedWithTheProviderOfTheServerThatAnswered() {
+        var limits = new DestinationConcurrency(0, 5);
+        deliver(limits, hosted("customer.example", "customer-example.mail.protection.outlook.com", "52.101.0.1"),
+                null, 1000);
+        for (String domain : List.of("x.example", "y.example")) {
+            var relay = hosted(domain, "mx.sender.net", "192.0.2.1");
+            try (var lease = limits.tryAcquire(relay, 1001, 0).orElseThrow()) {
+                lease.listen(relay);
+                // Its first MX greets with 421, then its next MX, a host of the provider's, takes no mail.
+                relay.getPayload().getSession().getReplyListener().run();
+                relay.getPayload().getSession().setFriendRdns("www.outlook.com").setFriendAddr("52.96.0.1");
+                lease.record(outcome(relay, "101 Connect timed out"), 1001);
+            }
+        }
+        assertFalse(limits.isFailing("mx-provider:outlook.com"));
+        for (String domain : List.of("x.example", "y.example")) {
+            deliver(limits, hosted(domain, "mx.sender.net", "192.0.2.1"), "101 Connect timed out", 1002);
+        }
+        assertFalse(limits.isFailing("mx-provider:outlook.com"));
+        assertTrue(limits.isFailing("mx-provider:sender.net"), "Grouped with the provider of the server that answered");
     }
 
     @Test

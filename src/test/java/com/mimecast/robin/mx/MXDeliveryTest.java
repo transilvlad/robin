@@ -54,6 +54,7 @@ class MXDeliveryTest {
         new MXDelivery(resolver, attempt -> {
             attempts.incrementAndGet();
             assertSame(replied, attempt.getReplyListener(), "The queue hears when the MX replies");
+            assertEquals("192.0.2.1", queued.getFriendAddr(), "The queue hears which MX replies");
             assertFalse(attempt.isAuth());
             assertFalse(attempt.isStartTls());
             assertEquals("", attempt.getPassword());
