@@ -77,7 +77,7 @@ public class HttpBasicAuth {
             String credentials = new String(java.util.Base64.getDecoder().decode(base64Credentials), StandardCharsets.UTF_8);
             String[] parts = credentials.split(":", 2);
 
-            if (parts.length == 2 && parts[0].equals(username) && parts[1].equals(password)) {
+            if (parts.length == 2 && HttpAuth.secretEquals(credentials, username + ":" + password)) {
                 log.trace("Authentication successful for user '{}' from {}", parts[0], exchange.getRemoteAddress());
                 return true;
             } else {

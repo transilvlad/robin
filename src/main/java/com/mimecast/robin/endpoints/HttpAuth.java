@@ -10,6 +10,8 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.List;
 
 /**
@@ -119,7 +121,7 @@ public class HttpAuth {
             String credentials = new String(java.util.Base64.getDecoder().decode(base64Credentials),
                     StandardCharsets.UTF_8);
 
-            if (credentials.equals(authValue)) {
+            if (secretEquals(credentials, authValue)) {
                 log.trace("Basic authentication successful from {}", exchange.getRemoteAddress());
                 return true;
             } else {
@@ -147,12 +149,34 @@ public class HttpAuth {
         }
 
         String token = authHeader.substring("Bearer ".length()).trim();
-        if (token.equals(authValue)) {
+        if (secretEquals(token, authValue)) {
             log.trace("Bearer authentication successful from {}", exchange.getRemoteAddress());
             return true;
         } else {
             log.debug("Authentication failed: invalid Bearer token from {}", exchange.getRemoteAddress());
             return false;
+        }
+    }
+
+    /**
+     * Compares a presented secret with the expected one in time that does not depend on where they differ,
+     * or on their lengths, so the secret cannot be guessed a character at a time.
+     *
+     * @param presented Secret presented by the client.
+     * @param expected  Expected secret.
+     * @return True if both are set and equal.
+     */
+    static boolean secretEquals(String presented, String expected) {
+        if (presented == null || expected == null) {
+            return false;
+        }
+        try {
+            MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+            byte[] presentedHash = sha256.digest(presented.getBytes(StandardCharsets.UTF_8));
+            byte[] expectedHash = sha256.digest(expected.getBytes(StandardCharsets.UTF_8));
+            return MessageDigest.isEqual(presentedHash, expectedHash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 

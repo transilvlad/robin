@@ -290,7 +290,7 @@ public class UsersHandler implements ApiHandler {
      */
     private boolean configAuthenticate(String username, String password) {
         return Config.getServer().getUsers().getUser(username)
-                .map(u -> password.equals(u.getPass()))
+                .map(u -> HttpAuth.secretEquals(password, u.getPass()))
                 .orElse(false);
     }
 

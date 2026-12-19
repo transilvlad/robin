@@ -339,4 +339,17 @@ class HttpAuthTest {
         
         assertFalse(auth.isAuthenticated(exchange2));
     }
+
+    /**
+     * Tests the comparison of secrets, which takes the same time wherever they differ.
+     */
+    @Test
+    void secretsAreComparedWhole() {
+        assertTrue(HttpAuth.secretEquals("admin:stark", "admin:stark"));
+        assertFalse(HttpAuth.secretEquals("admin:stark", "admin:starK"));
+        assertFalse(HttpAuth.secretEquals("admin:star", "admin:stark"));
+        assertFalse(HttpAuth.secretEquals("", "admin:stark"));
+        assertFalse(HttpAuth.secretEquals(null, "admin:stark"));
+        assertFalse(HttpAuth.secretEquals("admin:stark", null));
+    }
 }
