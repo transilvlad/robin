@@ -101,7 +101,7 @@ The `allowedIps` array restricts which source IPs can trigger the bot:
 - **Individual IPs**: `["127.0.0.1", "::1"]`
 - **CIDR notation**: `["192.168.1.0/24", "10.0.0.0/8"]`
 
-**Note**: The CIDR implementation uses simple prefix matching by extracting the portion before the "/" and checking if the IP starts with that prefix. For example, `192.168.1/24` matches any IP starting with `192.168.1`. This is sufficient for most internal use cases but does not perform proper subnet mask calculations. For production environments requiring strict CIDR validation, consider using a dedicated IP address library.
+CIDR blocks are matched on the full prefix length for both IPv4 and IPv6, the same way as the connection whitelist. For example, `192.168.1.0/29` matches `192.168.1.0` to `192.168.1.7` only.
 
 ##### Token Authentication
 

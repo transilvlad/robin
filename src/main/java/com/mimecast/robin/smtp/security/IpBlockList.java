@@ -15,7 +15,7 @@ import java.util.List;
  * Host names and malformed entries are skipped with one warning when the list is parsed.
  * <p>This class is thread-safe.
  */
-final class IpBlockList {
+public final class IpBlockList {
     private static final Logger log = LogManager.getLogger(IpBlockList.class);
 
     private final String name;
@@ -38,7 +38,7 @@ final class IpBlockList {
      *
      * @param name List name used in log messages.
      */
-    IpBlockList(String name) {
+    public IpBlockList(String name) {
         this.name = name;
     }
 
@@ -49,7 +49,7 @@ final class IpBlockList {
      * @param entries   The configured entries.
      * @return The matching entry, or {@code null} if none matches or the address is invalid.
      */
-    String match(String ipAddress, List<String> entries) {
+    public String match(String ipAddress, List<String> entries) {
         InetAddress address;
         try {
             address = InetAddresses.forString(ipAddress);

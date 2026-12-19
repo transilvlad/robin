@@ -1,8 +1,14 @@
 package com.mimecast.robin.bots;
 
 import com.mimecast.robin.config.server.BotConfig;
+import com.mimecast.robin.config.server.WhitelistConfig;
+import com.mimecast.robin.smtp.connection.LogCapture;
+import com.mimecast.robin.smtp.security.IpBlockList;
+import com.mimecast.robin.smtp.security.WhitelistMatcher;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Unit tests for BotConfig.
  */
+@Isolated // Captures the shared IpBlockList logger, which a configuration reload elsewhere would reset.
 class BotConfigTest {
 
     @Test
@@ -111,6 +118,36 @@ class BotConfigTest {
 
         // Test unauthorized IP
         assertFalse(bot.isAuthorized("robot@example.com", "10.0.0.1"));
+    }
+
+    @Test
+    void allowedIpsUseRealCidrMatching() {
+        BotConfig.BotDefinition bot = new BotConfig.BotDefinition(createBotMap("^robot@.*$", "session",
+                List.of("192.168.1.0/29", "10.0.0.0/8", "2001:db8::/32"), List.of()));
+
+        assertTrue(bot.isAuthorized("robot@example.com", "192.168.1.7"));
+        assertFalse(bot.isAuthorized("robot@example.com", "192.168.1.8"));
+        assertTrue(bot.isAuthorized("robot@example.com", "10.200.3.4"));
+        assertTrue(bot.isAuthorized("robot@example.com", "2001:db8::1"));
+        assertFalse(bot.isAuthorized("robot@example.com", "2001:db9::1"));
+        assertFalse(bot.isAuthorized("robot@example.com", "192.168.10.1"));
+    }
+
+    @Test
+    void allowedIpsAreParsedApartFromTheSmtpWhitelist() {
+        List<String> allowedIps = new ArrayList<>(List.of("192.0.2.0/24", "bots-host.example"));
+        BotConfig.BotDefinition bot = new BotConfig.BotDefinition(createBotMap("^robot@.*$", "session",
+                allowedIps, List.of()));
+        WhitelistConfig whitelist = new WhitelistConfig(Map.of("enabled", true, "entries", List.of("198.51.100.1")));
+
+        try (LogCapture capture = new LogCapture(IpBlockList.class)) {
+            for (int i = 0; i < 3; i++) {
+                assertTrue(bot.isAuthorized("robot@example.com", "192.0.2.10"));
+                assertTrue(WhitelistMatcher.isWhitelisted("198.51.100.1", whitelist));
+            }
+            assertEquals(1, capture.getLog().lines().filter(line -> line.contains("bots-host.example")).count(),
+                    capture.getLog());
+        }
     }
 
     @Test

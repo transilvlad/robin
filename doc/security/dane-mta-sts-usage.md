@@ -511,8 +511,7 @@ Key log messages:
 
 1. **DNSSEC Validation**: Not currently enforced - relies on system DNS resolver
 2. **Usage 0/1 TLSA**: PKIX-based TLSA types supported but trust anchor validation is basic
-3. **IPv6**: CIDR matching in IP restrictions uses simple prefix matching
-4. **Testing Mode**: MTA-STS testing mode behaves like enforce mode (reports not implemented)
+3. **Testing Mode**: MTA-STS testing mode behaves like enforce mode (reports not implemented)
 
 ## See Also
 

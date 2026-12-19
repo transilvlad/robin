@@ -1,10 +1,12 @@
 package com.mimecast.robin.config.server;
 
 import com.mimecast.robin.config.BasicConfig;
+import com.mimecast.robin.smtp.security.IpBlockList;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -101,6 +103,18 @@ public class BotConfig extends BasicConfig {
      * Represents a single bot definition.
      */
     public static class BotDefinition extends BasicConfig {
+        /**
+         * Parsed allowedIps lists, kept apart from the SMTP whitelist's so that neither makes the other parse again.
+         * <p>Keyed by entries, so bots listing the same entries share one, and a changed list adds one.
+         */
+        private static final Map<List<String>, AllowedIps> ALLOWED_IPS = new ConcurrentHashMap<>();
+
+        /**
+         * An allowedIps list and its parsed entries.
+         */
+        private record AllowedIps(List<String> entries, IpBlockList blocks) {
+        }
+
         private Pattern compiledPattern;
 
         /**
@@ -320,29 +334,9 @@ public class BotConfig extends BasicConfig {
                 return false;
             }
 
-            // Simple implementation - exact match or CIDR prefix match.
-            // For a production system, consider using a proper CIDR library.
-            for (String allowed : allowedIps) {
-                if (allowed.equalsIgnoreCase(ipAddress)) {
-                    return true;
-                }
-                // Basic CIDR check - extract network prefix (without host portion).
-                if (allowed.contains("/")) {
-                    String cidrPrefix = allowed.substring(0, allowed.indexOf("/"));
-                    // Remove trailing .0 or similar host portion to get network prefix.
-                    // For example: 192.168.1.0/24 -> 192.168.1.
-                    // This handles common cases like /24, /16, /8.
-                    int lastDot = cidrPrefix.lastIndexOf('.');
-                    if (lastDot > 0) {
-                        String networkPrefix = cidrPrefix.substring(0, lastDot);
-                        if (ipAddress.startsWith(networkPrefix + ".")) {
-                            return true;
-                        }
-                    }
-                }
-            }
-
-            return false;
+            AllowedIps allowed = ALLOWED_IPS.computeIfAbsent(allowedIps,
+                    entries -> new AllowedIps(entries, new IpBlockList("bot allowedIps")));
+            return allowed.blocks().match(ipAddress, allowed.entries()) != null;
         }
 
         /**
