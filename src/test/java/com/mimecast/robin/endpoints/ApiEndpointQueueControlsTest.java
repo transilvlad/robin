@@ -561,6 +561,16 @@ class ApiEndpointQueueControlsTest {
         return Path.of(relaySession.getSession().getEnvelopes().getFirst().getFile());
     }
 
+    @Test
+    void aFailedRequestIsAnsweredWithoutTheExceptionDetail() throws Exception {
+        HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/client/queue/list?retryMin=secret-detail"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(500, response.statusCode());
+        assertEquals("Internal Server Error", response.body());
+    }
+
     private HttpResponse<String> postDelete(Map<String, Object> payload) throws Exception {
         return httpClient.send(HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/client/queue/delete"))

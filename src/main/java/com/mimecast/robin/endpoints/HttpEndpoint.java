@@ -275,6 +275,21 @@ public abstract class HttpEndpoint {
     }
 
     /**
+     * Answers a request that failed with a generic 500 and logs why.
+     * <p>The detail stays in the log: exception messages can carry paths, queries or driver
+     * messages that are not for the client.
+     *
+     * @param exchange HTTP exchange.
+     * @param request  What was being served, such as the path.
+     * @param e        Failure.
+     * @throws IOException If an I/O error occurs.
+     */
+    void sendInternalError(HttpExchange exchange, String request, Exception e) throws IOException {
+        log.error("Error processing {}: {}", request, e.getMessage(), e);
+        sendText(exchange, 500, "Internal Server Error");
+    }
+
+    /**
      * Reads a resource file from the classpath into a string.
      *
      * @param path The path to the resource file.

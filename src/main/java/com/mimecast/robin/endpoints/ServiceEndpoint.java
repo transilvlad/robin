@@ -282,8 +282,7 @@ public class ServiceEndpoint extends HttpEndpoint {
             String response = "Heap dump created at: " + path;
             sendResponse(exchange, 200, "text/plain", response);
         } catch (Exception e) {
-            log.error("Could not create heap dump", e);
-            sendError(exchange, 500, "Could not create heap dump: " + e.getMessage());
+            sendInternalError(exchange, "heap dump", e);
         }
     }
 

@@ -198,12 +198,8 @@ public class ApiEndpoint extends HttpEndpoint {
             LogsHandler logsHandler = new LogsHandler();
             String results = logsHandler.searchLogs(query);
             sendText(exchange, 200, results);
-        } catch (LogsHandler.LogsSearchException e) {
-            log.error("Error searching logs: {}", e.getMessage());
-            sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
         } catch (Exception e) {
-            log.error("Error processing /logs: {}", e.getMessage());
-            sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            sendInternalError(exchange, "/logs", e);
         }
     }
 }

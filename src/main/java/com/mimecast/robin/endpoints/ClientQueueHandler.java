@@ -85,8 +85,7 @@ public class ClientQueueHandler implements ApiHandler {
 
             handleJsonBody(exchange);
         } catch (Exception e) {
-            log.error("Error processing {}: {}", PATH, e.getMessage());
-            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            endpoint.sendInternalError(exchange, PATH, e);
         }
     }
 

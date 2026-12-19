@@ -32,6 +32,11 @@ public class ClientSendHandler implements ApiHandler {
     private static final Logger log = LogManager.getLogger(ClientSendHandler.class);
     private static final String PATH = "/client/send";
 
+    /**
+     * Answer to a case whose assertions failed; the detail, which may quote logs or replies, is logged.
+     */
+    private static final String ASSERTION_FAILED = "Case assertion failed";
+
     private final HttpEndpoint endpoint;
     private final HttpAuth auth;
 
@@ -73,8 +78,7 @@ public class ClientSendHandler implements ApiHandler {
 
             handleJsonBody(exchange);
         } catch (Exception e) {
-            log.error("Error processing {}: {}", PATH, e.getMessage());
-            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            endpoint.sendInternalError(exchange, PATH, e);
         }
     }
 
@@ -112,7 +116,7 @@ public class ClientSendHandler implements ApiHandler {
                     .send(caseConfig);
         } catch (AssertException e) {
             log.error("{} assertion error: {}", PATH, e.getMessage());
-            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            endpoint.sendText(exchange, 500, ASSERTION_FAILED);
             return;
         }
 
@@ -169,7 +173,7 @@ public class ClientSendHandler implements ApiHandler {
                     .send(caseConfig);
         } catch (AssertException e) {
             log.error("Raw upload send assertion error: {}", e.getMessage());
-            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            endpoint.sendText(exchange, 500, ASSERTION_FAILED);
             return;
         }
 

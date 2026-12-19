@@ -103,7 +103,7 @@ curl -s -X POST \
 Response:
 - `200`: Session object with send results
 - `400`: `"Missing required query parameters: mail and rcpt"` or `"Empty upload body"`
-- `500`: `"Internal Server Error: <details>"`
+- `500`: `"Case assertion failed"` or `"Internal Server Error"`; the detail is in Robin's log
 
 ### 2.2 Queued send
 
@@ -130,7 +130,7 @@ curl -s -X POST \
 Response:
 - `202`: `{"status":"QUEUED","queueSize":12,"session":{...}}`
 - `400`: Validation error
-- `500`: `"Internal Server Error: <details>"`
+- `500`: `"Internal Server Error"`; the detail is in Robin's log
 
 ## 3) Queue management
 
@@ -339,7 +339,7 @@ curl -s "http://localhost:8090/logs?q=session"
 Response:
 - `200`: Plain text with matching log lines
 - `400`: Usage information if query is missing
-- `500`: `"Internal Server Error: Could not determine log file location"`
+- `500`: `"Internal Server Error"`, for example when the log file location cannot be determined; the detail is in Robin's log
 
 ## 5) Health check
 
@@ -748,7 +748,7 @@ Common error responses:
 - `403`: `{"error":"Forbidden"}`
 - `404`: `{"error":"Not Found"}` or `{"r":0,"msg":"Folder not found."}`
 - `405`: `"Method Not Allowed"`
-- `500`: `{"error":"Internal Server Error"}` or `"Internal Server Error: <details>"`
+- `500`: `{"error":"Internal Server Error"}` or `"Internal Server Error"`; the detail is logged, not returned
 - `503`: `{"error":"Users API backend is not configured"}`
 
 Notes:

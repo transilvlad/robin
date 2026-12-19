@@ -123,8 +123,7 @@ public class QueueOperationsHandler {
 
             endpoint.sendJson(exchange, 200, reportGson.toJson(response));
         } catch (Exception e) {
-            log.error("Error processing /client/queue/info: {}", e.getMessage(), e);
-            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            endpoint.sendInternalError(exchange, "/client/queue/info", e);
         }
     }
 
@@ -186,8 +185,7 @@ public class QueueOperationsHandler {
             String json = gson.toJson(response);
             endpoint.sendJson(exchange, 200, json);
         } catch (Exception e) {
-            log.error("Error processing /client/queue/delete: {}", e.getMessage(), e);
-            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            endpoint.sendInternalError(exchange, "/client/queue/delete", e);
         }
     }
 
@@ -233,8 +231,7 @@ public class QueueOperationsHandler {
             String json = gson.toJson(response);
             endpoint.sendJson(exchange, 200, json);
         } catch (Exception e) {
-            log.error("Error processing /client/queue/retry: {}", e.getMessage(), e);
-            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            endpoint.sendInternalError(exchange, "/client/queue/retry", e);
         }
     }
 
@@ -296,8 +293,7 @@ public class QueueOperationsHandler {
             String json = gson.toJson(response);
             endpoint.sendJson(exchange, 200, json);
         } catch (Exception e) {
-            log.error("Error processing /client/queue/bounce: {}", e.getMessage(), e);
-            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            endpoint.sendInternalError(exchange, "/client/queue/bounce", e);
         }
     }
 
@@ -409,8 +405,7 @@ public class QueueOperationsHandler {
 
             endpoint.sendJson(exchange, 200, reportGson.toJson(response));
         } catch (Exception e) {
-            log.error("Error processing /client/queue/adopt: {}", e.getMessage(), e);
-            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            endpoint.sendInternalError(exchange, "/client/queue/adopt", e);
         }
     }
 
@@ -527,8 +522,7 @@ public class QueueOperationsHandler {
 
             endpoint.sendHtml(exchange, 200, html);
         } catch (Exception e) {
-            log.error("Error processing /client/queue/list: {}", e.getMessage());
-            endpoint.sendText(exchange, 500, "Internal Server Error: " + e.getMessage());
+            endpoint.sendInternalError(exchange, "/client/queue/list", e);
         }
     }
 
