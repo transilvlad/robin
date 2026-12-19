@@ -16,6 +16,8 @@ import org.xbill.DNS.Type;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -405,5 +407,50 @@ class EmailAnalysisBotTest {
 
         String errorMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
         assertEquals("DNS timeout", errorMsg);
+    }
+
+    @Test
+    void spfAnalysisStopsAfterTheLookupLimit() {
+        for (int i = 0; i < 50; i++) {
+            LocalDnsResolver.put("s" + i + ".spf-chain.com", Type.TXT,
+                    List.of("v=spf1 include:s" + (i + 1) + ".spf-chain.com -all"));
+        }
+        EmailAnalysisBot.SpfAnalysis analysis = analyzeSpf("s0.spf-chain.com", "v=spf1 include:s1.spf-chain.com -all");
+        assertEquals(EmailAnalysisBot.SPF_LOOKUP_LIMIT + 1, analysis.lookupCount());
+        assertEquals(EmailAnalysisBot.SPF_LOOKUP_LIMIT + 1, analysis.chain().size());
+        assertEquals("include:s11.spf-chain.com", analysis.stoppedAt());
+        assertTrue(analysis.problems().isEmpty(), analysis.problems().toString());
+
+        // Lookup terms after a nested include that stopped are not evaluated, nor reported again.
+        analysis = analyzeSpf("parent.spf-chain.com", "v=spf1 include:s0.spf-chain.com a mx -all");
+        assertEquals(EmailAnalysisBot.SPF_LOOKUP_LIMIT + 1, analysis.lookupCount());
+        assertEquals("include:s10.spf-chain.com", analysis.stoppedAt());
+        assertTrue(analysis.problems().isEmpty(), analysis.problems().toString());
+    }
+
+    @Test
+    void spfMxTermCountsAsOneLookupWithItsOwnHostLimit() {
+        List<String> hosts = new ArrayList<>();
+        for (int i = 0; i < EmailAnalysisBot.SPF_MX_HOST_LIMIT + 1; i++) {
+            hosts.add("mx" + i + ".spf-mx.com.");
+            LocalDnsResolver.put("mx" + i + ".spf-mx.com", Type.A, List.of("192.0.2." + (i + 1)));
+        }
+        LocalDnsResolver.put("three.spf-mx.com", Type.MX, hosts.subList(0, 3));
+        LocalDnsResolver.put("eleven.spf-mx.com", Type.MX, hosts);
+
+        // One mx term and nine a terms make the 10 lookups allowed, whatever the number of MX hosts.
+        EmailAnalysisBot.SpfAnalysis analysis = analyzeSpf("three.spf-mx.com", "v=spf1 mx" + " a".repeat(9) + " -all");
+        assertEquals(EmailAnalysisBot.SPF_LOOKUP_LIMIT, analysis.lookupCount());
+        assertNull(analysis.stoppedAt());
+        assertTrue(analysis.problems().isEmpty(), analysis.problems().toString());
+
+        analysis = analyzeSpf("eleven.spf-mx.com", "v=spf1 mx -all");
+        assertEquals(1, analysis.lookupCount());
+        assertEquals(List.of("mx has more than 10 MX hosts, a permanent error"), analysis.problems());
+    }
+
+    private static EmailAnalysisBot.SpfAnalysis analyzeSpf(String domain, String record) {
+        return EmailAnalysisBot.analyzeSpf(domain, record, new LinkedHashSet<>(), new ArrayList<>(),
+                EmailAnalysisBot.SPF_LOOKUP_LIMIT);
     }
 }

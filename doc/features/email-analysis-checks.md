@@ -83,6 +83,8 @@ SPF mapping:
 | `R_SPF_NA` | `WARN` | No SPF policy was found. |
 | `R_SPF_PLUSALL` | `FAIL` | SPF contains `+all`. |
 
+The SPF record check follows include and redirect chains to count DNS lookups as RFC 7208 section 4.6.4 counts them: each include, redirect, a, mx, ptr and exists term is one lookup. It stops after the limit of 10 and reports that the record exceeds it, naming the term it stopped at, so a deep or looping include tree cannot make the bot query DNS without bound. An mx term looks up the addresses of at most 10 MX hosts; a domain with more is reported as a permanent error.
+
 DKIM mapping:
 
 | Rspamd Symbol | Report Status | Meaning |

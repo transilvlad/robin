@@ -60,6 +60,7 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
@@ -86,6 +87,21 @@ public class EmailAnalysisBot implements BotProcessor {
     private static final Pattern DKIM_TAG = Pattern.compile("(?i)(^|;)\\s*([a-z])\\s*=\\s*([^;]+)");
     private static final Pattern DOMAIN_LABEL = Pattern.compile("(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$");
     private static final Gson GSON = new Gson();
+
+    /**
+     * Most DNS-consuming SPF terms evaluated for one record, per RFC 7208 section 4.6.4.
+     */
+    static final int SPF_LOOKUP_LIMIT = 10;
+
+    /**
+     * SPF mechanisms and modifiers that consume a DNS lookup.
+     */
+    private static final Set<String> SPF_LOOKUP_TERMS = Set.of("include", "redirect", "a", "mx", "ptr", "exists");
+
+    /**
+     * Most MX hosts whose addresses one SPF mx term looks up, per RFC 7208 section 4.6.4.
+     */
+    static final int SPF_MX_HOST_LIMIT = 10;
 
     @Override
     public void process(Connection connection, EmailParser emailParser,
@@ -453,21 +469,25 @@ public class EmailAnalysisBot implements BotProcessor {
                     .remediation("Consider using ~all or -all for stronger protection.")
                     .build();
         }
-        SpfAnalysis analysis = analyzeSpf(domain, record, new LinkedHashSet<>(), new ArrayList<>());
+        SpfAnalysis analysis = analyzeSpf(domain, record, new LinkedHashSet<>(), new ArrayList<>(), SPF_LOOKUP_LIMIT);
         b.evidence("DNS lookup count", String.valueOf(analysis.lookupCount()))
                 .evidence("SPF chain", analysis.chain().isEmpty() ? "none" : String.join(" -> ", analysis.chain()))
                 .evidence("Void lookups", String.valueOf(analysis.voidLookups()));
+        if (analysis.stoppedAt() != null) {
+            if (!analysis.problems().isEmpty()) {
+                b.evidence("Problems", String.join("; ", analysis.problems()));
+            }
+            return b.status(Status.FAIL)
+                    .summary("SPF exceeds the 10-DNS-lookup limit.")
+                    .evidence("Evaluation stopped at", analysis.stoppedAt())
+                    .remediation("Flatten or remove SPF include, redirect, a, mx, ptr, and exists mechanisms.")
+                    .build();
+        }
         if (!analysis.problems().isEmpty()) {
             return b.status(Status.FAIL)
                     .summary("SPF record has syntax or DNS lookup-budget issues.")
                     .evidence("Problems", String.join("; ", analysis.problems()))
                     .remediation("Fix malformed SPF terms and keep DNS-consuming mechanisms within RFC 7208 limits.")
-                    .build();
-        }
-        if (analysis.lookupCount() > 10) {
-            return b.status(Status.FAIL)
-                    .summary("SPF exceeds the 10-DNS-lookup limit.")
-                    .remediation("Flatten or remove SPF include, redirect, a, mx, ptr, and exists mechanisms.")
                     .build();
         }
         if (analysis.lookupCount() >= 8) {
@@ -1589,18 +1609,35 @@ public class EmailAnalysisBot implements BotProcessor {
                 tags.get("c"), tags.get("h"), tags.get("bh"));
     }
 
-    private static SpfAnalysis analyzeSpf(String domain, String record, Set<String> seen, List<String> chain) {
+    /**
+     * Analyzes an SPF record and the records it includes or redirects to.
+     * <p>Each include, redirect, a, mx, ptr and exists term counts as one DNS lookup, as RFC 7208 section 4.6.4
+     * counts them. Evaluation stops once the lookup budget is spent, so a record cannot make the bot follow an
+     * unbounded include tree. An mx term looks up the addresses of at most {@link #SPF_MX_HOST_LIMIT} hosts;
+     * more hosts are a permanent error.
+     *
+     * @param domain Domain the record belongs to.
+     * @param record SPF record.
+     * @param seen   Domains already analyzed.
+     * @param chain  Domains analyzed, in order.
+     * @param budget DNS-consuming terms still allowed; see {@link #SPF_LOOKUP_LIMIT}.
+     * @return Analysis; its lookup count exceeds the budget and it names the term it stopped at when
+     * evaluation stopped early.
+     */
+    static SpfAnalysis analyzeSpf(String domain, String record, Set<String> seen, List<String> chain, int budget) {
         List<String> problems = new ArrayList<>();
         if (isBlank(domain) || isBlank(record)) {
-            return new SpfAnalysis(0, 0, List.copyOf(chain), List.of("missing SPF record"));
+            return new SpfAnalysis(0, 0, List.copyOf(chain), List.of("missing SPF record"), null);
         }
         String normalized = normalizeDomain(domain);
         if (normalized == null || !seen.add(normalized)) {
-            return new SpfAnalysis(0, 0, List.copyOf(chain), List.of("recursive include or redirect for " + domain));
+            return new SpfAnalysis(0, 0, List.copyOf(chain), List.of("recursive include or redirect for " + domain),
+                    null);
         }
         chain.add(normalized);
         int lookupCount = 0;
         int voidLookups = 0;
+        String stoppedAt = null;
         for (String rawTerm : record.split("\\s+")) {
             String term = rawTerm.trim();
             if (term.isEmpty() || term.equalsIgnoreCase("v=spf1")) continue;
@@ -1618,16 +1655,25 @@ public class EmailAnalysisBot implements BotProcessor {
                 value = normalized;
             }
             value = value.contains("/") ? value.substring(0, value.indexOf('/')) : value;
+            if (SPF_LOOKUP_TERMS.contains(mechanism) && lookupCount >= budget) {
+                stoppedAt = rawTerm;
+                lookupCount++;
+                break;
+            }
             if ("include".equals(mechanism)) {
                 lookupCount++;
                 List<String> includes = spfRecords(value);
                 if (includes.isEmpty()) {
                     voidLookups++;
                 } else {
-                    SpfAnalysis nested = analyzeSpf(value, includes.getFirst(), seen, chain);
+                    SpfAnalysis nested = analyzeSpf(value, includes.getFirst(), seen, chain, budget - lookupCount);
                     lookupCount += nested.lookupCount();
                     voidLookups += nested.voidLookups();
                     problems.addAll(nested.problems());
+                    if (nested.stoppedAt() != null) {
+                        stoppedAt = nested.stoppedAt();
+                        break;
+                    }
                 }
             } else if ("redirect".equals(mechanism)) {
                 lookupCount++;
@@ -1635,10 +1681,14 @@ public class EmailAnalysisBot implements BotProcessor {
                 if (redirects.isEmpty()) {
                     voidLookups++;
                 } else {
-                    SpfAnalysis nested = analyzeSpf(value, redirects.getFirst(), seen, chain);
+                    SpfAnalysis nested = analyzeSpf(value, redirects.getFirst(), seen, chain, budget - lookupCount);
                     lookupCount += nested.lookupCount();
                     voidLookups += nested.voidLookups();
                     problems.addAll(nested.problems());
+                    if (nested.stoppedAt() != null) {
+                        stoppedAt = nested.stoppedAt();
+                        break;
+                    }
                 }
             } else if ("a".equals(mechanism) || "exists".equals(mechanism) || "ptr".equals(mechanism)) {
                 lookupCount++;
@@ -1651,9 +1701,11 @@ public class EmailAnalysisBot implements BotProcessor {
                 if (mxRecords.length == 0) {
                     voidLookups++;
                 }
-                for (Record mxRecord : mxRecords) {
+                if (mxRecords.length > SPF_MX_HOST_LIMIT) {
+                    problems.add(rawTerm + " has more than " + SPF_MX_HOST_LIMIT + " MX hosts, a permanent error");
+                }
+                for (Record mxRecord : Arrays.copyOf(mxRecords, Math.min(mxRecords.length, SPF_MX_HOST_LIMIT))) {
                     if (mxRecord instanceof org.xbill.DNS.MXRecord mx) {
-                        lookupCount++;
                         String mxHost = trimDot(mx.getTarget().toString(true));
                         if (lookupRecords(mxHost, Type.A).length == 0 && lookupRecords(mxHost, Type.AAAA).length == 0) {
                             voidLookups++;
@@ -1666,7 +1718,7 @@ public class EmailAnalysisBot implements BotProcessor {
                 problems.add("unknown SPF mechanism: " + rawTerm);
             }
         }
-        return new SpfAnalysis(lookupCount, voidLookups, List.copyOf(chain), List.copyOf(problems));
+        return new SpfAnalysis(lookupCount, voidLookups, List.copyOf(chain), List.copyOf(problems), stoppedAt);
     }
 
     private static String spfMechanismName(String term) {
@@ -2281,7 +2333,7 @@ public class EmailAnalysisBot implements BotProcessor {
         }
     }
 
-    record SpfAnalysis(int lookupCount, int voidLookups, List<String> chain, List<String> problems) {
+    record SpfAnalysis(int lookupCount, int voidLookups, List<String> chain, List<String> problems, String stoppedAt) {
     }
 
     record DkimSignature(String domain, String selector, String algorithm, String canonicalization,
