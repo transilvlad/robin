@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -36,5 +37,15 @@ class EndpointAuthConfigTest {
         try (ServerSocket socket = new ServerSocket(port)) {
             assertEquals(port, socket.getLocalPort());
         }
+    }
+
+    @Test
+    void anEndpointWithoutAuthenticationIsWarnedAbout() {
+        assertNotNull(HttpEndpoint.openWarning(new EndpointConfig(Map.of("authType", "none")), "API"));
+        String withAllowList = HttpEndpoint.openWarning(new EndpointConfig(
+                Map.of("authType", "none", "allowList", List.of("127.0.0.1"))), "API");
+        assertTrue(withAllowList.contains("allowList does not restrict"), withAllowList);
+        assertNull(HttpEndpoint.openWarning(new EndpointConfig(
+                Map.of("authType", "basic", "authValue", "admin:secret")), "API"));
     }
 }

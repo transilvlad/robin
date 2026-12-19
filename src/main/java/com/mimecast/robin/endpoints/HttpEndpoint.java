@@ -88,6 +88,27 @@ public abstract class HttpEndpoint {
         }
         this.auth = new HttpAuth(config, name);
         this.guard = new RequestGuard(config.getMaxRequestBytes());
+        String warning = openWarning(config, name);
+        if (warning != null) {
+            log.warn(warning);
+        }
+    }
+
+    /**
+     * Describes an endpoint that serves everyone who can reach it.
+     * <p>Without authentication the allowList restricts nothing: it only lets listed addresses skip authentication.
+     *
+     * @param config Endpoint configuration.
+     * @param name   Endpoint name.
+     * @return Warning, or null when the endpoint requires authentication.
+     */
+    static String openWarning(EndpointConfig config, String name) {
+        if (config.isAuthEnabled()) {
+            return null;
+        }
+        return name + " has no authentication: anyone who can reach it can use it"
+                + (config.getAllowList().isEmpty() ? "" : " (allowList does not restrict access without authentication)")
+                + "; set authType and authValue, or bind it to a trusted network";
     }
 
     /**

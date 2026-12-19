@@ -63,6 +63,10 @@ When both authentication and an allow list are configured:
 1. If the request comes from an IP in the allow list, access is granted without checking credentials.
 2. Otherwise, authentication is required.
 
+The allow list only lets addresses skip authentication: with `authType: "none"` it restricts nothing, and every
+address that can reach the port is served. An endpoint without authentication logs a warning at startup; keep such
+an endpoint on a trusted network.
+
 ### Examples
 
 **Basic Authentication:**
@@ -87,16 +91,16 @@ When both authentication and an allow list are configured:
 }
 ```
 
-**IP Allow List Only (Local Access):**
+**No Authentication (trusted network only):**
 ```json5
 {
   service: {
     port: 8080,
-    authType: "none",
-    allowList: ["127.0.0.1", "::1"]
+    authType: "none"
   }
 }
 ```
+Every address that can reach the port is served, whatever the allow list holds.
 
 **Combined Authentication and Allow List:**
 ```json5
@@ -377,6 +381,10 @@ The `allowList` parameter accepts IP addresses or CIDR blocks that can access en
 When both authentication and an allow list are configured:
 1. If the request comes from an IP in the allow list, access is granted without checking credentials.
 2. Otherwise, authentication is required.
+
+The allow list only lets addresses skip authentication: with `authType: "none"` it restricts nothing, and every
+address that can reach the port is served. An endpoint without authentication logs a warning at startup; keep such
+an endpoint on a trusted network.
 
 ### Examples
 
