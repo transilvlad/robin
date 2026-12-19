@@ -273,4 +273,28 @@ class EmailParserContentTest {
     void invalidRootHeadersStillFailTheParse() {
         assertThrows(HeaderFraming.InvalidHeaderException.class, () -> parse("Subject: a\u0001b\r\n\r\nBody\r\n"));
     }
+
+    @Test
+    void partFloodKeepsContentAfterTheLimitAsOneOpaquePart() throws Exception {
+        String part = "--b\r\nContent-Type: application/octet-stream\r\n\r\n\r\n";
+        String raw = "Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+                + part.repeat(EmailParser.MAX_PARTS * 3) + "--b--\r\n";
+        try (EmailParser parser = parse(raw)) {
+            assertEquals(EmailParser.MAX_PARTS + 1, parser.getParts().size());
+            String remainder = new String(parser.getParts().getLast().getBytes(), StandardCharsets.US_ASCII);
+            assertEquals(part.repeat(EmailParser.MAX_PARTS * 2 + 1) + "--b--\r\n", remainder);
+        }
+    }
+
+    @Test
+    void partLimitCountsPartsOfEnclosedMessages() throws Exception {
+        String enclosed = "Content-Type: multipart/mixed; boundary=i\r\n\r\n"
+                + "--i\r\nContent-Type: text/plain\r\n\r\nx\r\n".repeat(EmailParser.MAX_PARTS) + "--i--\r\n";
+        String raw = "Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+                + ("--b\r\nContent-Type: message/rfc822\r\n\r\n" + enclosed).repeat(3) + "--b--\r\n";
+        try (EmailParser parser = parse(raw)) {
+            // The enclosed message and the outer multipart each keep one opaque remainder.
+            assertEquals(EmailParser.MAX_PARTS + 2, parser.getParts().size());
+        }
+    }
 }

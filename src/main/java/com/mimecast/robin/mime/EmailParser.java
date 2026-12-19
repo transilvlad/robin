@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * EmailParser is a standalone MIME email parser that extracts email headers, body content,
@@ -67,6 +68,14 @@ public class EmailParser implements AutoCloseable {
      * rather than expanded further.
      */
     private static final int MAX_NESTING_DEPTH = 10;
+
+    /**
+     * Maximum number of parts parsed from one message, counted across nested multiparts,
+     * enclosed messages and unframed content.
+     * <p>Bounds the memory and temporary files a message made of many tiny parts can consume.
+     * Content after the limit is kept as one opaque part rather than parsed further.
+     */
+    static final int MAX_PARTS = 1000;
 
     /**
      * Checks whether a line is a MIME part boundary delimiter, per RFC 2046: "--" followed by
@@ -141,6 +150,11 @@ public class EmailParser implements AutoCloseable {
     private boolean closed;
     private byte[] pendingLine;
     private final List<String> activeBoundaries = new ArrayList<>();
+
+    /**
+     * Parts created so far, shared with the parsers of nested content. See {@link #MAX_PARTS}.
+     */
+    private AtomicInteger partCount = new AtomicInteger();
 
     private byte[] readLine() throws IOException {
         if (pendingLine == null) return stream.readLine();
@@ -543,6 +557,10 @@ public class EmailParser implements AutoCloseable {
                 }
                 if (isBoundaryLine(line, boundary)) {
                     retainUnframed(unframed, depth);
+                    if (partCount.get() >= MAX_PARTS) {
+                        retainRemainder(bytes);
+                        return;
+                    }
                     MimeHeaders partHeaders = new MimeHeaders();
                     ByteArrayOutputStream raw = new ByteArrayOutputStream();
                     try {
@@ -594,11 +612,12 @@ public class EmailParser implements AutoCloseable {
         if (start > 0) content = java.util.Arrays.copyOfRange(content, start, content.length);
 
         log.debug("Retaining {} bytes of MIME content found outside any part", content.length);
-        if (depth >= MAX_NESTING_DEPTH) {
+        if (depth >= MAX_NESTING_DEPTH || partCount.get() >= MAX_PARTS) {
             unframedParts.add(storeOpaque(content));
             return;
         }
         try (EmailParser child = new EmailParser(new ByteArrayInputStream(content))) {
+            child.partCount = partCount;
             child.parse(false, depth + 1);
             adoptUnframed(child.detachParts());
             adoptUnframed(child.detachUnframedParts());
@@ -616,7 +635,24 @@ public class EmailParser implements AutoCloseable {
         }
     }
 
+    /**
+     * Keeps everything from the given line to the end of the input as one opaque part, once
+     * {@link #MAX_PARTS} is reached.
+     *
+     * @param first Line already read.
+     * @throws IOException If the content cannot be read or stored.
+     */
+    private void retainRemainder(byte[] first) throws IOException {
+        log.warn("MIME part limit of {} reached, retaining the remaining content as one opaque part", MAX_PARTS);
+        ByteArrayOutputStream remainder = new ByteArrayOutputStream();
+        remainder.write(first);
+        byte[] bytes;
+        while ((bytes = readLine()) != null) remainder.write(bytes);
+        parts.add(storeOpaque(remainder.toByteArray()));
+    }
+
     private FileMimePart storeOpaque(byte[] content) throws IOException {
+        partCount.incrementAndGet();
         File tempFile = File.createTempFile("mimepart-", ".tmp");
         try {
             try (FileOutputStream fos = new FileOutputStream(tempFile)) {
@@ -650,6 +686,7 @@ public class EmailParser implements AutoCloseable {
 
     private void parseEntity(MimeHeaders partHeaders, String enclosingBoundary, int depth,
                              boolean implicitMessage) throws IOException {
+        partCount.incrementAndGet();
         MimeHeader ct = partHeaders.get("Content-Type").orElseThrow();
         String type = ct.getCleanValue().toLowerCase(Locale.ROOT);
         String boundary = ct.getParameter("boundary");
@@ -676,9 +713,11 @@ public class EmailParser implements AutoCloseable {
             return;
         }
         parts.add(part);
-        if (message && enclosingBoundary != null && withinDepthLimit && part.getSize() > 0) {
+        if (message && enclosingBoundary != null && withinDepthLimit && part.getSize() > 0
+                && partCount.get() < MAX_PARTS) {
             FileMimePart container = (FileMimePart) part;
             try (EmailParser child = new EmailParser(new FileInputStream(container.getFile()))) {
+                child.partCount = partCount;
                 child.parse(false, depth + 1);
                 for (MimePart descendant : child.detachParts()) {
                     parts.add(descendant);

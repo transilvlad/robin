@@ -49,7 +49,9 @@ existing flattened descendants. The container retains the decoded enclosed messa
 including its original headers, and its own attachment/CID metadata. Account for
 these containers when matching parts by index or selecting files for scanning.
 Top-level encapsulated messages may remain opaque. Expansion is limited to ten
-nesting levels; deeper structures remain opaque.
+nesting levels; deeper structures remain opaque. A message yields at most 1000
+parts, counted across nested multiparts, enclosed messages and unframed content;
+the content after that limit is kept as one opaque file part instead of being parsed.
 
 Untyped roots and ordinary children default to `text/plain`; untyped direct
 `multipart/digest` children default to `message/rfc822`. Empty implicit trailing
