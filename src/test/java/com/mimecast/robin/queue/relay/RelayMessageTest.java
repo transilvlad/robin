@@ -260,4 +260,31 @@ class RelayMessageTest {
         assertEquals(before, queueFiles(), "no queue file may be left behind");
         assertEquals(1, source.getRefCount(), "every clone's reference must be released");
     }
+
+    @Test
+    void aChaosHeaderMakesTheQueueRefuseTheMessage() throws Exception {
+        enableInboundRelay();
+        Config.getServer().getRelay().getMap().put("disableRelayHeader", false);
+        Object chaosHeaders = Config.getServer().getMap().put("chaosHeaders", true);
+        try {
+            Path file = Files.createTempFile("relay-chaos-", ".eml");
+            Files.writeString(file, "X-Robin-Relay: other.example.com:2525\r\n"
+                    + "X-Robin-Chaos: PersistentQueue\r\n\r\nbody\r\n");
+            RefCountedFileMessageSource source = new RefCountedFileMessageSource(file);
+            Set<Path> before = queueFiles();
+
+            try (EmailParser parser = new EmailParser(new ByteArrayInputStream(
+                    Files.readString(file).getBytes(StandardCharsets.UTF_8))).parse()) {
+                RelayMessage relayMessage = new RelayMessage(inboundConnection(source, file), parser);
+                IOException e = assertThrows(IOException.class, relayMessage::relay);
+                assertEquals("Unable to enqueue item: refused by chaos header", e.getMessage());
+            }
+
+            assertEquals(0, queue.size(), "no relay of the message may be queued");
+            assertEquals(before, queueFiles(), "no queue file may be left behind");
+            assertEquals(1, source.getRefCount(), "every clone's reference must be released");
+        } finally {
+            Config.getServer().getMap().put("chaosHeaders", chaosHeaders);
+        }
+    }
 }

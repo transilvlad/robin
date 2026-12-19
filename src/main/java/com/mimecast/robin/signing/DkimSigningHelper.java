@@ -3,6 +3,8 @@ package com.mimecast.robin.signing;
 import com.mimecast.robin.config.server.RspamdConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
+import com.mimecast.robin.mime.headers.ChaosHeaders;
+import com.mimecast.robin.mime.headers.MimeHeader;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.config.server.RspamdConfig.DkimSigningConfig;
 import com.mimecast.robin.signing.DkimKeySource.SigningKey;
@@ -67,6 +69,19 @@ public final class DkimSigningHelper {
      *                     a key that is missing, unreadable or invalid only leaves its signature out.
      */
     public static void applyDkimSignaturesIfEnabled(RelaySession relaySession) throws IOException {
+        applyDkimSignaturesIfEnabled(relaySession, null);
+    }
+
+    /**
+     * Signs each envelope file in the session, as {@link #applyDkimSignaturesIfEnabled(RelaySession)} does,
+     * with the signer failing where a {@code DkimSigner} chaos header says.
+     *
+     * @param relaySession Session whose envelope files should be signed prior to enqueue.
+     * @param chaosHeaders Chaos headers of the message, or null when chaos headers are disabled.
+     * @throws IOException When the signing lookup or the signer fails, so the message is not queued unsigned;
+     *                     a key that is missing, unreadable or invalid only leaves its signature out.
+     */
+    public static void applyDkimSignaturesIfEnabled(RelaySession relaySession, ChaosHeaders chaosHeaders) throws IOException {
         RspamdConfig rspamdConfig = Config.getServer().getRspamd();
         RspamdConfig.DkimSigningConfig signingConfig = rspamdConfig.getDkimSigning();
         if (!signingConfig.isEnabled()) return;
@@ -133,6 +148,9 @@ public final class DkimSigningHelper {
                 }
                 Optional<String> sig;
                 try {
+                    if (isChaosFailed(chaosHeaders, domain)) {
+                        throw new IOException("Signer failed by chaos header");
+                    }
                     sig = signer.sign(emailBytes, domain, selector, privateKey);
                 } catch (IOException | RuntimeException e) {
                     DkimSigningMetrics.incrementFailure(domain, Reason.SIGNER_FAILED);
@@ -153,6 +171,27 @@ public final class DkimSigningHelper {
                 signedDomains.forEach(DkimSigningMetrics::incrementSigned);
             }
         }
+    }
+
+    /**
+     * Does a chaos header fail the signer for this signing domain.
+     *
+     * @param chaosHeaders Chaos headers of the message, or null.
+     * @param domain       Signing domain.
+     * @return Boolean.
+     */
+    private static boolean isChaosFailed(ChaosHeaders chaosHeaders, String domain) {
+        if (chaosHeaders == null) {
+            return false;
+        }
+        for (MimeHeader header : chaosHeaders.getByValue(ChaosHeaders.TARGET_DKIM_SIGNER)) {
+            String target = header.getParameter("domain");
+            if (target == null || target.equalsIgnoreCase(domain)) {
+                log.info("Chaos header failing the DKIM signer for domain={}", domain);
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

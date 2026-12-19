@@ -3,6 +3,7 @@ package com.mimecast.robin.storage;
 import com.mimecast.robin.config.server.RspamdConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.mime.EmailParser;
+import com.mimecast.robin.mime.headers.ChaosHeaders;
 import com.mimecast.robin.scanners.AuthenticationHeaders;
 import com.mimecast.robin.scanners.RspamdClient;
 import com.mimecast.robin.scanners.RspamdMessageMutations;
@@ -87,6 +88,9 @@ public class SpamStorageProcessor extends AbstractStorageProcessor {
             // Stream file-backed messages from disk; in-memory messages are posted directly.
             Map<String, Object> scanResult;
             try {
+                if (isChaosFailed(emailParser, ChaosHeaders.TARGET_RSPAMD_CLIENT)) {
+                    throw new UncheckedIOException(new IOException("Rspamd scan failed by chaos header"));
+                }
                 scanResult = envelope.hasMaterializedFile()
                         ? rspamdClient.scanFile(new File(envelope.getFile()))
                         : rspamdClient.scanBytes(envelope.readMessageBytes());

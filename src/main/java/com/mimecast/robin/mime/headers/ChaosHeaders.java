@@ -54,7 +54,32 @@ public class ChaosHeaders {
      * <p>Example: {@code X-Robin-Chaos: DovecotLmtp; recipient=pepper@example.com}
      */
     public static final String TARGET_DOVECOT_LMTP = "DovecotLmtp";
-    
+
+    /**
+     * Target for the relay queue refusing a message's relay sessions, as when its database is down.
+     * <p>The queue takes none of them, and the message is refused with a temporary failure.
+     * <p>Example: {@code X-Robin-Chaos: PersistentQueue}
+     */
+    public static final String TARGET_PERSISTENT_QUEUE = "PersistentQueue";
+
+    /**
+     * Target for a ClamAV scan that fails, as when ClamAV cannot be reached; its {@code onFailure} applies.
+     * <p>Example: {@code X-Robin-Chaos: ClamAVClient}
+     */
+    public static final String TARGET_CLAMAV_CLIENT = "ClamAVClient";
+
+    /**
+     * Target for an Rspamd scan that fails, as when Rspamd cannot be reached; its {@code onFailure} applies.
+     * <p>Example: {@code X-Robin-Chaos: RspamdClient}
+     */
+    public static final String TARGET_RSPAMD_CLIENT = "RspamdClient";
+
+    /**
+     * Target for Robin's DKIM signer failing for a signing domain, or every one without {@code domain}.
+     * <p>Example: {@code X-Robin-Chaos: DkimSigner; domain=example.com}
+     */
+    public static final String TARGET_DKIM_SIGNER = "DkimSigner";
+
     /**
      * List of chaos headers found in the email.
      */

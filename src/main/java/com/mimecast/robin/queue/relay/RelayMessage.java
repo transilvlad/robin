@@ -4,6 +4,7 @@ import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.mime.EmailParser;
+import com.mimecast.robin.mime.headers.ChaosHeaders;
 import com.mimecast.robin.mime.headers.MimeHeader;
 import com.mimecast.robin.mx.SessionRouting;
 import com.mimecast.robin.queue.QueueFiles;
@@ -139,6 +140,8 @@ public class RelayMessage {
                 acquired.add(sources);
             }
 
+            ChaosHeaders chaosHeaders = Config.getServer().isChaosHeaders() && parser != null ? new ChaosHeaders(parser) : null;
+
             // Relay sessions whose files are persisted, queued together once all are ready.
             List<RelaySession> relaySessions = new ArrayList<>();
             boolean handedToQueue = false;
@@ -164,7 +167,7 @@ public class RelayMessage {
 
                     // Apply DKIM signatures for outbound emails before delivery.
                     if (connection.getSession().isOutbound()) {
-                        DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession);
+                        DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession, chaosHeaders);
                     }
 
                     // Apply IP pool selection if configured.
@@ -176,6 +179,12 @@ public class RelayMessage {
                         relaySession.getSession().setBind(bindIp);
                         log.debug("IP pool bind: session={} pool={} ip={}", relaySession.getUID(), poolKey, bindIp);
                     }
+                }
+
+                // Chaos testing: refuse as a queue that cannot be reached does; the files are cleaned up below.
+                if (chaosHeaders != null && !chaosHeaders.getByValue(ChaosHeaders.TARGET_PERSISTENT_QUEUE).isEmpty()) {
+                    log.info("Chaos header refusing to queue relay sessions: {}", relaySessions.size());
+                    throw new IOException("Unable to enqueue item: refused by chaos header");
                 }
 
                 // Enqueue for relay delivery in one write, so the queue takes every relay session or none.

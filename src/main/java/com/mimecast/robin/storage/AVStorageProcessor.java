@@ -3,6 +3,7 @@ package com.mimecast.robin.storage;
 import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.mime.EmailParser;
+import com.mimecast.robin.mime.headers.ChaosHeaders;
 import com.mimecast.robin.mime.parts.FileMimePart;
 import com.mimecast.robin.mime.parts.MimePart;
 import com.mimecast.robin.scanners.ClamAVClient;
@@ -63,6 +64,10 @@ public class AVStorageProcessor extends AbstractStorageProcessor {
             var envelope = connection.getSession().getEnvelopes().getLast();
             Set<String> signatures = new LinkedHashSet<>();
             try {
+                if (isChaosFailed(emailParser, ChaosHeaders.TARGET_CLAMAV_CLIENT)) {
+                    throw new UncheckedIOException(new IOException("ClamAV scan failed by chaos header"));
+                }
+
                 // Scan the entire email with ClamAV, streaming to avoid buffering it in memory. The message is
                 // opened again for a second scan when ClamAV drops the first, as one that is restarted does.
                 boolean rawInfected = clamAVClient.isInfected(() -> {

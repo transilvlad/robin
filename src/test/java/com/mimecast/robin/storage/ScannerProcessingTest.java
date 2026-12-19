@@ -166,6 +166,31 @@ class ScannerProcessingTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"true,ClamAVClient", "false,RspamdClient"})
+    void chaosHeaderFailsTheScanAsAnOutageDoes(boolean antivirus, String target) throws Exception {
+        Config.getServer().getMap().put("chaosHeaders", true);
+        if (antivirus) {
+            Config.getServer().getClamAV().getMap().put("enabled", true);
+        } else {
+            Config.getServer().getRspamd().getMap().put("enabled", true);
+        }
+        ConnectionMock connection = new ConnectionMock(new StringBuilder(
+                "X-Robin-Chaos: " + target + "\r\n" + content("ordinary message") + ".\r\n"));
+        connection.setSocket(new Socket());
+        connection.getSession().addEnvelope(new MessageEnvelope().setMail("sender@example.test").addRcpt("tony@example.com"));
+        try {
+            assertFalse(new ServerData().process(connection, new Verb("DATA")));
+            assertEquals(0, downstreamCalls.get());
+            assertEquals(0, rspamd.getRequestCount(), "the scan fails before Rspamd is called");
+            assertEquals(1, connection.getOutput().lines()
+                    .filter(line -> line.startsWith("451 4.7.1 Message temporarily deferred because a scanner failed")).count());
+            assertEquals("failed", connection.getSession().getEnvelopes().getLast().getScanResults().getFirst().get("state"));
+        } finally {
+            connection.getSession().close();
+        }
+    }
+
     @Test
     void invalidRspamdResponseReturns451RatherThanAccepting() throws Exception {
         Config.getServer().getRspamd().getMap().put("enabled", true);

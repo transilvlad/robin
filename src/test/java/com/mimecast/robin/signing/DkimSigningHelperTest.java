@@ -2,6 +2,8 @@ package com.mimecast.robin.signing;
 
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.metrics.MetricsRegistry;
+import com.mimecast.robin.mime.EmailParser;
+import com.mimecast.robin.mime.headers.ChaosHeaders;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.scanners.DkimSigningLookup;
@@ -154,6 +156,35 @@ class DkimSigningHelperTest {
                     assertEquals(2.0, failures("example.com", "signer_failed"));
                     assertNull(metrics.find("robin.dkim.signed").counter());
                 });
+    }
+
+    @Test
+    void aChaosHeaderFailsTheSignerForItsDomain() throws Exception {
+        Path message = Files.writeString(directory.resolve("qeml-chaos-0.eml"), MESSAGE);
+        RelaySession relaySession = relaySession(message);
+        Files.writeString(directory.resolve("example.com.s1.key"), pem(rsaKey()));
+        Files.writeString(directory.resolve("other.example.s1.key"), pem(rsaKey()));
+
+        withSigning(Map.of("enabled", true, "backend", "native", "keyPath", directory + "/$domain.$selector.key"),
+                List.<String[]>of(new String[]{"example.com", "s1"}, new String[]{"other.example", "s1"}), () -> {
+                    IOException failed = assertThrows(IOException.class, () -> DkimSigningHelper.applyDkimSignaturesIfEnabled(
+                            relaySession, chaos("X-Robin-Chaos: DkimSigner; domain=other.example")));
+                    assertTrue(failed.getMessage().contains("domain=other.example"), failed.getMessage());
+                    assertEquals(MESSAGE, read(message), "Left unsigned, for its sender to retry");
+                    assertEquals(1.0, failures("other.example", "signer_failed"));
+
+                    // A chaos header for another domain, or another target, leaves the signer alone.
+                    DkimSigningHelper.applyDkimSignaturesIfEnabled(relaySession,
+                            chaos("X-Robin-Chaos: DkimSigner; domain=unrelated.example\r\nX-Robin-Chaos: ClamAVClient"));
+                    assertTrue(read(message).startsWith("DKIM-Signature:"), "Signed");
+                });
+    }
+
+    private static ChaosHeaders chaos(String headers) throws IOException {
+        try (EmailParser parser = new EmailParser(new java.io.ByteArrayInputStream(
+                (headers + "\r\n\r\nbody\r\n").getBytes(StandardCharsets.UTF_8))).parse(true)) {
+            return new ChaosHeaders(parser);
+        }
     }
 
     @Test

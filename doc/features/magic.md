@@ -162,3 +162,25 @@ X-Robin-Chaos: DovecotLmtp; recipient=happy@example.com
 ```
 
 This removes the recipient from inline LMTP delivery and sends it through the Dovecot `failureBehaviour` (retry queue or bounce), while other recipients are delivered normally. The `recipient` parameter is required. Queued retries skip the chaos check, so with `failureBehaviour: "retry"` the message is delivered when the queue retries it.
+
+**Simulate a relay queue that cannot be reached:**
+```
+X-Robin-Chaos: PersistentQueue
+```
+
+The relay queue refuses the message's relay sessions, as one whose database is down does. The message is refused with a temporary failure, so its sender retries it.
+
+**Simulate a scanner that cannot be reached:**
+```
+X-Robin-Chaos: ClamAVClient
+X-Robin-Chaos: RspamdClient
+```
+
+The scan fails before ClamAV or Rspamd is called, and the scanner's `onFailure` applies: by default the message is deferred with `451 4.7.1 Message temporarily deferred because a scanner failed`. The scanner must be enabled.
+
+**Simulate a DKIM signer that fails:**
+```
+X-Robin-Chaos: DkimSigner; domain=example.com
+```
+
+Robin's own DKIM signer fails for that signing domain, or for every one without `domain`, so the message is not queued unsigned and is refused with a temporary failure. It applies only where Robin signs: `dkimSigning` enabled and a key found for the sender domain.

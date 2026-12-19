@@ -1,7 +1,10 @@
 package com.mimecast.robin.storage;
 
+import com.mimecast.robin.main.Config;
 import com.mimecast.robin.mime.EmailParser;
+import com.mimecast.robin.mime.headers.ChaosHeaders;
 import com.mimecast.robin.smtp.connection.Connection;
+import org.apache.logging.log4j.LogManager;
 
 import java.io.IOException;
 
@@ -52,4 +55,20 @@ public abstract class AbstractStorageProcessor implements StorageProcessor {
      * @throws IOException On I/O error.
      */
     protected abstract boolean processInternal(Connection connection, EmailParser emailParser) throws IOException;
+
+    /**
+     * Does a chaos header make the service this processor calls fail, as one that cannot be reached does.
+     *
+     * @param emailParser EmailParser instance or null.
+     * @param target      Chaos header target naming the service's client, such as {@code ClamAVClient}.
+     * @return Boolean.
+     */
+    protected boolean isChaosFailed(EmailParser emailParser, String target) {
+        if (!Config.getServer().isChaosHeaders() || emailParser == null
+                || new ChaosHeaders(emailParser).getByValue(target).isEmpty()) {
+            return false;
+        }
+        LogManager.getLogger(getClass()).info("Chaos header failing {}", target);
+        return true;
+    }
 }

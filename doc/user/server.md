@@ -937,6 +937,15 @@ This simulates a storage failure for the specified recipient with exit code `1` 
 
 The named recipient is removed from inline LMTP delivery and sent through `failureBehaviour` (retry queue or bounce), while the other recipients are delivered normally. The client still receives 250. Queued retries are delivered over LMTP without the chaos check, so the message arrives once the queue retries it. The `recipient` parameter is required.
 
+**Simulate a relay queue, scanner or DKIM signer that fails:**
+
+    X-Robin-Chaos: PersistentQueue
+    X-Robin-Chaos: ClamAVClient
+    X-Robin-Chaos: RspamdClient
+    X-Robin-Chaos: DkimSigner; domain=example.com
+
+The queue refuses the message's relay sessions; the scan fails before the scanner is called, and its `onFailure` applies; Robin's DKIM signer fails for the domain. Each refuses the message with a temporary failure by default.
+
 **Test multiple scenarios:**
 
     X-Robin-Chaos: LocalStorageClient; processor=AVStorageProcessor; return=true
