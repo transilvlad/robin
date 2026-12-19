@@ -145,4 +145,48 @@ class QueuePayloadCodecTest {
         assertFalse(encoded.contains("private-magic-secret"));
         assertFalse(encoded.contains("private-query-secret"));
     }
+
+    @Test
+    void payloadsOfRobinsClassesAndTheJdksValuesAreRead() throws Exception {
+        MessageEnvelope envelope = new MessageEnvelope().setMail("sender@example.com").setFile("/tmp/store/queue/a.eml");
+        envelope.setRcpts(new ArrayList<>(List.of("a@example.com", "b@example.com")));
+        envelope.addScanResult(Map.of("scanner", "rspamd", "score", 4.5, "symbols",
+                List.of(Map.of("name", "BAYES_HAM", "score", new java.math.BigDecimal("-3.0"))),
+                "checked", java.time.Instant.ofEpochSecond(1000), "seen", new java.util.concurrent.ConcurrentHashMap<>(Map.of("a", 1L))));
+        Session session = new Session().setUID("session-1").setMx(List.of("example.com"));
+        session.addEnvelope(envelope);
+        session.getSessionTransactionList().addTransaction("SMTP", "220 mx.example.com ESMTP", false);
+        RelaySession relaySession = new RelaySession(session).setProtocol("mx");
+
+        RelaySession compact = QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(relaySession));
+        assertEquals(4.5, compact.getSession().getEnvelopes().getFirst().getScanResults().getFirst().get("score"));
+
+        // Written by earlier versions as the whole object.
+        var bytes = new java.io.ByteArrayOutputStream();
+        bytes.write(0);
+        try (var output = new java.io.ObjectOutputStream(bytes)) {
+            output.writeObject(relaySession);
+        }
+        RelaySession legacy = QueuePayloadCodec.deserialize(bytes.toByteArray());
+        assertEquals(List.of("a@example.com", "b@example.com"), legacy.getSession().getEnvelopes().getFirst().getRcpts());
+        assertEquals("session-1", legacy.getSession().getUID());
+    }
+
+    @Test
+    void payloadsHoldingOtherClassesAreNotRead() {
+        // A class Robin never queues, standing in for one whose reading runs code.
+        java.io.File foreign = new java.io.File("/etc/passwd");
+        var error = org.junit.jupiter.api.Assertions.assertThrows(QueuePayloadException.class,
+                () -> QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(new ArrayList<>(List.of(foreign)))));
+        assertTrue(error.getCause() instanceof java.io.InvalidClassException, String.valueOf(error.getCause()));
+
+        MessageEnvelope envelope = new MessageEnvelope().setMail("sender@example.com");
+        envelope.addScanResult(Map.of("file", foreign));
+        Session session = new Session().setUID("session-2");
+        session.addEnvelope(envelope);
+        byte[] payload = QueuePayloadCodec.serialize(new RelaySession(session));
+        error = org.junit.jupiter.api.Assertions.assertThrows(QueuePayloadException.class,
+                () -> QueuePayloadCodec.deserialize(payload));
+        assertTrue(error.getCause() instanceof java.io.InvalidClassException, String.valueOf(error.getCause()));
+    }
 }

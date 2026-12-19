@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
@@ -25,6 +26,14 @@ import java.util.Map;
 final class QueuePayloadCodec {
     private static final byte JAVA_OBJECT_FORMAT = 0;
     private static final byte RELAY_SESSION_FORMAT_V1 = 1;
+
+    /**
+     * Classes a queue payload may hold: Robin's own, and the JDK's values and collections they hold.
+     * <p>Anyone who can write the queue's database, shared by every node, could otherwise have
+     * any class on the class path built as it is read, which some classes turn into running code.
+     */
+    static final ObjectInputFilter PAYLOAD_FILTER = ObjectInputFilter.Config.createFilter("maxdepth=64;maxrefs=1000000;"
+            + "com.mimecast.robin.**;java.lang.*;java.util.**;java.time.*;java.math.*;!*");
 
     private QueuePayloadCodec() {
     }
@@ -109,6 +118,7 @@ final class QueuePayloadCodec {
 
     private static Object deserializeJavaPayload(DataInputStream input) throws IOException, ClassNotFoundException {
         try (ObjectInputStream objectInput = new ObjectInputStream(input)) {
+            objectInput.setObjectInputFilter(PAYLOAD_FILTER);
             Object payload = objectInput.readObject();
             if (payload instanceof RelaySession relaySession && relaySession.getSession() != null) {
                 Session session = relaySession.getSession();
@@ -327,6 +337,7 @@ final class QueuePayloadCodec {
 
         byte[] bytes = input.readNBytes(length);
         try (ObjectInputStream objectInput = new ObjectInputStream(new ByteArrayInputStream(bytes))) {
+            objectInput.setObjectInputFilter(PAYLOAD_FILTER);
             return objectInput.readObject();
         }
     }

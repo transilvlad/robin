@@ -1,5 +1,9 @@
 package com.mimecast.robin.queue;
 
+import com.google.gson.Gson;
+import com.mimecast.robin.config.assertion.AssertConfig;
+import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -12,8 +16,11 @@ import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -121,6 +128,85 @@ class MapDBQueueDatabaseIntegrityTest {
                     database.existingUIDs(List.of("ready", "claimed", "dead", "absent")));
         } finally {
             database.close();
+        }
+    }
+
+    @Test
+    void storedItemsAreReadThroughThePayloadFilter() {
+        File queueFile = tempDir.resolve("filtered.db").toFile();
+        MapDBQueueDatabase<Deep> database = new MapDBQueueDatabase<>(queueFile, 1);
+        database.initialize();
+        try {
+            database.enqueue(QueueItem.restore("shallow", 100, Deep.nested(3)).readyAt(1));
+        } finally {
+            database.close();
+        }
+        MapDBQueueDatabase<Deep> reopened = new MapDBQueueDatabase<>(queueFile, 1);
+        reopened.initialize();
+        try {
+            assertTrue(reopened.getByUID("shallow").getPayload().next.next.last, "Items within the limits are read");
+
+            // Nested past the filter's depth, standing in for a payload the filter refuses.
+            reopened.enqueue(QueueItem.restore("deep", 100, Deep.nested(100)).readyAt(1));
+            Deep.read.set(0);
+            assertThrows(QueuePayloadException.class, () -> reopened.getByUID("deep"));
+            assertEquals(0, Deep.read.get(), "The refused part is not read from the queue file");
+        } finally {
+            reopened.close();
+        }
+    }
+
+    @Test
+    void aRelaySessionAsDeliveryLeavesItIsReadThroughTheFilter() {
+        File queueFile = tempDir.resolve("relay.db").toFile();
+        Map<String, Object> parsed = new Gson().fromJson("{\"mime\": {\"headers\": [[\"X-Test\", \"1\"]]}, \"size\": 2}", Map.class);
+        Session session = new Session().setUID("relay-1").setMx(List.of("example.net"));
+        session.putMagic("robinUid", "relay-1");
+        session.putMagic("config", parsed);
+        session.saveResults("query", List.of(Map.of("answer", 42L)));
+        session.addEnvelope(new MessageEnvelope().setMail("author@example.com")
+                .setRcpts(new ArrayList<>(List.of("one@example.net"))).setAssertions(new AssertConfig(parsed)));
+        session.getSessionTransactionList().addTransaction("MAIL", "451 4.3.0 Busy", true);
+        RelaySession relay = new RelaySession(session).setProtocol("esmtp");
+
+        MapDBQueueDatabase<RelaySession> database = new MapDBQueueDatabase<>(queueFile, 1);
+        database.initialize();
+        try {
+            database.enqueue(QueueItem.restore("relay-1", 100, relay).readyAt(1));
+        } finally {
+            database.close();
+        }
+        MapDBQueueDatabase<RelaySession> reopened = new MapDBQueueDatabase<>(queueFile, 1);
+        reopened.initialize();
+        try {
+            RelaySession read = reopened.getByUID("relay-1").getPayload();
+            assertEquals("one@example.net", read.getSession().getEnvelopes().getFirst().getRcpts().getFirst());
+            assertEquals("esmtp", read.getProtocol());
+            assertEquals(2.0, read.getSession().getEnvelopes().getFirst().getAssertions().getMap().get("size"));
+        } finally {
+            reopened.close();
+        }
+    }
+
+    private static class Deep implements Serializable {
+        static final AtomicInteger read = new AtomicInteger();
+        Deep next;
+        boolean last;
+
+        static Deep nested(int count) {
+            Deep head = new Deep();
+            head.last = true;
+            for (int i = 1; i < count; i++) {
+                Deep outer = new Deep();
+                outer.next = head;
+                head = outer;
+            }
+            return head;
+        }
+
+        private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
+            in.defaultReadObject();
+            if (last) read.incrementAndGet();
         }
     }
 

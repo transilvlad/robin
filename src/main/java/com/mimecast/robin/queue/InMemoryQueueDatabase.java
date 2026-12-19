@@ -1,5 +1,8 @@
 package com.mimecast.robin.queue;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -20,6 +23,7 @@ import java.util.UUID;
  * @param <T> payload type
  */
 public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatabase<T> {
+    private static final Logger log = LogManager.getLogger(InMemoryQueueDatabase.class);
 
     private final Map<String, QueueItem<T>> items = new LinkedHashMap<>();
     private final NavigableMap<IndexKey, String> createdIndex = new TreeMap<>();
@@ -110,6 +114,7 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
 
         // Due keys are read one at a time, so a claim reads as many as it takes, not every due one.
         Iterator<String> due = readyIndex.headMap(indexKey(nowEpochSeconds, Long.MAX_VALUE, "￿"), true).values().iterator();
+        List<QueueItem<T>> setAside = new ArrayList<>();
         while (claimed.size() < limit && due.hasNext()) {
             String uid = due.next();
             due.remove();
@@ -117,10 +122,25 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
             if (item == null || item.getState() != QueueItemState.READY) {
                 continue;
             }
+            QueueItem<T> copy;
+            try {
+                copy = copyItem(item);
+            } catch (QueuePayloadException e) {
+                // Set aside, as the other backends do, so it does not fail the claims of the items due with it.
+                log.error("Queue item {} is set aside for {}s, as its payload cannot be read: {}",
+                        uid, UNREADABLE_RETRY_SECONDS, e.getMessage());
+                item.setNextAttemptAtEpochSeconds(nowEpochSeconds + UNREADABLE_RETRY_SECONDS);
+                item.setUpdatedAtEpochSeconds(nowEpochSeconds);
+                item.setLastError("Queue payload cannot be read: " + e.getMessage());
+                setAside.add(item);
+                continue;
+            }
             item.claim(consumerId, claimUntilEpochSeconds);
+            copy.claim(consumerId, claimUntilEpochSeconds).setUpdatedAtEpochSeconds(item.getUpdatedAtEpochSeconds());
             claimedIndex.put(indexKey(item.getClaimedUntilEpochSeconds(), item.getCreatedAtEpochSeconds(), uid), uid);
-            claimed.add(copyItem(item).holdClaim());
+            claimed.add(copy.holdClaim());
         }
+        setAside.forEach(this::upsert);
         return claimed;
     }
 
@@ -223,7 +243,7 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
         int safeLimit = Math.max(0, limit);
         int end = Math.min(all.size(), safeOffset + safeLimit);
         List<QueueItem<T>> slice = safeOffset >= all.size() ? List.of() : new ArrayList<>(all.subList(safeOffset, end));
-        return new QueuePage<>(all.size(), slice.stream().map(this::copyItem).toList());
+        return new QueuePage<>(all.size(), slice.stream().map(this::listedCopy).toList());
     }
 
     @Override
@@ -321,7 +341,22 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
         }
         @SuppressWarnings("unchecked")
         T payloadCopy = (T) QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(item.getPayload()));
-        QueueItem<T> copy = QueueItem.restore(item.getUid(), item.getCreatedAtEpochSeconds(), payloadCopy);
+        return copyFields(item, QueueItem.restore(item.getUid(), item.getCreatedAtEpochSeconds(), payloadCopy));
+    }
+
+    /**
+     * Copies an item to list, without its payload when that cannot be read, as the other backends list it.
+     */
+    private QueueItem<T> listedCopy(QueueItem<T> item) {
+        try {
+            return copyItem(item);
+        } catch (QueuePayloadException e) {
+            log.warn("Queue item {} listed without its payload, which cannot be read: {}", item.getUid(), e.getMessage());
+            return copyFields(item, QueueItem.unreadable(item.getUid(), item.getCreatedAtEpochSeconds()));
+        }
+    }
+
+    private QueueItem<T> copyFields(QueueItem<T> item, QueueItem<T> copy) {
         copy.setState(item.getState());
         copy.setUpdatedAtEpochSeconds(item.getUpdatedAtEpochSeconds());
         copy.setNextAttemptAtEpochSeconds(item.getNextAttemptAtEpochSeconds());

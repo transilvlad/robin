@@ -5,11 +5,15 @@ import org.apache.logging.log4j.Logger;
 import org.mapdb.Atomic;
 import org.mapdb.BTreeMap;
 import org.mapdb.DB;
+import org.mapdb.DataInput2;
 import org.mapdb.DBMaker;
 import org.mapdb.Serializer;
 import org.mapdb.serializer.SerializerJava;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectStreamClass;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -73,7 +77,7 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
                 this.db = dbMaker.fileMmapEnableIfSupported().transactionEnable().make();
             }
 
-            SerializerJava serializer = new SerializerJava();
+            SerializerJava serializer = new FilteredSerializer();
             this.items = (BTreeMap<String, QueueItem<T>>) db.treeMap("queue_items", Serializer.STRING, serializer).createOrOpen();
             this.createdIndex = db.treeMap("queue_created_index", Serializer.STRING, Serializer.STRING).createOrOpen();
             this.readyIndex = db.treeMap("queue_ready_index", Serializer.STRING, Serializer.STRING).createOrOpen();
@@ -590,5 +594,42 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
     private static long parseEpoch(String key) {
         int end = key.indexOf('|');
         return end < 0 ? 0L : Long.parseLong(key.substring(0, end));
+    }
+
+    /**
+     * Reads stored items, and the B-tree nodes that hold them, only as far as
+     * {@link QueuePayloadCodec#PAYLOAD_FILTER} allows, as the other backends read their payloads;
+     * an item it refuses then cannot be read, as one whose class changed cannot.
+     */
+    private static class FilteredSerializer extends SerializerJava {
+
+        @Override
+        public Object deserialize(DataInput2 in, int available) throws IOException {
+            return read(in);
+        }
+
+        @Override
+        public Object[] valueArrayDeserialize(DataInput2 in, int size) throws IOException {
+            return (Object[]) read(in);
+        }
+
+        private Object read(DataInput2 in) throws IOException {
+            ObjectInputStream input = new ObjectInputStream(new DataInput2.DataInputToStream(in)) {
+                @Override
+                protected Class<?> resolveClass(ObjectStreamClass desc) throws IOException, ClassNotFoundException {
+                    try {
+                        return Class.forName(desc.getName(), false, classLoader);
+                    } catch (ClassNotFoundException e) {
+                        return super.resolveClass(desc);
+                    }
+                }
+            };
+            input.setObjectInputFilter(QueuePayloadCodec.PAYLOAD_FILTER);
+            try {
+                return input.readObject();
+            } catch (ClassNotFoundException e) {
+                throw new IOException(e);
+            }
+        }
     }
 }
