@@ -113,51 +113,53 @@ public class ImapExternalClient extends MatchExternalClient {
             log.warn("Both 'delete' and 'purge' are set; 'purge' takes precedence");
         }
 
-        ImapClient imapClient = getClient();
-        Message verifiedMessage = null;
+        // Closed at the end, so the connection is not left to the server to time out.
+        try (ImapClient imapClient = getClient()) {
+            Message verifiedMessage = null;
 
-        long delay = config.getWait() > 0 ? config.getWait() * 1000L : 0L;
-        for (int count = 0; count < config.getRetry(); count++) {
-            Sleep.nap((int) delay);
-            delay = config.getDelay() * 1000L; // Retry delay.
+            long delay = config.getWait() > 0 ? config.getWait() * 1000L : 0L;
+            for (int count = 0; count < config.getRetry(); count++) {
+                Sleep.nap((int) delay);
+                delay = config.getDelay() * 1000L; // Retry delay.
 
-            Message message = byMessageId
-                    ? imapClient.fetchEmailByMessageId(messageId)
-                    : imapClient.fetchEmailByHeader(findBy, messageId);
-            if (absent) {
-                if (message != null) {
-                    fail("IMAP email found when expected absent: " + messageId);
-                    return;
+                Message message = byMessageId
+                        ? imapClient.fetchEmailByMessageId(messageId)
+                        : imapClient.fetchEmailByHeader(findBy, messageId);
+                if (absent) {
+                    if (message != null) {
+                        fail("IMAP email found when expected absent: " + messageId);
+                        return;
+                    }
+                } else if (verifyMessage(message, imapClient)) {
+                    verifiedMessage = message;
+                    log.info("AssertExternal IMAP fetch verify success");
+                    break;
                 }
-            } else if (verifyMessage(message, imapClient)) {
-                verifiedMessage = message;
-                log.info("AssertExternal IMAP fetch verify success");
-                break;
+
+                log.info("AssertExternal IMAP fetch verify {}", (count < config.getRetry() - 1 ? "failure" : "attempts spent"));
             }
 
-            log.info("AssertExternal IMAP fetch verify {}", (count < config.getRetry() - 1 ? "failure" : "attempts spent"));
-        }
+            if (absent) {
+                log.info("AssertExternal IMAP verify absent success");
+                return;
+            }
 
-        if (absent) {
-            log.info("AssertExternal IMAP verify absent success");
-            return;
-        }
+            if (verifiedMessage == null) {
+                fail("IMAP email verification failed: " + lastFailure);
+                return;
+            }
 
-        if (verifiedMessage == null) {
-            fail("IMAP email verification failed: " + lastFailure);
-            return;
-        }
-
-        // Cleanup on success only.
-        if (purgeAfter) {
-            int purged = imapClient.purgeFolder();
-            log.info("AssertExternal IMAP purged {} message(s) from folder", purged);
-        } else if (deleteAfter) {
-            boolean deleted = imapClient.deleteMessage(verifiedMessage);
-            if (deleted) {
-                log.info("AssertExternal IMAP deleted verified message");
-            } else {
-                log.warn("AssertExternal IMAP failed to delete verified message");
+            // Cleanup on success only.
+            if (purgeAfter) {
+                int purged = imapClient.purgeFolder();
+                log.info("AssertExternal IMAP purged {} message(s) from folder", purged);
+            } else if (deleteAfter) {
+                boolean deleted = imapClient.deleteMessage(verifiedMessage);
+                if (deleted) {
+                    log.info("AssertExternal IMAP deleted verified message");
+                } else {
+                    log.warn("AssertExternal IMAP failed to delete verified message");
+                }
             }
         }
     }

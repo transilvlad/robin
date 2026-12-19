@@ -114,25 +114,12 @@ public class ImapClient implements AutoCloseable {
      * @return List of Messages (possibly empty). Never returns null.
      */
     public List<Message> fetchEmails() {
-        Properties props = buildProperties();
-        Session session = Session.getInstance(props);
         List<Message> empty = Collections.emptyList();
         try {
-            // Use protocol from properties (imap or imaps).
-            String protocol = props.getProperty("mail.store.protocol", "imap");
-            store = session.getStore(protocol);
-            store.connect(host, username, password);
-
-            mailbox = store.getFolder(folder);
-            if (mailbox == null) {
-                log.error("Folder '{}' not found on host {}", folder, host);
+            if (!open(buildProperties())) {
+                log.error("Folder '{}' not found or does not exist on host {}", folder, host);
                 return empty;
             }
-            if (!mailbox.exists()) {
-                log.error("Folder '{}' does not exist", folder);
-                return empty;
-            }
-            mailbox.open(Folder.READ_ONLY);
 
             Message[] msgs = mailbox.getMessages();
             if (msgs == null || msgs.length == 0) {
@@ -154,13 +141,8 @@ public class ImapClient implements AutoCloseable {
                         Properties retryProps = buildProperties();
                         retryProps.put("mail.imap.starttls.enable", "true");
                         retryProps.put("mail.store.protocol", "imap");
-                        Session retrySession = Session.getInstance(retryProps);
-                        Store retryStore = retrySession.getStore("imap");
-                        retryStore.connect(host, username, password);
-                        Folder retryMailbox = retryStore.getFolder(folder);
-                        if (retryMailbox != null && retryMailbox.exists()) {
-                            retryMailbox.open(Folder.READ_ONLY);
-                            Message[] msgs = retryMailbox.getMessages();
+                        if (open(retryProps)) {
+                            Message[] msgs = mailbox.getMessages();
                             return msgs == null ? new ArrayList<>() : Arrays.asList(msgs);
                         }
                     } catch (Exception re) {
@@ -198,20 +180,11 @@ public class ImapClient implements AutoCloseable {
      */
     public Message searchByHeader(String header, String messageId) {
         log.debug("Searching for {} using IMAP SEARCH: {}", header, messageId);
-        Properties props = buildProperties();
-        Session session = Session.getInstance(props);
-
         try {
-            String protocol = props.getProperty("mail.store.protocol", "imap");
-            store = session.getStore(protocol);
-            store.connect(host, username, password);
-
-            mailbox = store.getFolder(folder);
-            if (mailbox == null || !mailbox.exists()) {
+            if (!open(buildProperties())) {
                 log.error("Folder '{}' not found or does not exist on host {}", folder, host);
                 return null;
             }
-            mailbox.open(Folder.READ_ONLY);
 
             // Use IMAP SEARCH with the header.
             String searchId = messageId.startsWith("<") ? messageId : "<" + messageId + ">";
@@ -499,8 +472,30 @@ public class ImapClient implements AutoCloseable {
     public record PartDescriptor(Map<String, String> headers, String body, Map<String, String> hashes, long size) {
     }
 
+    /**
+     * Connects and opens the folder read-only, closing first the connection an earlier call left open,
+     * so a client that polls a mailbox holds one connection rather than one per call.
+     * <p>Messages an earlier call returned can no longer be read once a later call connects.
+     *
+     * @param props Connection properties.
+     * @return Whether the folder exists and was opened.
+     * @throws MessagingException Unable to connect or open the folder.
+     */
+    private boolean open(Properties props) throws MessagingException {
+        close();
+        store = Session.getInstance(props).getStore(props.getProperty("mail.store.protocol", "imap"));
+        store.connect(host, username, password);
+
+        mailbox = store.getFolder(folder);
+        if (mailbox == null || !mailbox.exists()) {
+            return false;
+        }
+        mailbox.open(Folder.READ_ONLY);
+        return true;
+    }
+
     @Override
-    public void close() throws Exception {
+    public void close() {
         try {
             // Defensive null checks and ensure resources are only closed when opened.
             if (mailbox != null && mailbox.isOpen()) {
