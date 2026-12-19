@@ -12,6 +12,7 @@ import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,16 +40,19 @@ public class ClientSendHandler implements ApiHandler {
 
     private final HttpEndpoint endpoint;
     private final HttpAuth auth;
+    private final Path caseFilesPath;
 
     /**
      * Constructs a new ClientSendHandler.
      *
-     * @param endpoint The parent HTTP endpoint for response utilities.
-     * @param auth     The authentication handler.
+     * @param endpoint      The parent HTTP endpoint for response utilities.
+     * @param auth          The authentication handler.
+     * @param caseFilesPath Directory JSON cases may read local files from, or null to allow none.
      */
-    public ClientSendHandler(HttpEndpoint endpoint, HttpAuth auth) {
+    public ClientSendHandler(HttpEndpoint endpoint, HttpAuth auth, Path caseFilesPath) {
         this.endpoint = endpoint;
         this.auth = auth;
+        this.caseFilesPath = caseFilesPath;
     }
 
     @Override
@@ -104,6 +108,9 @@ public class ClientSendHandler implements ApiHandler {
         if (map == null || map.isEmpty()) {
             log.error("{} invalid JSON body", PATH);
             endpoint.sendText(exchange, 400, "Invalid JSON body");
+            return;
+        }
+        if (CaseFiles.refused(endpoint, exchange, map, caseFilesPath)) {
             return;
         }
 

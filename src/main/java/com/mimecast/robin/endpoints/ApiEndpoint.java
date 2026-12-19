@@ -8,6 +8,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 
 /**
  * API endpoint for case submission and queue management.
@@ -54,9 +56,14 @@ public class ApiEndpoint extends HttpEndpoint {
         String storagePathOverride = (configuredStoragePath == null || configuredStoragePath.isBlank())
                 ? null : configuredStoragePath;
 
+        // Directory JSON cases may read local files from; none when not configured.
+        String configuredCaseFiles = config.getStringProperty("caseFilesPath");
+        Path caseFilesPath = configuredCaseFiles == null || configuredCaseFiles.isBlank()
+                ? null : Paths.get(configuredCaseFiles);
+
         // Create handlers.
-        ClientSendHandler clientSendHandler = new ClientSendHandler(this, auth);
-        ClientQueueHandler clientQueueHandler = new ClientQueueHandler(this, auth);
+        ClientSendHandler clientSendHandler = new ClientSendHandler(this, auth, caseFilesPath);
+        ClientQueueHandler clientQueueHandler = new ClientQueueHandler(this, auth, caseFilesPath);
         QueueOperationsHandler queueHandler = new QueueOperationsHandler(this, auth);
         LoginThrottle loginThrottle = new LoginThrottle(LoginThrottle.Settings.from(config));
         UsersHandler usersHandler = new UsersHandler(this, auth, loginThrottle);

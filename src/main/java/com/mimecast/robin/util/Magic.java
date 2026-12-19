@@ -105,6 +105,16 @@ public class Magic {
     }
 
     /**
+     * Checks if a string has a magic variable, with or without a function, that magic replace would replace.
+     *
+     * @param string String to check.
+     * @return Boolean.
+     */
+    public static boolean hasMagicVariable(String string) {
+        return magicVariablePattern.matcher(string).find();
+    }
+
+    /**
      * Session magic replace with optional null string.
      *
      * @param magicString Magic string.

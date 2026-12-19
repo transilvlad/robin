@@ -238,7 +238,12 @@
     queue: 64,
 
     // Largest request body accepted in bytes (default: 26214400, 25 MiB); larger ones are answered with 413.
-    maxRequestBytes: 26214400
+    maxRequestBytes: 26214400,
+
+    // Directory JSON cases sent to /client/send and /client/queue may read message and attachment files from.
+    // Blank (default): such cases may name no local file; send the message inline (subject and message) or upload it.
+    // Only trusted users should be able to write under it, as links there are followed when files are read.
+    caseFilesPath: ""
   },
 
   // RBL (Realtime Blackhole List) configuration.

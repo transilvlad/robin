@@ -348,7 +348,10 @@ Make use of magic to load secrets, see [Secrets, magic and Local Secrets File](s
       "127.0.0.1",
       "::1",
       "192.168.1.0/24"
-    ]
+    ],
+
+    // Directory JSON cases may read message and attachment files from; blank (default) allows none
+    caseFilesPath: ""
   }
 }
 ```
@@ -407,10 +410,15 @@ Endpoints
     - **Content-Type**: `text/html; charset=utf-8`
 
 - **`POST /client/send`** — Executes a client case and returns the final SMTP session as JSON.
-  - Accepts either:
-    - A query parameter `path` with an absolute/relative path to a JSON/JSON5 case file, e.g. `?path=src/test/resources/case.json5`
-    - A raw JSON/JSON5 payload in the request body describing the case
-  - For body mode, set `Content-Type: application/json`
+  - Accepts a JSON/JSON5 payload in the request body describing the case; set `Content-Type: application/json`
+  - A case may name local files (envelope `file` or `folder`, MIME part `file`, PDF `image` or `folder`, request
+    `path`, `config` or `files`) only under the API's `caseFilesPath`, and those paths may not use magic or `..`. With no
+    `caseFilesPath` configured, the default, a case naming a local file is refused with `400`: send the message
+    inline (`subject` and `message`) or as a raw upload. Robin reads such files as its own user, so a caller could
+    otherwise make it read and send any file it can read. Paths are checked when the case arrives: `/client/send`
+    reads the files while the request runs, and `/client/queue` builds MIME messages and copies message files into
+    the queue folder before it answers, so delivery never reads a case path. Let only trusted users write under
+    `caseFilesPath`: one who swaps a link there between the check and the read could point Robin outside it.
   - Response: `application/json; charset=utf-8`
   - The JSON returned is the serialized Session filtered to exclude:
     - `Session.magic`
@@ -563,20 +571,6 @@ counts are shared by every node.
 
 Examples
 --------
-
-- Execute from a case file path:
-  - Bash/Linux/macOS:
-    ```
-    curl -X POST "http://localhost:8090/client/send?path=/home/user/cases/sample.json5"
-    ```
-  - Windows CMD:
-    ```
-    curl -X POST "http://localhost:8090/client/send?path=D:/work/robin/src/test/resources/case.json5"
-    ```
-  - PowerShell:
-    ```powershell
-    Invoke-RestMethod -Method Post -Uri 'http://localhost:8090/client/send?path=D:/work/robin/src/test/resources/case.json5'
-    ```
 
 - Execute from a JSON body (minimal example):
   - Bash/Linux/macOS:

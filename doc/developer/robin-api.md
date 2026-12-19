@@ -78,11 +78,13 @@ Sends a message immediately via SMTP and returns the session result.
 
 Body (JSON/JSON5):
 - Full case definition with envelopes, routing, etc.
+- Local files (envelope `file`, MIME part `file` and the like) may be named only under the API's `caseFilesPath`;
+  with none configured, the default, such a case is refused with `400`. Send the message inline or as a raw upload.
 
 ```bash
 curl -s -X POST \
   -H "Content-Type: application/json" \
-  -d '{"envelopes":[{"mail":"tony@example.com","rcpt":["pepper@example.com"],"file":"message.eml"}]}' \
+  -d '{"envelopes":[{"mail":"tony@example.com","rcpt":["pepper@example.com"],"subject":"Hello","message":"Hello Pepper."}]}' \
   http://localhost:8090/client/send
 ```
 

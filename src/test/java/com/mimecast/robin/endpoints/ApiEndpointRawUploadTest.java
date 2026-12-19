@@ -94,6 +94,22 @@ class ApiEndpointRawUploadTest {
     }
 
     @Test
+    void aJsonCaseNamingALocalFileIsRefused() throws Exception {
+        String body = "{\"envelopes\":[{\"mail\":\"tony@example.com\",\"rcpt\":[\"pepper@example.com\"],"
+                + "\"file\":\"src/test/resources/cfg/users.json5\"}]}";
+        for (String path : new String[]{"/client/queue", "/client/send"}) {
+            HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + path))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(400, response.statusCode(), path);
+            assertTrue(response.body().contains("may not name local files"), response.body());
+        }
+    }
+
+    @Test
     void uploadsStoredAtTheSameMomentUnderOneNameEachKeepTheirOwnMessage() throws Exception {
         int uploads = 16;
         ExecutorService pool = Executors.newFixedThreadPool(uploads);
