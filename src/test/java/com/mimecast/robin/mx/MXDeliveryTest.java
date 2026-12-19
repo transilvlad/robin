@@ -1,5 +1,6 @@
 package com.mimecast.robin.mx;
 
+import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.mx.assets.SimpleDnsRecord;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.security.SecureMxRecord;
@@ -8,7 +9,10 @@ import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.smtp.transaction.EnvelopeTransactionList;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -67,6 +71,43 @@ class MXDeliveryTest {
         assertEquals(1, attempts.get());
         assertEquals(1, queued.getSessionTransactionList().getEnvelopes().size());
         assertEquals(List.of("destination.invalid"), queued.getMx());
+    }
+
+    @Test
+    void hostsPastTheCandidateLimitAreNotResolved() {
+        List<SecureMxRecord> records = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            records.add(new SecureMxRecord(new SimpleDnsRecord("mx" + i + ".test", 10 + i),
+                    SecurityPolicy.opportunistic("mx" + i + ".test")));
+        }
+        MXResolver resolver = new MXResolver() {
+            @Override
+            public List<SecureMxRecord> resolveDeliveryMx(String domain) {
+                return records;
+            }
+        };
+        List<String> resolved = new ArrayList<>();
+        AtomicInteger attempts = new AtomicInteger();
+        new MXDelivery(resolver, mx -> {
+            resolved.add(mx.getHostname());
+            return List.of("192.0.2.1", "192.0.2.2", "192.0.2.3");
+        }, attempt -> attempts.incrementAndGet()).deliver(queued());
+        assertEquals(16, attempts.get(), "maxMxCandidates addresses are tried");
+        assertEquals(6, resolved.size(), "Hosts past the limit are not resolved");
+
+        resolved.clear();
+        new MXDelivery(resolver, mx -> {
+            resolved.add(mx.getHostname());
+            return List.of();
+        }, attempt -> fail("No address to try")).deliver(queued());
+        assertEquals(16, resolved.size(), "Nor are more hosts than the limit, though none has an address");
+    }
+
+    @Test
+    void aNegativeCandidateLimitTriesNoAddress() {
+        assertEquals(16, MXDelivery.candidateLimit(new BasicConfig(new HashMap<>())));
+        assertEquals(0, MXDelivery.candidateLimit(new BasicConfig(new HashMap<>(Map.of("maxMxCandidates", -1)))));
+        assertEquals(3, MXDelivery.candidateLimit(new BasicConfig(new HashMap<>(Map.of("maxMxCandidates", 3)))));
     }
 
     @Test

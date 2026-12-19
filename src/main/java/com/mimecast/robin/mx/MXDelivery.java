@@ -1,5 +1,6 @@
 package com.mimecast.robin.mx;
 
+import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.smtp.EmailDelivery;
 import com.mimecast.robin.smtp.security.SecureMxRecord;
@@ -10,12 +11,14 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Resolves a queued recipient domain at delivery time, keeping per-MX TLS policy.
  */
 public class MXDelivery {
     private final MXResolver resolver;
+    private final Function<SecureMxRecord, List<String>> addresses;
     private final Consumer<Session> sender;
 
     public MXDelivery() {
@@ -23,8 +26,24 @@ public class MXDelivery {
     }
 
     MXDelivery(MXResolver resolver, Consumer<Session> sender) {
+        this(resolver, mx -> new MXServer(mx.getHostname(), mx.getPriority()).getIpAddresses(), sender);
+    }
+
+    /**
+     * @param addresses Resolves the addresses of an MX host.
+     */
+    MXDelivery(MXResolver resolver, Function<SecureMxRecord, List<String>> addresses, Consumer<Session> sender) {
         this.resolver = resolver;
+        this.addresses = addresses;
         this.sender = sender;
+    }
+
+    /**
+     * Gets how many addresses a delivery may try, from {@code relay.maxMxCandidates} (default 16),
+     * none when it is below 0.
+     */
+    static int candidateLimit(BasicConfig relay) {
+        return (int) Math.clamp(relay.getLongProperty("maxMxCandidates", 16L), 0L, Integer.MAX_VALUE);
     }
 
     public void deliver(Session queued) {
@@ -37,9 +56,14 @@ public class MXDelivery {
             List<SecureMxRecord> records = new ArrayList<>(resolver.resolveDeliveryMx(queued.getMx().getFirst()));
             records.sort(Comparator.comparingInt(SecureMxRecord::getPriority));
             int candidates = 0;
-            int limit = Math.toIntExact(Config.getServer().getRelay().getLongProperty("maxMxCandidates", 16L));
-            for (SecureMxRecord mx : records) {
-                for (String address : new MXServer(mx.getHostname(), mx.getPriority()).getIpAddresses()) {
+            int limit = candidateLimit(Config.getServer().getRelay());
+            // Hosts past the limit are not resolved either, whether or not they have addresses, as
+            // a domain's owner may list any number of them.
+            for (SecureMxRecord mx : records.subList(0, Math.min(records.size(), limit))) {
+                if (candidates >= limit) {
+                    break;
+                }
+                for (String address : addresses.apply(mx)) {
                     if (++candidates > limit) {
                         break;
                     }
