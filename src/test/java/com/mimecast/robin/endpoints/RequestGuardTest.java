@@ -20,6 +20,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 
@@ -43,7 +44,8 @@ class RequestGuardTest {
         }
         api = new ApiEndpoint();
         api.start(new EndpointConfig(Map.of("port", port, "authType", "none", "maxRequestBytes", 1024,
-                "allowedHosts", List.of("listed.example.com", "listed_host.example.com"))));
+                "allowedHosts", List.of("listed.example.com", "listed_host.example.com"),
+                "storagePath", Files.createTempDirectory("robin-guard-").toString())));
         base = "http://127.0.0.1:" + port;
         this.port = port;
     }
@@ -162,6 +164,17 @@ class RequestGuardTest {
         assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: http://attacker.test@robin_mta:8090"));
         assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: http://robin_mta:port"));
         assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: null"));
+    }
+
+    @Test
+    void aChunkedBodyOverTheLimitIsRefusedWith413ByTheStore() throws Exception {
+        byte[] body = ("{\"subject\":\"" + "a".repeat(4096) + "\"}").getBytes(StandardCharsets.UTF_8);
+        HttpResponse<String> response = client.send(HttpRequest.newBuilder(URI.create(base + "/store/example.com/tony/drafts"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(body)))
+                .build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(413, response.statusCode());
     }
 
     @Test

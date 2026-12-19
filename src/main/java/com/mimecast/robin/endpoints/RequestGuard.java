@@ -168,6 +168,22 @@ class RequestGuard extends Filter {
     }
 
     /**
+     * Rethrows the body size failure behind an error, if any, so this guard answers it with 413.
+     * <p>For handlers that answer other I/O errors themselves, as a request body that is too large is
+     * not a bad request.
+     *
+     * @param e Error a handler caught.
+     * @throws BodyTooLargeException If the error is, or was caused by, a body over the limit.
+     */
+    static void rethrowTooLarge(Throwable e) throws BodyTooLargeException {
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            if (cause instanceof BodyTooLargeException tooLarge) {
+                throw tooLarge;
+            }
+        }
+    }
+
+    /**
      * Request body that is longer than the limit.
      */
     static class BodyTooLargeException extends IOException {

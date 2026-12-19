@@ -566,12 +566,12 @@ public abstract class HttpEndpoint {
      * @throws IOException If an I/O error occurs.
      */
     void sendInternalError(HttpExchange exchange, String request, Exception e) throws IOException {
-        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
-            if (cause instanceof RequestGuard.BodyTooLargeException) {
-                log.warn("Refusing {} from {}: {}", request, exchange.getRemoteAddress(), cause.getMessage());
-                RequestGuard.sendTooLarge(exchange);
-                return;
-            }
+        try {
+            RequestGuard.rethrowTooLarge(e);
+        } catch (RequestGuard.BodyTooLargeException tooLarge) {
+            log.warn("Refusing {} from {}: {}", request, exchange.getRemoteAddress(), tooLarge.getMessage());
+            RequestGuard.sendTooLarge(exchange);
+            return;
         }
         log.error("Error processing {}: {}", request, e.getMessage(), e);
         sendText(exchange, 500, "Internal Server Error");

@@ -76,6 +76,7 @@ class StoreFolderOperations {
                 return;
             }
         } catch (IOException e) {
+            RequestGuard.rethrowTooLarge(e);
             if ("Forbidden".equals(e.getMessage())) {
                 handler.getEndpoint().sendJson(exchange, 403, "{\"error\":\"Forbidden\"}");
                 return;
@@ -83,6 +84,7 @@ class StoreFolderOperations {
             handler.getEndpoint().sendJson(exchange, 400, "{\"r\":0,\"msg\":\"" + ApiEndpointUtils.escapeJson(ApiEndpointUtils.clientErrorMessage(e)) + "\"}");
             return;
         } catch (Exception e) {
+            RequestGuard.rethrowTooLarge(e);
             log.error("Store folder mutation failed: {}", e.getMessage());
             handler.getEndpoint().sendJson(exchange, 500, "{\"error\":\"Internal Server Error\"}");
             return;
@@ -119,12 +121,14 @@ class StoreFolderOperations {
             response.put("total", total);
             handler.getEndpoint().sendJson(exchange, 200, handler.getGson().toJson(response));
         } catch (IOException e) {
+            RequestGuard.rethrowTooLarge(e);
             if ("Forbidden".equals(e.getMessage())) {
                 handler.getEndpoint().sendJson(exchange, 403, "{\"error\":\"Forbidden\"}");
                 return;
             }
             handler.getEndpoint().sendJson(exchange, 400, "{\"r\":0,\"msg\":\"" + ApiEndpointUtils.escapeJson(ApiEndpointUtils.clientErrorMessage(e)) + "\"}");
         } catch (Exception e) {
+            RequestGuard.rethrowTooLarge(e);
             log.error("Store folder properties failed: {}", e.getMessage());
             handler.getEndpoint().sendJson(exchange, 500, "{\"error\":\"Internal Server Error\"}");
         }

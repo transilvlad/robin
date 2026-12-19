@@ -82,6 +82,7 @@ class StoreDraftOperations {
                 return;
             }
         } catch (IOException e) {
+            RequestGuard.rethrowTooLarge(e);
             if ("Forbidden".equals(e.getMessage())) {
                 handler.getEndpoint().sendJson(exchange, 403, "{\"error\":\"Forbidden\"}");
                 return;
@@ -89,6 +90,7 @@ class StoreDraftOperations {
             handler.getEndpoint().sendJson(exchange, 400, "{\"error\":\"" + ApiEndpointUtils.escapeJson(ApiEndpointUtils.clientErrorMessage(e)) + "\"}");
             return;
         } catch (Exception e) {
+            RequestGuard.rethrowTooLarge(e);
             log.error("Store draft mutation failed: {}", e.getMessage());
             handler.getEndpoint().sendJson(exchange, 500, "{\"error\":\"Internal Server Error\"}");
             return;
