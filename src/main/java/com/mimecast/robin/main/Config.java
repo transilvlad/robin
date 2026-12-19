@@ -69,8 +69,13 @@ public class Config {
 
     /**
      * Scheduled executor service for config reloading.
+     * <p>Its thread is a daemon, so it does not keep a client that has finished running.
      */
-    private final static ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+    private final static ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "config-reload");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     /**
      * Map to track scheduled futures by task type.
