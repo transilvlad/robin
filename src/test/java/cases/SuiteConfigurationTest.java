@@ -1,6 +1,7 @@
 package cases;
 
 import com.mimecast.robin.config.BasicConfig;
+import com.mimecast.robin.config.server.ListenerConfig;
 import com.mimecast.robin.config.server.RspamdConfig;
 import com.mimecast.robin.config.server.ServerConfig;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.parallel.Resources;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -93,6 +95,30 @@ class SuiteConfigurationTest {
             assertFalse(productionRspamd.getDkimSigning().isEnabled());
             assertEquals("robin-admin", productionRspamd.getDkimSigning().getKeySource());
             productionRspamd.getDkimSigning().validate();
+        } finally {
+            if (previous == null) {
+                System.clearProperty("secrets.file");
+            } else {
+                System.setProperty("secrets.file", previous);
+            }
+        }
+    }
+
+    @Test
+    void shippedListenerPoolsLeaveRoomForManyClients() throws Exception {
+        Path secrets = dir.resolve("properties");
+        Files.writeString(secrets, "MAIL_HOSTNAME=mail.example.test\nMTA_DB_PASSWORD=test-only\nMAILBOX_DB_PASSWORD=test-only\nROBIN_API_AUTH=fixture:synthetic\n");
+        String previous = System.getProperty("secrets.file");
+        System.setProperty("secrets.file", secrets.toString());
+        try {
+            for (String path : List.of("cfg/server.json5", ".suite/cfg/server.json5", ".suite/cfg-production/server.json5")) {
+                ServerConfig server = new ServerConfig(path);
+                for (ListenerConfig listener : List.of(server.getSmtpConfig(), server.getSecureConfig(), server.getSubmissionConfig())) {
+                    // A few client IPs at their per-IP limit must not occupy every worker.
+                    assertTrue(listener.getMaximumPoolSize() >= listener.getMaxTotalConnections(), path);
+                    assertTrue(listener.getMaximumPoolSize() >= 5 * listener.getMaxConnectionsPerIp(), path);
+                }
+            }
         } finally {
             if (previous == null) {
                 System.clearProperty("secrets.file");

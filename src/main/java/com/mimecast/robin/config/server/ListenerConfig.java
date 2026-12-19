@@ -76,11 +76,14 @@ public class ListenerConfig extends ConfigFoundation {
 
     /**
      * Gets maximum pool size.
+     * <p>Each SMTP session holds one worker thread. The default matches the default
+     * {@link #getMaxTotalConnections()} and is well above {@link #getMaxConnectionsPerIp()},
+     * so a few client IPs cannot occupy every worker.
      *
-     * @return Thread pool max size.
+     * @return Thread pool max size (default: 100).
      */
     public int getMaximumPoolSize() {
-        return Math.toIntExact(getLongProperty("maximumPoolSize", 10L));
+        return Math.toIntExact(getLongProperty("maximumPoolSize", 100L));
     }
 
     /**

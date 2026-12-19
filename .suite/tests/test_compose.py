@@ -555,6 +555,14 @@ class ProductionHardeningModelTest(unittest.TestCase):
             self.assertEqual(["ALL"], robin["cap_drop"])
             self.assertEqual({"NET_BIND_SERVICE", "DAC_OVERRIDE"}, set(robin["cap_add"]))
 
+    def test_robin_can_start_every_listener_worker_within_its_process_limit(self):
+        server = (SUITE / "cfg-production" / "server.json5").read_text()
+        workers = sum(int(size) for size in re.findall(r"\bmaximumPoolSize:\s*(\d+)", server))
+        self.assertGreater(workers, 0)
+        for _, services in self.each_backend():
+            # The queue, the API, the database and scanner pools and the JVM's own threads need the rest.
+            self.assertGreaterEqual(services["suite-robin"]["pids_limit"], workers * 2)
+
     def test_one_mailbox_user_cannot_take_most_imap_processes(self):
         etc = SUITE / "etc"
         imapd = dict(re.findall(r"^(\w+):\s*(\S+)", (etc / "cyrus" / "imapd.conf").read_text(), re.M))

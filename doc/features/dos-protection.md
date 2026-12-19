@@ -177,6 +177,25 @@ here.
 | `maxDataTimeoutSeconds` | `300` | Absolute maximum time for DATA/BDAT commands |
 | `tarpitDelayMillis` | `1000` | Base delay for progressive tarpitting (0=disable) |
 
+### Worker Pool Sizing
+
+Each SMTP session holds one platform worker thread from its listener's pool for
+its whole life. If `maximumPoolSize` is close to `maxConnectionsPerIp`, one or two
+client IPs at their per-IP limit occupy every worker and everyone else is
+refused. The shipped configuration therefore uses `maximumPoolSize: 100` per
+listener with `maxConnectionsPerIp: 10` and `maxTotalConnections: 100`, so at
+least ten client IPs are needed to fill a listener.
+
+`maxTotalConnections` counts sessions across all listeners of the node, so keep
+it at or below each listener's `maximumPoolSize`; then the node-wide limit, not
+the pool, decides who is refused. Memory follows `maxTotalConnections`: each
+session buffers up to `storage.messageBufferMaxBytes` (1 MB by default) in heap
+before spilling to disk, and scanners read finished messages into memory. The
+image sizes the heap to 60% of the container's memory limit; with a 1 GB heap
+and typical message sizes, 100 sessions leave ample headroom. Raise the memory
+limit before raising `maxTotalConnections` well beyond that.
+Thread stacks are reserved outside the heap (about 1 MB each, committed on use).
+
 ### IPv6 Client Grouping
 
 Per-IP limits (`maxConnectionsPerIp`, `maxConnectionsPerWindow`) count IPv6

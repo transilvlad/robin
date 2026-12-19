@@ -159,7 +159,8 @@ services:
     mem_limit: 1536m
     memswap_limit: 1536m
     cpus: 2
-    pids_limit: 256
+    # Room for every worker of the three listeners and as many threads again for the rest.
+    pids_limit: 768
     stop_grace_period: 60s
     # ClamAV's production health includes signature age. A blocked FreshClam
     # must raise that alert, not stop Robin from starting: unavailable or

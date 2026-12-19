@@ -995,9 +995,10 @@ Docker's userland proxy forwards connections, for example IPv6 clients of an
 IPv4 container, every client appears with a private gateway address and is not
 capped either; check the addresses in Robin's proxy login log. Dovecot has no
 per-address cap. These are ceilings, not promises that all sessions can be
-active at once within the memory budget. SMTP still has
-20 active workers per listener: its 100-connection setting is not 100 active
-handlers. Size intake, scan/auth latency, SQL pools and delivery together.
+active at once within the memory budget. SMTP has 100 workers per listener,
+one for each connection its 100-connection setting allows, and Robin's process
+limit leaves room for the workers of all three listeners. Size intake,
+scan/auth latency, SQL pools and delivery together.
 
 Before recreating an existing deployment with these limits, record actual
 working sets, process/FD peaks and database/scanner reload behavior. A dataset

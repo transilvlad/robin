@@ -251,8 +251,10 @@ Example `server.json5` (core listeners & feature flags):
         // Minimum number of threads in the pool.
         minimumPoolSize: 1,
 
-        // Maximum number of threads in the pool.
-        maximumPoolSize: 10,
+        // Maximum number of threads in the pool, one per SMTP session (default: 100).
+        // Keep it at or above maxTotalConnections and well above maxConnectionsPerIp,
+        // so a few client IPs cannot occupy every worker.
+        maximumPoolSize: 100,
 
         // Time (in seconds) to keep idle threads alive.
         threadKeepAliveTime: 60,
@@ -280,7 +282,7 @@ Example `server.json5` (core listeners & feature flags):
       secureConfig: {
         backlog: 25,
         minimumPoolSize: 1,
-        maximumPoolSize: 10,
+        maximumPoolSize: 100,
         threadKeepAliveTime: 60,
         transactionsLimit: 305,
         recipientsLimit: 100,
@@ -294,7 +296,7 @@ Example `server.json5` (core listeners & feature flags):
       submissionConfig: {
         backlog: 25,
         minimumPoolSize: 1,
-        maximumPoolSize: 10,
+        maximumPoolSize: 100,
         threadKeepAliveTime: 60,
         transactionsLimit: 305,
         recipientsLimit: 100,

@@ -54,6 +54,13 @@ class ListenerConfigDosTest {
     }
 
     @Test
+    void testDefaultMaximumPoolSizeLeavesRoomForManyClients() {
+        assertEquals(100, config.getMaximumPoolSize(), "Default maximumPoolSize should be 100");
+        assertTrue(config.getMaximumPoolSize() >= config.getMaxTotalConnections());
+        assertTrue(config.getMaximumPoolSize() >= 5 * config.getMaxConnectionsPerIp());
+    }
+
+    @Test
     void testSetMaxTotalConnections() {
         config.setMaxTotalConnections(500);
         assertEquals(500, config.getMaxTotalConnections());
