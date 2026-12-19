@@ -11,8 +11,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -108,8 +106,8 @@ public class UsersHandler implements ApiHandler {
                 endpoint.sendText(exchange, 405, "Method Not Allowed");
                 return;
             }
+            // The request path is already decoded by URI.getPath().
             String username = tail.substring(1, tail.length() - "/exists".length());
-            username = URLDecoder.decode(username, StandardCharsets.UTF_8);
             if (username.isBlank()) {
                 endpoint.sendJson(exchange, 400, "{\"error\":\"Missing username\"}");
                 return;

@@ -11,7 +11,6 @@ import org.apache.logging.log4j.Logger;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.URLDecoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -192,11 +191,13 @@ public class StoreHandler implements ApiHandler {
 
     /**
      * Parses the store path from the request URI.
+     *
+     * @param requestPath Request path, already decoded by {@link java.net.URI#getPath()}.
      */
     private String parseStorePath(String requestPath) {
         String prefix = "/store";
         String rel = requestPath.length() > prefix.length() ? requestPath.substring(prefix.length()) : "/";
-        String decoded = URLDecoder.decode(rel, StandardCharsets.UTF_8).replace('\\', '/');
+        String decoded = rel.replace('\\', '/');
 
         while (decoded.startsWith("/")) {
             decoded = decoded.substring(1);

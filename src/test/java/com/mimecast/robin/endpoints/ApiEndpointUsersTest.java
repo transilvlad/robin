@@ -113,6 +113,17 @@ class ApiEndpointUsersTest {
     }
 
     @Test
+    void testUserExistsDecodesTheNameOnce() throws Exception {
+        HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/users/tony%2Btag%2541%40example.com/exists"))
+                .GET()
+                .build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, response.statusCode());
+        assertEquals("tony+tag%41@example.com", gson.fromJson(response.body(), Map.class).get("username"));
+    }
+
+    @Test
     void testUsersAuthenticate() throws Exception {
         String okBody = "{\"username\":\"tony@example.com\",\"password\":\"stark\"}";
         HttpRequest okRequest = HttpRequest.newBuilder()

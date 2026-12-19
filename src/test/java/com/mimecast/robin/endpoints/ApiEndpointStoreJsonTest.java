@@ -74,6 +74,7 @@ class ApiEndpointStoreJsonTest {
         Files.createDirectories(testRoot.resolve("tmp"));
         Files.writeString(testRoot.resolve("inbox/test.eml"), "Subject: API Test\n\nHello JSON", StandardCharsets.UTF_8);
         Files.writeString(testRoot.resolve("ignore.txt"), "ignore", StandardCharsets.UTF_8);
+        Files.writeString(testRoot.resolve("inbox/tag+one.eml"), "Subject: Plus\n\nHello", StandardCharsets.UTF_8);
     }
 
     @AfterAll
@@ -134,6 +135,18 @@ class ApiEndpointStoreJsonTest {
         Map<String, Object> map = gson.fromJson(response.body(), Map.class);
         assertEquals("test.eml", map.get("name"));
         assertTrue(String.valueOf(map.get("content")).contains("Subject: API Test"));
+    }
+
+    @Test
+    void testStoreNameIsDecodedOnce() throws Exception {
+        HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/store/api-store-json-test/inbox/tag%2Bone.eml"))
+                .header("Accept", "application/json")
+                .GET()
+                .build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, response.statusCode(), response.body());
+        assertEquals("tag+one.eml", gson.fromJson(response.body(), Map.class).get("name"));
     }
 
     @Test

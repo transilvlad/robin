@@ -8,8 +8,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -211,8 +209,9 @@ public class StoreRocksDbHandler implements ApiHandler {
     }
 
     private String parsePath(String requestPath) {
+        // The request path is already decoded by URI.getPath().
         String relative = requestPath.length() > PATH.length() ? requestPath.substring(PATH.length()) : "/";
-        String decoded = URLDecoder.decode(relative, StandardCharsets.UTF_8).replace('\\', '/');
+        String decoded = relative.replace('\\', '/');
         while (decoded.startsWith("/")) {
             decoded = decoded.substring(1);
         }
