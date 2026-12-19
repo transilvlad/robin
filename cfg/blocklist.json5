@@ -3,6 +3,7 @@
   enabled: false,
 
   // List of IP addresses and CIDR blocks to block.
+  // Entries must be IP addresses or CIDR blocks; any other, as a host name, stops startup and a reload when enabled.
   // Examples:
   //   - "192.168.1.1" - blocks a specific IP
   //   - "192.168.1.0/24" - blocks an entire subnet

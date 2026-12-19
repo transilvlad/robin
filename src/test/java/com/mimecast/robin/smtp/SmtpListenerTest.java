@@ -410,9 +410,9 @@ class SmtpListenerTest {
 
     @Test
     void admissionFailureClosesOnlyThatClient() throws Exception {
-        // A non-boolean enabled flag makes the blocklist check throw a ClassCastException.
+        // A non-boolean enabled flag makes the GeoIP check throw a ClassCastException.
         Files.writeString(directory.resolve("server.json5"),
-                "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:'yes'},geoip:{enabled:false}}");
+                "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:'yes'}}");
         Config.initServer(directory.resolve("server.json5").toString());
         var config = new ListenerConfig(Map.of("dosProtectionEnabled", false));
         var listener = new SmtpListener(0, "127.0.0.1", config, false, false);

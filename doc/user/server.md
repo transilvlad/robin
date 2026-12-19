@@ -761,16 +761,20 @@ Below are concise examples for each auxiliary config file.
       enabled: false,
 
       // List of IP addresses or CIDR ranges to block.
-      blockedIps: [
+      // Entries must be IP addresses or CIDR blocks; any other, as a host name, stops startup and a reload when enabled.
+      entries: [
         "192.168.1.0/24",
         "10.0.0.5"
-      ],
-
-      // Action to take when blocked IP connects.
-      // "reject" - Reject connection.
-      // "log" - Log and allow.
-      action: "reject"
+      ]
     }
+
+`whitelist.json5` uses the same `enabled` and `entries` keys for trusted clients
+that bypass DoS limits and RBL checks. Both lists are parsed once per
+configuration load, so matching never resolves host names on the accept thread.
+An enabled list with an entry that is not an IP address or CIDR block stops
+startup and a reload with an error naming the entry, as it would match no
+client: write `192.168.1.1`, `10.0.0.0/24` and `2001:db8::1`, not
+`192.168.001.001`, `10.0.0/24` or `[2001:db8::1]`.
 
 `blackhole.json5` – Blackhole mode configuration:
 

@@ -205,4 +205,14 @@ class BlocklistMatcherTest {
         assertTrue(BlocklistMatcher.isBlocked("2001:db8::1", config), "Should match /128 CIDR");
         assertFalse(BlocklistMatcher.isBlocked("2001:db8::2", config), "Should not match outside /128");
     }
+
+    @Test
+    void testHostNameEntryIsNotResolved() {
+        Map<String, Object> map = new HashMap<>();
+        map.put("enabled", true);
+        map.put("entries", Arrays.asList("localhost"));
+
+        BlocklistConfig config = new BlocklistConfig(map);
+        assertFalse(BlocklistMatcher.isBlocked("127.0.0.1", config), "Host name entries must not be resolved");
+    }
 }

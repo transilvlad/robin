@@ -145,4 +145,14 @@ class WhitelistMatcherTest {
         WhitelistConfig config = new WhitelistConfig(map);
         assertTrue(WhitelistMatcher.isWhitelisted("127.0.0.1", config), "Should handle whitespace in entries");
     }
+
+    @Test
+    void testHostNameEntryIsNotResolved() {
+        Map<String, Object> map = new HashMap<>();
+        map.put("enabled", true);
+        map.put("entries", Arrays.asList("localhost"));
+
+        WhitelistConfig config = new WhitelistConfig(map);
+        assertFalse(WhitelistMatcher.isWhitelisted("127.0.0.1", config), "Host name entries must not be resolved");
+    }
 }

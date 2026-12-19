@@ -1,5 +1,7 @@
 package com.mimecast.robin.config.server;
 
+import com.mimecast.robin.smtp.security.WhitelistMatcher;
+
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -42,5 +44,22 @@ public class BlocklistConfig {
             return (List<String>) map.get("entries");
         }
         return Collections.emptyList();
+    }
+
+    /**
+     * Validates the entries of an enabled list, so that one that would match no client stops
+     * startup or a reload instead of being left out.
+     *
+     * @throws IllegalArgumentException If an entry is not an IP address or CIDR block.
+     */
+    public void validate() {
+        if (!isEnabled()) return;
+        for (Object entry : getEntries()) {
+            try {
+                WhitelistMatcher.Block.parse(String.valueOf(entry));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("entries: " + e.getMessage(), e);
+            }
+        }
     }
 }

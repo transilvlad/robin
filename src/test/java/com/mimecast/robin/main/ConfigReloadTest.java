@@ -8,9 +8,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -158,6 +161,30 @@ class ConfigReloadTest {
                 () -> Config.initServer(directory.resolve("server.json5").toString()));
         assertEquals("server.json5 submissionConfig: proxyProtocolTrusted: Not an IP address or CIDR block: balancer.example.com",
                 error.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"blocklist", "whitelist"})
+    void aBlocklistOrWhitelistEntryThatIsNotAnAddressRefusesStartupAndTheReload(String list) throws Exception {
+        var originalServer = Config.getServer();
+        // Forms that a name lookup once read as addresses, and a host name: none would match a client.
+        for (String entry : List.of("192.168.001.001", "10.0.0/24", "[2001:db8::1]", "10.0.0.0/24/",
+                "mail.example.com")) {
+            Files.writeString(directory.resolve(list + ".json5"),
+                    "{enabled:true,entries:['10.0.0.0/24','2001:db8::/32','" + entry + "']}");
+
+            assertThrows(IllegalStateException.class, Config::triggerReload, entry);
+            assertSame(originalServer, Config.getServer());
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> Config.initServer(directory.resolve("server.json5").toString()), entry);
+            assertEquals(list + ".json5: entries: Not an IP address or CIDR block: " + entry, error.getMessage());
+        }
+
+        Files.writeString(directory.resolve(list + ".json5"), "{enabled:false,entries:['mail.example.com']}");
+        assertDoesNotThrow(() -> Config.initServer(directory.resolve("server.json5").toString()),
+                "The entries of a list not used are not checked");
+        Files.writeString(directory.resolve(list + ".json5"), "{enabled:true,entries:[' 10.0.0.0/24 ','2001:db8::1']}");
+        assertDoesNotThrow(() -> Config.initServer(directory.resolve("server.json5").toString()));
     }
 
     @Test
