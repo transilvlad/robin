@@ -231,7 +231,7 @@ public abstract class SmtpFoundation {
                 log.info("<< {}", logLine(line));
 
                 if (expectedCode.length() == 3) {
-                    receivedCode = line.trim().substring(0, expectedCode.length());
+                    receivedCode = StringUtils.left(line.trim(), expectedCode.length());
                 }
                 received.append(line);
 

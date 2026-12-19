@@ -72,4 +72,11 @@ class SmtpFoundationTest {
 
         assertEquals(SmtpFoundation.REPLY_LINES_LIMIT * 7, connection.read("250").length());
     }
+
+    @Test
+    void readTakesAReplyShorterThanItsCode() throws Exception {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder("25\r\n"));
+
+        assertEquals("25\r\n", connection.read("250"));
+    }
 }
