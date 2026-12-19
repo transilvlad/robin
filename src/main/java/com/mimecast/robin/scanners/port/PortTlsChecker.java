@@ -15,6 +15,7 @@ import javax.net.ssl.X509TrustManager;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.security.PublicKey;
@@ -71,6 +72,21 @@ public class PortTlsChecker {
      * @return One result per port.
      */
     public static List<PortTlsResult> checkPorts(String host, List<Integer> ports, int timeoutSeconds, String ehloName) {
+        return checkPorts(host, null, ports, timeoutSeconds, ehloName);
+    }
+
+    /**
+     * Probes all requested ports on an address in parallel, without looking up the host name.
+     *
+     * @param host           Target hostname, which the certificate is matched against.
+     * @param address        Address to connect to, or null to look up the host name.
+     * @param ports          Ports to check.
+     * @param timeoutSeconds Connect + handshake timeout per port.
+     * @param ehloName       EHLO name used for SMTP STARTTLS probing.
+     * @return One result per port.
+     */
+    public static List<PortTlsResult> checkPorts(String host, InetAddress address, List<Integer> ports,
+                                                 int timeoutSeconds, String ehloName) {
         if (host == null || host.isEmpty() || ports == null || ports.isEmpty()) {
             return new ArrayList<>();
         }
@@ -78,7 +94,8 @@ public class PortTlsChecker {
         ExecutorService executor = Executors.newFixedThreadPool(Math.min(ports.size(), 10));
         try {
             List<CompletableFuture<PortTlsResult>> futures = ports.stream()
-                    .map(port -> CompletableFuture.supplyAsync(() -> checkPort(host, port, timeoutSeconds, ehloName), executor))
+                    .map(port -> CompletableFuture.supplyAsync(
+                            () -> checkPort(host, address, port, timeoutSeconds, ehloName), executor))
                     .collect(Collectors.toList());
 
             return CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
@@ -103,12 +120,20 @@ public class PortTlsChecker {
      * Probes a single port.
      */
     public static PortTlsResult checkPort(String host, int port, int timeoutSeconds, String ehloName) {
+        return checkPort(host, null, port, timeoutSeconds, ehloName);
+    }
+
+    /**
+     * Probes a single port on an address, or on the host name when the address is null.
+     */
+    private static PortTlsResult checkPort(String host, InetAddress address, int port, int timeoutSeconds,
+                                           String ehloName) {
         int timeoutMs = timeoutSeconds * 1000;
         PortTlsResult.Builder result = PortTlsResult.builder(host, port);
 
         // 1. TCP connect
         try (Socket sock = new Socket()) {
-            sock.connect(new InetSocketAddress(host, port), timeoutMs);
+            sock.connect(target(host, address, port), timeoutMs);
             result.open(true);
         } catch (Exception e) {
             log.debug("Port {}:{} closed or unreachable: {}", host, port, e.getMessage());
@@ -120,8 +145,8 @@ public class PortTlsChecker {
         try {
             SSLSocketFactory factory = buildTrustAllFactory();
             ProbeDetails details = implicitTls
-                    ? probeImplicitTls(host, port, timeoutMs, factory)
-                    : probeStartTls(host, port, timeoutMs, factory, ehloName);
+                    ? probeImplicitTls(target(host, address, port), timeoutMs, factory)
+                    : probeStartTls(host, target(host, address, port), timeoutMs, factory, ehloName);
 
             result.banner(details.banner())
                     .extensions(details.extensions())
@@ -151,12 +176,19 @@ public class PortTlsChecker {
         return result.build();
     }
 
+    /**
+     * Gets the socket address to connect to: the address given, or the host name looked up.
+     */
+    private static InetSocketAddress target(String host, InetAddress address, int port) {
+        return address != null ? new InetSocketAddress(address, port) : new InetSocketAddress(host, port);
+    }
+
     // ── TLS helpers ───────────────────────────────────────────────────────────
 
-    private static ProbeDetails probeImplicitTls(String host, int port, int timeoutMs,
+    private static ProbeDetails probeImplicitTls(InetSocketAddress target, int timeoutMs,
                                                  SSLSocketFactory factory) throws Exception {
         try (SSLSocket ssl = (SSLSocket) factory.createSocket()) {
-            ssl.connect(new InetSocketAddress(host, port), timeoutMs);
+            ssl.connect(target, timeoutMs);
             ssl.setSoTimeout(timeoutMs);
             ssl.startHandshake();
             X509Certificate cert = (X509Certificate) ssl.getSession().getPeerCertificates()[0];
@@ -164,10 +196,11 @@ public class PortTlsChecker {
         }
     }
 
-    private static ProbeDetails probeStartTls(String host, int port, int timeoutMs,
+    private static ProbeDetails probeStartTls(String host, InetSocketAddress target, int timeoutMs,
                                               SSLSocketFactory factory, String ehloName) throws Exception {
+        int port = target.getPort();
         try (Socket plain = new Socket()) {
-            plain.connect(new InetSocketAddress(host, port), timeoutMs);
+            plain.connect(target, timeoutMs);
             plain.setSoTimeout(timeoutMs);
 
             BufferedReader in = new BufferedReader(new InputStreamReader(plain.getInputStream()));

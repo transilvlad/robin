@@ -4,6 +4,7 @@ import com.mimecast.robin.mx.assets.DnsRecord;
 import com.mimecast.robin.mx.client.XBillDnsRecordClient;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.Session;
+import com.mimecast.robin.util.InternalAddresses;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -172,8 +173,7 @@ public final class AuthenticationHeaders {
             return null;
         }
         // Internal clients have no meaningful reverse DNS; Robin does not look them up.
-        if (client.isLoopbackAddress() || client.isSiteLocalAddress() || client.isLinkLocalAddress()
-                || client.isAnyLocalAddress()) {
+        if (InternalAddresses.isLocal(client)) {
             return null;
         }
         String policy = " policy.iprev=" + address;

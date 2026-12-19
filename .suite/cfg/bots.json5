@@ -90,6 +90,8 @@
       recipientProbeTimeoutSeconds: 5,
       probeEhloName: "robin-analysis.local",
       probeMailFrom: "",
+      // Probe hosts resolving to loopback, private, link-local or other non-public addresses.
+      probePrivateAddresses: false,
       roleAliases: [
         "postmaster",
         "abuse"

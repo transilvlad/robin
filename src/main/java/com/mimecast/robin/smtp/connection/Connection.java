@@ -16,6 +16,7 @@ import com.mimecast.robin.smtp.audit.SecurityRecordWriter;
 import com.mimecast.robin.smtp.io.LineInputStream;
 import com.mimecast.robin.smtp.security.SecurityPolicy;
 import com.mimecast.robin.smtp.session.Session;
+import com.mimecast.robin.util.InternalAddresses;
 import com.mimecast.robin.util.Sleep;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -121,7 +122,7 @@ public class Connection extends SmtpFoundation {
 
         String remoteHostAddress = client.getHostAddress();
         session.setFriendAddr(remoteHostAddress);
-        if (client.isLoopbackAddress() || client.isLinkLocalAddress() || client.isSiteLocalAddress()) {
+        if (InternalAddresses.isLocal(client)) {
             session.setFriendRdns(remoteHostAddress);
         } else {
             session.setFriendRdns(PTR_LOOKUP.getPtrRecord(remoteHostAddress).orElse(remoteHostAddress));

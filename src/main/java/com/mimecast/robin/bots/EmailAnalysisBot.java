@@ -24,6 +24,7 @@ import com.mimecast.robin.scanners.rbl.RblResult;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.Session;
+import com.mimecast.robin.util.InternalAddresses;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -50,6 +51,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.interfaces.RSAPublicKey;
@@ -917,10 +919,22 @@ public class EmailAnalysisBot implements BotProcessor {
             mxBuilder.evidence(mx.getPriority() + " " + host,
                     (addresses.isEmpty() ? "no A/AAAA" : formatSet(addresses)) +
                     (cname ? (isImplicitFallback ? "; CNAME (implicit fallback)" : "; CNAME target") : ""));
-            PortTlsResult tlsResult = probeMxPort(host, cfg);
-            checks.add(checkMxPort(domain, host, tlsResult));
-            if (cfg.isCertStrengthCheckEnabled()) {
-                checks.add(checkMxCertificateStrength(domain, host, tlsResult));
+            ProbeTarget target = probeTarget(host, cfg.isProbePrivateAddresses());
+            if (!target.internal()) {
+                PortTlsResult tlsResult = probeMxPort(host, target.address(), cfg);
+                checks.add(checkMxPort(domain, host, tlsResult));
+                if (cfg.isCertStrengthCheckEnabled()) {
+                    checks.add(checkMxCertificateStrength(domain, host, tlsResult));
+                }
+            } else {
+                checks.add(CheckResult.builder(Category.MX_RECEIVING, "MX SMTP port 25: " + host)
+                        .reference("RFC 5321")
+                        .evidence("Domain", domain)
+                        .evidence("MX host", host)
+                        .status(Status.WARN)
+                        .summary("MX host resolves to an internal address and was not probed.")
+                        .remediation("Point public MX records at publicly reachable hosts.")
+                        .build());
             }
             if (cfg.isMxPtrCheckEnabled()) {
                 checks.add(checkMxPtrAlignment(domain, host, addresses));
@@ -932,9 +946,9 @@ public class EmailAnalysisBot implements BotProcessor {
                     }
                 }
             }
-            if (cfg.isRecipientProbeEnabled()) {
-                checks.addAll(checkSenderAddresses(domain, host, ctx, cfg));
-                checks.addAll(checkRoleAddresses(domain, host, cfg));
+            if (cfg.isRecipientProbeEnabled() && !target.internal()) {
+                checks.addAll(checkSenderAddresses(domain, host, target.address(), ctx, cfg));
+                checks.addAll(checkRoleAddresses(domain, host, target.address(), cfg));
             }
         }
 
@@ -959,10 +973,11 @@ public class EmailAnalysisBot implements BotProcessor {
         return checks;
     }
 
-    private List<CheckResult> checkSenderAddresses(String domain, String host, MessageContext ctx, EmailAnalysisBotConfig cfg) {
+    private List<CheckResult> checkSenderAddresses(String domain, String host, InetAddress target, MessageContext ctx,
+                                                   EmailAnalysisBotConfig cfg) {
         List<CheckResult> checks = new ArrayList<>();
         for (String address : senderAddressesForDomain(domain, ctx)) {
-            SmtpProbeResult probe = probeRecipient(host, cfg.getProbeMailFrom(), address,
+            SmtpProbeResult probe = probeRecipient(target, cfg.getProbeMailFrom(), address,
                     cfg.getProbeEhloName(), cfg.getRecipientProbeTimeoutSeconds());
             checks.add(CheckResult.builder(Category.MX_RECEIVING, "Sender mailbox: " + address)
                     .reference("RFC 5321 RCPT command")
@@ -977,8 +992,11 @@ public class EmailAnalysisBot implements BotProcessor {
         return checks;
     }
 
-    private PortTlsResult probeMxPort(String host, EmailAnalysisBotConfig cfg) {
-        List<PortTlsResult> results = PortTlsChecker.checkPorts(host, List.of(25),
+    private PortTlsResult probeMxPort(String host, InetAddress target, EmailAnalysisBotConfig cfg) {
+        if (target == null) {
+            return PortTlsResult.builder(host, 25).open(false).error("Host does not resolve").build();
+        }
+        List<PortTlsResult> results = PortTlsChecker.checkPorts(host, target, List.of(25),
                 cfg.getPortCheckTimeoutSeconds(), cfg.getProbeEhloName());
         return results.isEmpty() ? null : results.getFirst();
     }
@@ -1128,7 +1146,8 @@ public class EmailAnalysisBot implements BotProcessor {
                 .build();
     }
 
-    private List<CheckResult> checkRoleAddresses(String domain, String host, EmailAnalysisBotConfig cfg) {
+    private List<CheckResult> checkRoleAddresses(String domain, String host, InetAddress target,
+                                                 EmailAnalysisBotConfig cfg) {
         List<CheckResult> checks = new ArrayList<>();
 
         // Skip role address checks for bounce/tracking subdomains - these are infrastructure domains
@@ -1142,7 +1161,7 @@ public class EmailAnalysisBot implements BotProcessor {
         }
 
         for (String local : cfg.getRoleAliases()) {
-            SmtpProbeResult probe = probeRecipient(host, cfg.getProbeMailFrom(), local + "@" + domain,
+            SmtpProbeResult probe = probeRecipient(target, cfg.getProbeMailFrom(), local + "@" + domain,
                     cfg.getProbeEhloName(), cfg.getRecipientProbeTimeoutSeconds());
             Status status = probe.accepted() ? Status.PASS : ("postmaster".equalsIgnoreCase(local) ? Status.FAIL : Status.WARN);
             checks.add(CheckResult.builder(Category.MX_RECEIVING, "Role address: " + local + "@" + domain)
@@ -1173,7 +1192,17 @@ public class EmailAnalysisBot implements BotProcessor {
         }
         boolean anyOpen = false;
         for (String host : hosts) {
-            List<PortTlsResult> results = PortTlsChecker.checkPorts(host, cfg.getPortCheckPorts(),
+            // The connecting IP is the requester itself; names from EHLO and PTR are not.
+            ProbeTarget target = probeTarget(host, host.equals(ctx.remoteIp()) || cfg.isProbePrivateAddresses());
+            if (target.internal()) {
+                b.evidence(host, "not probed: resolves to an internal address");
+                continue;
+            }
+            if (target.address() == null) {
+                b.evidence(host, "not probed: does not resolve");
+                continue;
+            }
+            List<PortTlsResult> results = PortTlsChecker.checkPorts(host, target.address(), cfg.getPortCheckPorts(),
                     cfg.getPortCheckTimeoutSeconds(), cfg.getProbeEhloName());
             for (PortTlsResult result : results) {
                 anyOpen |= result.isOpen();
@@ -1328,11 +1357,14 @@ public class EmailAnalysisBot implements BotProcessor {
                 .build();
     }
 
-    private static SmtpProbeResult probeRecipient(String host, String mailFrom, String rcptTo,
+    private static SmtpProbeResult probeRecipient(InetAddress target, String mailFrom, String rcptTo,
                                                   String ehlo, int timeoutSeconds) {
+        if (target == null) {
+            return new SmtpProbeResult(false, "Host does not resolve", "Recipient probe failed.");
+        }
         int timeoutMs = Math.max(1, timeoutSeconds) * 1000;
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(host, 25), timeoutMs);
+            socket.connect(new InetSocketAddress(target, 25), timeoutMs);
             socket.setSoTimeout(timeoutMs);
             BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
             PrintWriter out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
@@ -1553,6 +1585,49 @@ public class EmailAnalysisBot implements BotProcessor {
         } catch (Exception e) {
             return Collections.emptySet();
         }
+    }
+
+    /**
+     * Resolves a host to probe, once, with the bot's DNS resolver.
+     * <p>Probe targets come from DNS records and EHLO names the requester controls, so unless
+     * internal addresses may be probed, a host with any address that is not public, as
+     * {@link InternalAddresses#isNonPublic(InetAddress)} tells, is not probed, and its banners and
+     * certificates never reach the report. Probes connect to the address resolved here rather than
+     * look the name up again, so the name cannot point elsewhere by the time they connect.
+     *
+     * @param host          Host name or IP literal.
+     * @param allowInternal Whether internal addresses may be probed, as {@code probePrivateAddresses} allows.
+     * @return Probe target.
+     */
+    static ProbeTarget probeTarget(String host, boolean allowInternal) {
+        InetAddress[] addresses;
+        try {
+            addresses = Address.getAllByName(host);
+        } catch (UnknownHostException e) {
+            return new ProbeTarget(null, false);
+        }
+        if (!allowInternal) {
+            for (InetAddress address : addresses) {
+                if (InternalAddresses.isNonPublic(address)) {
+                    return new ProbeTarget(null, true);
+                }
+            }
+        }
+        try {
+            // Keeps the host name, without looking it up, for the TLS server name and certificate checks.
+            return new ProbeTarget(InetAddress.getByAddress(host, addresses[0].getAddress()), false);
+        } catch (UnknownHostException e) {
+            return new ProbeTarget(null, false);
+        }
+    }
+
+    /**
+     * A host to probe.
+     *
+     * @param address  Address to connect to, carrying the host name; null if the host does not resolve or is internal.
+     * @param internal Whether the host resolves to an address that is not probed.
+     */
+    record ProbeTarget(InetAddress address, boolean internal) {
     }
 
     private static List<String> txtRecords(String name) {

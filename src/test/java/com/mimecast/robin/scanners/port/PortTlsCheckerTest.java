@@ -2,6 +2,13 @@ package com.mimecast.robin.scanners.port;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -10,6 +17,32 @@ import static org.junit.jupiter.api.Assertions.*;
  * Unit tests for PortTlsChecker hostname matching and PortTlsResult key strength.
  */
 class PortTlsCheckerTest {
+
+    @Test
+    void portsAreProbedOnTheAddressGivenWithoutLookingUpTheHostName() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getLoopbackAddress())) {
+            Thread answer = Thread.ofPlatform().daemon().start(() -> {
+                for (int i = 0; i < 2; i++) {
+                    try (Socket client = server.accept()) {
+                        OutputStream out = client.getOutputStream();
+                        out.write("220 probe\r\n".getBytes(StandardCharsets.US_ASCII));
+                        out.flush();
+                        if (new BufferedReader(new InputStreamReader(client.getInputStream())).readLine() != null) {
+                            out.write("250 probe\r\n".getBytes(StandardCharsets.US_ASCII));
+                            out.flush();
+                        }
+                    } catch (Exception e) {
+                        return;
+                    }
+                }
+            });
+            List<PortTlsResult> results = PortTlsChecker.checkPorts("probe.invalid", InetAddress.getLoopbackAddress(),
+                    List.of(server.getLocalPort()), 10, "test.local");
+            answer.join(5000);
+            assertEquals(1, results.size());
+            assertTrue(results.getFirst().isOpen(), String.valueOf(results.getFirst().getErrorMessage()));
+        }
+    }
 
     @Test
     void hostnameMatchesExactName() {

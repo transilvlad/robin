@@ -410,6 +410,36 @@ class EmailAnalysisBotTest {
     }
 
     @Test
+    void probesSkipInternalAddressesUnlessAllowed() {
+        for (String host : List.of("127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.0.1", "169.254.1.1",
+                "0.0.0.0", "0.1.2.3", "100.64.0.1", "224.0.0.1", "::1", "fe80::1", "fd00::1")) {
+            EmailAnalysisBot.ProbeTarget target = EmailAnalysisBot.probeTarget(host, false);
+            assertTrue(target.internal(), host);
+            assertNull(target.address(), host);
+        }
+        assertEquals("10.1.2.3", EmailAnalysisBot.probeTarget("10.1.2.3", true).address().getHostAddress());
+        assertFalse(EmailAnalysisBot.probeTarget("2001:db8::25", false).internal());
+    }
+
+    @Test
+    void probeTargetsAreResolvedOnceWithTheBotResolver() {
+        LocalDnsResolver.put("public.probe-target.com", Type.A, List.of("192.0.2.25"));
+        LocalDnsResolver.put("mixed.probe-target.com", Type.A, List.of("192.0.2.26", "100.64.0.26"));
+
+        // The name is only known to the bot's resolver; the target keeps it without another lookup.
+        EmailAnalysisBot.ProbeTarget target = EmailAnalysisBot.probeTarget("public.probe-target.com", false);
+        assertFalse(target.internal());
+        assertEquals("192.0.2.25", target.address().getHostAddress());
+        assertEquals("public.probe-target.com", target.address().getHostName());
+
+        assertTrue(EmailAnalysisBot.probeTarget("mixed.probe-target.com", false).internal());
+
+        EmailAnalysisBot.ProbeTarget unresolved = EmailAnalysisBot.probeTarget("missing.probe-target.com", false);
+        assertFalse(unresolved.internal());
+        assertNull(unresolved.address());
+    }
+
+    @Test
     void spfAnalysisStopsAfterTheLookupLimit() {
         for (int i = 0; i < 50; i++) {
             LocalDnsResolver.put("s" + i + ".spf-chain.com", Type.TXT,

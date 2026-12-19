@@ -43,6 +43,7 @@
       recipientProbeTimeoutSeconds: 2,
       probeEhloName: "robin-analysis.local",
       probeMailFrom: "",
+      probePrivateAddresses: false,
       roleAliases: ["postmaster", "abuse"],
 
       // ── Port / TLS ───────────────────────────────────────────────────────

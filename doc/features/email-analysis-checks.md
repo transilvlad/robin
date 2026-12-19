@@ -180,6 +180,7 @@ The email bot reads all behavior from the bot definition map in `cfg/bots.json5`
 | `roleAliases` | `postmaster`, `abuse` | Administrative aliases to probe. Other RFC 2142 aliases can be added for broader domain audits. |
 | `probeEhloName` | `robin-analysis.local` | EHLO name used by recipient probes. |
 | `probeMailFrom` | empty reverse path | MAIL FROM used by recipient probes. |
+| `probePrivateAddresses` | `false` | Allow MX, recipient and port probes to hosts resolving to unspecified (0.0.0.0/8), loopback, private, link-local, unique-local, shared carrier-grade NAT (100.64.0.0/10), reserved (192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4) or multicast addresses, or to IPv6 addresses that carry such an IPv4 address (NAT64 64:ff9b::/96, 6to4 2002::/16, ::a.b.c.d). Probe targets come from DNS and EHLO names the requester controls, so leave this off unless the bot only serves trusted internal testing. Each target is resolved once with the bot's DNS resolver, and probes connect to that address. |
 | `recipientProbeTimeoutSeconds` | `10` | SMTP recipient probe timeout. |
 | `portCheckEnabled` | `true` | Enable sending-host port checks. |
 | `portCheckPorts` | `[25]` | Ports checked on the observed sending host. |

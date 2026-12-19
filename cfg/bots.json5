@@ -85,6 +85,9 @@
       recipientProbeTimeoutSeconds: 10,
       probeEhloName: "robin-analysis.local",
       probeMailFrom: "",
+      // Probe hosts resolving to loopback, private, link-local or other non-public addresses. Leave off on
+      // Internet-facing servers: MX and EHLO names are chosen by the requester.
+      probePrivateAddresses: false,
       roleAliases: [
         "postmaster",
         "abuse"

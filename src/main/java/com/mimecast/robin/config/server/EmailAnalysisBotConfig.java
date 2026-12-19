@@ -97,6 +97,17 @@ public class EmailAnalysisBotConfig {
         return str("probeMailFrom", "");
     }
 
+    /**
+     * Whether probes may connect to hosts resolving to loopback, private, link-local or other
+     * internal addresses. Off by default: probe targets come from DNS and EHLO names the
+     * requester controls, so probing them could scan internal services.
+     *
+     * @return true to allow probing internal addresses.
+     */
+    public boolean isProbePrivateAddresses() {
+        return bool("probePrivateAddresses", false);
+    }
+
     // ── rDNS / FCrDNS ────────────────────────────────────────────────────────
 
     public boolean isRdnsCheckEnabled() {
