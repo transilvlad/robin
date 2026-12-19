@@ -466,6 +466,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             List<String> ackUids = new ArrayList<>();
             List<QueueItem<T>> heldAcks = new ArrayList<>();
             List<QueueMutation<T>> reschedules = new ArrayList<>();
+            List<QueueMutation<T>> postpones = new ArrayList<>();
             List<QueueMutation<T>> deadItems = new ArrayList<>();
             for (QueueMutation<T> mutation : batch.mutations()) {
                 if (mutation == null || mutation.item() == null) {
@@ -480,6 +481,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                         }
                     }
                     case RESCHEDULE -> reschedules.add(mutation);
+                    case POSTPONE -> postpones.add(mutation);
                     case DEAD -> deadItems.add(mutation);
                 }
             }
@@ -488,6 +490,7 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             deleteBatch(connection, ackUids);
             deleteHeld(connection, heldAcks, unapplied);
             updateReschedules(connection, reschedules, unapplied);
+            updatePostpones(connection, postpones, unapplied);
             updateDead(connection, deadItems, unapplied);
             insertNewItems(connection, batch.itemsToEnqueue(unapplied));
 
@@ -1334,6 +1337,25 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             statement.setBytes(8, QueuePayloadCodec.serialize(item.getPayload()));
             statement.setString(9, item.getUid());
             return 10;
+        });
+    }
+
+    /**
+     * Postpones items without writing their payload, which is most of the row.
+     */
+    private void updatePostpones(Connection connection, List<QueueMutation<T>> mutations, Set<String> unapplied)
+            throws SQLException {
+        String sql = "UPDATE " + tableName + " SET state = ?, next_attempt_at = ?, claimed_until = 0,"
+                + " claim_owner = NULL, updated_epoch = ?, last_error = ? WHERE queue_uid = ?";
+        executeMutations(connection, sql, mutations, unapplied, (statement, mutation) -> {
+            QueueItem<T> item = mutation.item().readyAt(mutation.nextAttemptAtEpochSeconds())
+                    .setLastError(mutation.lastError());
+            statement.setString(1, QueueItemState.READY.name());
+            statement.setLong(2, item.getNextAttemptAtEpochSeconds());
+            statement.setLong(3, item.getUpdatedAtEpochSeconds());
+            setErrorText(statement, 4, item.getLastError());
+            statement.setString(5, item.getUid());
+            return 6;
         });
     }
 

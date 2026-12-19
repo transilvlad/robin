@@ -380,6 +380,7 @@ class RedisQueueDatabaseTest {
         try {
             QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(strings);
             QueueClaimFencingTest.assertExtendsHeldClaims(strings);
+            QueueClaimFencingTest.assertPostponesWithoutThePayload(strings);
         } finally {
             strings.clear();
             strings.close();

@@ -190,6 +190,14 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
                 commands.zadd(readyKey(), item.getNextAttemptAtEpochSeconds(), item.getUid());
                 commands.zadd(createdKey(), item.getCreatedAtEpochSeconds(), item.getUid());
             }
+            case POSTPONE -> {
+                // The fields as claimed, which the payload left as stored agrees with.
+                item.readyAt(mutation.nextAttemptAtEpochSeconds()).setLastError(mutation.lastError());
+                commands.hset(metaKey(item.getUid()), encodeMeta(item));
+                commands.zrem(claimedKey(), item.getUid());
+                commands.zrem(deadKey(), item.getUid());
+                commands.zadd(readyKey(), item.getNextAttemptAtEpochSeconds(), item.getUid());
+            }
             case DEAD -> {
                 item.dead(mutation.lastError()).syncFromPayload();
                 commands.set(payloadKey(item.getUid()).getBytes(), QueuePayloadCodec.serialize(item.getPayload()));

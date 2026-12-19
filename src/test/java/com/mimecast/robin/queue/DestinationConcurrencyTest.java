@@ -708,7 +708,7 @@ class DestinationConcurrencyTest {
              var blocked = limits.tryAcquire(hot, 1000, 0).orElseThrow()) {
             var completion = new ExecutorCompletionService<RelayQueueWorkResult>(executor);
             var deferred = RelayQueueService.dispatchClaimedItem(completion, limits, successfulWorker(calls), hot, 1000, 0);
-            assertEquals(QueueMutationType.RESCHEDULE, deferred.orElseThrow().mutation().type());
+            assertEquals(QueueMutationType.POSTPONE, deferred.orElseThrow().mutation().type());
             assertEquals(1005, deferred.orElseThrow().mutation().nextAttemptAtEpochSeconds());
             assertTrue(RelayQueueService.dispatchClaimedItem(completion, limits, successfulWorker(calls),
                     item("mx", "other.example"), 1000, 0).isEmpty());
@@ -752,6 +752,76 @@ class DestinationConcurrencyTest {
     }
 
     @Test
+    void anItemDeferredAgainAndAgainWaitsLongerUntilItIsAdmitted() {
+        var limits = new DestinationConcurrency(1, 5);
+        var hot = item("mx", "hot.example");
+        var waiting = item("mx", "hot.example");
+        try (var occupied = limits.tryAcquire(hot, 1000, 0).orElseThrow()) {
+            long previous = 0;
+            for (int i = 0; i < 12; i++) {
+                long delay = limits.defer(waiting, 1000, 0, "Busy").nextAttemptAtEpochSeconds() - 1000;
+                long ceiling = Math.min(DestinationConcurrency.MAX_DEFER_SECONDS, 5L << i);
+                assertTrue(delay >= Math.max(5, ceiling / 2) && delay <= ceiling,
+                        "Deferral " + i + " waits " + delay + "s, up to " + ceiling + "s");
+                assertTrue(i < 2 || delay > previous / 2, "Waits grow");
+                previous = delay;
+            }
+            assertEquals(1005, limits.defer(item("mx", "other.example"), 1000, 0, "Busy")
+                    .nextAttemptAtEpochSeconds(), "Other destinations wait as long as at first");
+        }
+        limits.tryAcquire(waiting, 1001, 0).orElseThrow().close();
+        try (var occupied = limits.tryAcquire(hot, 1001, 0).orElseThrow()) {
+            assertEquals(1006, limits.defer(waiting, 1001, 0, "Busy").nextAttemptAtEpochSeconds(),
+                    "Admitting the item starts its waits over");
+        }
+    }
+
+    @Test
+    void eachItemOfABusyDestinationFirstWaitsTheShortestWait() {
+        var limits = new DestinationConcurrency(1, 5);
+        try (var occupied = limits.tryAcquire(item("mx", "busy.example"), 1000, 0).orElseThrow()) {
+            for (int i = 0; i < 10; i++) {
+                assertEquals(1005, limits.defer(item("mx", "busy.example"), 1000, 0, "Busy")
+                        .nextAttemptAtEpochSeconds(), "Item " + i + " of one claim batch is not put off longer");
+            }
+        }
+    }
+
+    @Test
+    void anItemNearItsMaximumAgeIsNotPutOffUntilItExpires() {
+        var limits = new DestinationConcurrency(1, 5);
+        var aged = QueueItem.restore("aged", 1000 - 3500, RelaySession.restore(new Session().setMx(List.of("busy.example")),
+                "aged", "mx", null, null, 0, 100, 0, 0));
+        try (var occupied = limits.tryAcquire(item("mx", "busy.example"), 1000, 0).orElseThrow()) {
+            for (int i = 0; i < 8; i++) {
+                limits.defer(aged, 1000, 0, "Busy");
+            }
+            // 100 seconds left, less than its next backed off wait.
+            assertEquals(1005, limits.defer(aged, 1000, 3600, "Busy").nextAttemptAtEpochSeconds(),
+                    "It keeps the shortest wait, so it is still tried before it expires");
+        }
+    }
+
+    @Test
+    void aDeferralLeavesThePayloadAsStored() {
+        var limits = new DestinationConcurrency(1, 5);
+        var database = new InMemoryQueueDatabase<RelaySession>();
+        database.enqueue(item("mx", "hot.example").setLastError("451 earlier failure"));
+        var claimed = database.claimReady(1, Long.MAX_VALUE / 2, "test", Long.MAX_VALUE / 2 + 100).getFirst();
+        // A change to the claimed copy's payload that a postponement must not store.
+        claimed.getPayload().bumpRetryCount();
+        var deferred = limits.defer(claimed, 1000, 0, "Destination concurrency limit");
+        assertEquals(QueueMutationType.POSTPONE, deferred.type());
+        assertTrue(database.applyMutations(new QueueMutationBatch<>(List.of(deferred), List.of())).isEmpty());
+        var stored = database.getByUID(claimed.getUid());
+        assertEquals(QueueItemState.READY, stored.getState());
+        assertEquals(1005, stored.getNextAttemptAtEpochSeconds());
+        assertEquals("Destination concurrency limit", stored.getLastError());
+        assertEquals(0, stored.getPayload().getRetryCount(), "The payload is left as stored");
+        assertNull(stored.getClaimOwner());
+    }
+
+    @Test
     void submissionRejectionReleasesLeaseAndReturnsDurableDeferral() {
         var limits = new DestinationConcurrency(1, 5);
         var executor = Executors.newSingleThreadExecutor();
@@ -759,7 +829,7 @@ class DestinationConcurrencyTest {
         var calls = new AtomicInteger();
         var result = RelayQueueService.dispatchClaimedItem(new ExecutorCompletionService<>(executor),
                 limits, successfulWorker(calls), item("mx", "hot.example"), 1000, 0).orElseThrow();
-        assertEquals(QueueMutationType.RESCHEDULE, result.mutation().type());
+        assertEquals(QueueMutationType.POSTPONE, result.mutation().type());
         assertEquals(0, calls.get());
         assertEquals(0, limits.activeDestinations());
     }

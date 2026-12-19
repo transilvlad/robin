@@ -149,6 +149,14 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
                             putItem(existing);
                         }
                     }
+                    case POSTPONE -> {
+                        QueueItem<T> existing = readItem(item.getUid());
+                        if (existing != null) {
+                            removeIndexes(existing);
+                            existing.setLastError(mutation.lastError()).readyAt(mutation.nextAttemptAtEpochSeconds());
+                            putItem(existing);
+                        }
+                    }
                     case DEAD -> {
                         QueueItem<T> existing = readItem(item.getUid());
                         if (existing != null) {

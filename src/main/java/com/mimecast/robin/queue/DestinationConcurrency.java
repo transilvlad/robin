@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Nonblocking leases for queued destination work.
@@ -74,14 +75,17 @@ final class DestinationConcurrency {
     private final Map<String, String> answering = lruMap();
     // Destinations of each provider whose last delivery got no reply, since it last replied, with when.
     private final Map<String, Map<String, Long>> silent = new HashMap<>();
+    // Times each item, by UID, was deferred in a row since it was last admitted, with when the last was.
+    private final Map<String, Deferrals> deferrals = lruMap();
     private long nextSweep;
+    private long nextDeferralSweep;
 
     // A destination not tried for this long is no longer remembered as failing.
     static final long FAILING_MEMORY_SECONDS = 3600;
     private static final long SWEEP_SECONDS = 60;
     // Deliveries started this long after their destination's last reply wait on it.
     private static final long REPLY_WAIT_SECONDS = 2;
-    // Destinations whose provider is remembered.
+    // Destinations whose provider is remembered, and items whose deferrals are.
     static final int MAX_PROVIDER_DESTINATIONS = 100_000;
     // Domains of a provider that must get no reply for the provider to be failing.
     private static final int SILENT_DOMAINS_FOR_PROVIDER = 2;
@@ -90,8 +94,12 @@ final class DestinationConcurrency {
     static final long SILENT_DOMAINS_WINDOW_SECONDS = 60;
     // Protocols whose deliveries do not report their server's replies, as RelayDequeue delivers them.
     private static final Set<String> UNREPORTED_PROTOCOLS = Set.of("lmtp", "dovecot-lda", "stalwart-direct");
+    // Longest an attempt is deferred, unless destinationDeferSeconds is longer.
+    static final long MAX_DEFER_SECONDS = 300;
 
     private record Failure(long since, String error) {}
+
+    private record Deferrals(int count, long last) {}
 
     // The MX host a delivery's server answered as, and its address.
     private record Server(String host, String address) {}
@@ -123,9 +131,9 @@ final class DestinationConcurrency {
         this.maxProbeSeconds = Math.max(0, maxProbeSeconds);
     }
 
-    private static Map<String, String> lruMap() {
+    private static <V> Map<String, V> lruMap() {
         return new LinkedHashMap<>(16, 0.75f, true) {
-            @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
                 return size() > MAX_PROVIDER_DESTINATIONS;
             }
         };
@@ -255,6 +263,16 @@ final class DestinationConcurrency {
      * up only this call, not the replies and lease closes of running deliveries.
      */
     Optional<Lease> tryAcquire(QueueItem<RelaySession> item, long now, long maximumAge) {
+        Optional<Lease> lease = acquire(item, now, maximumAge);
+        if (lease.isPresent()) {
+            synchronized (this) {
+                deferrals.remove(item.getUid());
+            }
+        }
+        return lease;
+    }
+
+    private Optional<Lease> acquire(QueueItem<RelaySession> item, long now, long maximumAge) {
         Set<String> keys;
         Set<String> groups;
         Map<String, Integer> slots = new HashMap<>();
@@ -562,12 +580,23 @@ final class DestinationConcurrency {
         return maximumAge > 0 && now - item.getCreatedAtEpochSeconds() >= maximumAge;
     }
 
+    /**
+     * Puts off an attempt that got no lease, without trying it or writing its payload again.
+     * <p>Each time an item is deferred in a row it waits twice as long as the last time, from
+     * {@code destinationDeferSeconds} up to {@value #MAX_DEFER_SECONDS} seconds, less up to half at
+     * random, until it is admitted. So a backlog for a destination that stays saturated, or gives no
+     * reply, is claimed and put off a few times in five minutes, not every few seconds, and comes
+     * back spread out rather than all at once; while each item newly put off, as the rest of a claim
+     * batch for a destination that is busy only a moment, waits the shortest wait. An item whose
+     * next wait would reach its maximum age waits the shortest wait too, so it is still tried as
+     * often before it expires.
+     */
     QueueMutation<RelaySession> defer(QueueItem<RelaySession> item, long now, long maximumAge, String reason) {
-        long delay = deferSeconds;
+        long delay = deferDelay(item, now);
         if (maximumAge > 0) {
             long remaining = maximumAge - Math.max(0, now - item.getCreatedAtEpochSeconds());
             if (remaining <= 0) throw new IllegalStateException("Expired queue item must be processed, not deferred");
-            delay = Math.min(delay, remaining);
+            delay = Math.min(delay >= remaining ? deferSeconds : delay, remaining);
         }
         long due;
         try {
@@ -575,7 +604,24 @@ final class DestinationConcurrency {
         } catch (ArithmeticException e) {
             due = Long.MAX_VALUE;
         }
-        return QueueMutation.reschedule(item, due, reason);
+        return QueueMutation.postpone(item, due, reason);
+    }
+
+    private synchronized long deferDelay(QueueItem<RelaySession> item, long now) {
+        if (now >= nextDeferralSweep) {
+            long longest = Math.max(deferSeconds, MAX_DEFER_SECONDS);
+            deferrals.values().removeIf(deferred -> now - deferred.last() > 2 * longest);
+            nextDeferralSweep = now + SWEEP_SECONDS;
+        }
+        Deferrals deferred = deferrals.get(item.getUid());
+        int count = deferred != null ? deferred.count() : 0;
+        deferrals.put(item.getUid(), new Deferrals(count + 1, now));
+        long longest = Math.max(deferSeconds, MAX_DEFER_SECONDS);
+        long delay = count >= 31 ? longest : Math.min(longest, (long) deferSeconds << count);
+        if (delay <= deferSeconds) {
+            return deferSeconds;
+        }
+        return Math.max(deferSeconds, delay - ThreadLocalRandom.current().nextLong(delay / 2 + 1));
     }
 
     private static Set<String> keys(RelaySession relay) {

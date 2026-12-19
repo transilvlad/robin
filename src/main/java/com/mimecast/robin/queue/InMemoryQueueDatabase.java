@@ -76,6 +76,14 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
                         upsert(existing);
                     }
                 }
+                case POSTPONE -> {
+                    QueueItem<T> existing = items.get(item.getUid());
+                    if (existing != null) {
+                        removeIndexes(existing);
+                        existing.setLastError(mutation.lastError()).readyAt(mutation.nextAttemptAtEpochSeconds());
+                        upsert(existing);
+                    }
+                }
                 case DEAD -> {
                     QueueItem<T> existing = items.get(item.getUid());
                     if (existing != null) {

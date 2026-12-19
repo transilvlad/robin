@@ -15,7 +15,8 @@
   maxInFlight: 8,
   // Compatibility off. Example production cap: 2 queued/running jobs per destination.
   maxConcurrentPerDestination: 0,
-  // Saturation defers without a delivery attempt or resetting durable queue age.
+  // Saturation defers without a delivery attempt or resetting durable queue age. Each further
+  // deferral of an item in a row doubles this wait, up to 300 seconds, less up to half at random.
   destinationDeferSeconds: 5,
   // Largest share of the workers that may wait on one destination, or mail provider: deliveries
   // started over a second after its last reply, not even a greeting, with none since.

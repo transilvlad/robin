@@ -60,7 +60,15 @@ shared fallback endpoints therefore share a budget. Local LDA and Stalwart-direc
 jobs are grouped by transport, and unresolved legacy jobs by protocol.
 
 Saturated claims return to durable READY scheduling after
-`queue.destinationDeferSeconds` (default `5`, positive integer). This is not a
+`queue.destinationDeferSeconds` (default `5`, positive integer). Each time an
+item is deferred in a row it waits twice as long as the last time, up to 300
+seconds (or `destinationDeferSeconds` if longer), less up to half at random,
+until it is admitted; so a large backlog for a destination that stays
+saturated, or does not reply, is not claimed and put back every few seconds,
+while items newly deferred, as the rest of a claim batch for a destination busy
+only a moment, wait the shortest wait. An item whose next wait would reach its
+maximum age waits the shortest wait, so it is tried as often before it expires. A deferral writes only when the item is next due and
+its last error, not its payload. This is not a
 delivery failure: recipient state, retry counts, and original persisted queue
 creation time are unchanged. Deferral never extends an enabled maximum queue
 age; already-expired jobs bypass destination leases to produce terminal DSNs

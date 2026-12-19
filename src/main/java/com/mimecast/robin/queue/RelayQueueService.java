@@ -973,7 +973,7 @@ public class RelayQueueService {
             case ACK -> stored == null;
             case DEAD -> stored != null && stored.getState() == QueueItemState.DEAD
                     && Objects.equals(stored.getLastError(), outcome.lastError());
-            case RESCHEDULE -> stored != null && stored.getState() == QueueItemState.READY
+            case RESCHEDULE, POSTPONE -> stored != null && stored.getState() == QueueItemState.READY
                     && stored.getNextAttemptAtEpochSeconds() == outcome.nextAttemptAtEpochSeconds();
         };
     }

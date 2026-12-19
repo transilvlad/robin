@@ -31,6 +31,14 @@ public record QueueMutation<T extends Serializable>(
         return new QueueMutation<>(QueueMutationType.RESCHEDULE, item, nextAttemptAtEpochSeconds, lastError, List.of());
     }
 
+    /**
+     * Puts off a claimed item that was not tried, as when its destination is saturated, without
+     * writing its payload again.
+     */
+    public static <T extends Serializable> QueueMutation<T> postpone(QueueItem<T> item, long nextAttemptAtEpochSeconds, String lastError) {
+        return new QueueMutation<>(QueueMutationType.POSTPONE, item, nextAttemptAtEpochSeconds, lastError, List.of());
+    }
+
     public static <T extends Serializable> QueueMutation<T> dead(QueueItem<T> item, String lastError) {
         return new QueueMutation<>(QueueMutationType.DEAD, item, 0L, lastError, List.of());
     }

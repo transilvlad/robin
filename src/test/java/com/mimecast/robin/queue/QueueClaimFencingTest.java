@@ -26,6 +26,7 @@ class QueueClaimFencingTest {
     void inMemoryDiscardsOutcomesOfExpiredClaims() {
         assertDiscardsOutcomesOfExpiredClaims(new InMemoryQueueDatabase<>());
         assertExtendsHeldClaims(new InMemoryQueueDatabase<>());
+        assertPostponesWithoutThePayload(new InMemoryQueueDatabase<>());
     }
 
     @Test
@@ -35,6 +36,7 @@ class QueueClaimFencingTest {
         try {
             assertDiscardsOutcomesOfExpiredClaims(database);
             assertExtendsHeldClaims(database);
+            assertPostponesWithoutThePayload(database);
         } finally {
             database.close();
         }
@@ -104,5 +106,33 @@ class QueueClaimFencingTest {
         assertEquals(Set.of(), database.applyMutations(new QueueMutationBatch<>(
                 List.of(QueueMutation.acknowledge(current)), List.of())));
         assertFalse(database.extendClaim(current, 100), "A removed item's claim is not extended");
+    }
+
+    /**
+     * A postponement changes only when the item is next due, under the claim it was made under,
+     * and leaves the payload as stored.
+     */
+    static void assertPostponesWithoutThePayload(QueueDatabase<String> database) {
+        database.enqueue(QueueItem.restore("deferred", 100, "original").readyAt(1));
+        QueueItem<String> first = database.claimReady(1, 2, "worker-a", 10).getFirst();
+        assertEquals(Set.of(), database.applyMutations(new QueueMutationBatch<>(List.of(
+                QueueMutation.postpone(first.setPayload("changed"), 40, "Destination concurrency limit")), List.of())));
+        QueueItem<String> stored = database.getByUID("deferred");
+        assertEquals(QueueItemState.READY, stored.getState());
+        assertEquals(40, stored.getNextAttemptAtEpochSeconds());
+        assertEquals("Destination concurrency limit", stored.getLastError());
+        assertNull(stored.getClaimOwner());
+        assertEquals(0, stored.getClaimedUntilEpochSeconds());
+        assertEquals("original", stored.getPayload(), "The payload is not written");
+        assertTrue(database.claimReady(1, 39, "worker-a", 50).isEmpty());
+
+        QueueItem<String> late = database.claimReady(1, 40, "worker-a", 50).getFirst();
+        assertEquals(1, database.releaseExpiredClaims(50));
+        database.claimReady(1, 51, "worker-b", 60);
+        assertEquals(Set.of("deferred"), database.applyMutations(new QueueMutationBatch<>(List.of(
+                QueueMutation.postpone(late, 90, "late")), List.of())), "A stale postponement is discarded");
+        assertEquals("worker-b", database.getByUID("deferred").getClaimOwner());
+        assertEquals(QueueItemState.CLAIMED, database.getByUID("deferred").getState());
+        database.deleteByUID("deferred");
     }
 }

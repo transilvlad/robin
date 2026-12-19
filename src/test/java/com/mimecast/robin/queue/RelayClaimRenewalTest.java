@@ -418,7 +418,7 @@ class RelayClaimRenewalTest {
 
         var result = RelayQueueService.dispatchClaimedItem(new ExecutorCompletionService<>(executor), limits,
                 blockingWorker(new CountDownLatch(0)), item, now, 0);
-        assertEquals(QueueMutationType.RESCHEDULE, result.orElseThrow().mutation().type());
+        assertEquals(QueueMutationType.POSTPONE, result.orElseThrow().mutation().type());
 
         RelayQueueService.renewClaims(queue, List.of(), now);
         assertEquals(now + 10, queue.getByUID(item.getUid()).getClaimedUntilEpochSeconds());

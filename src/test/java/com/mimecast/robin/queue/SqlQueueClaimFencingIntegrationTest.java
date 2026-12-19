@@ -41,6 +41,7 @@ class SqlQueueClaimFencingIntegrationTest {
             queue.initialize();
             QueueClaimFencingTest.assertDiscardsOutcomesOfExpiredClaims(queue);
             QueueClaimFencingTest.assertExtendsHeldClaims(queue);
+            QueueClaimFencingTest.assertPostponesWithoutThePayload(queue);
         } finally {
             queue.close();
             try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
