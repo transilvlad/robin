@@ -60,6 +60,9 @@ class CaseFilesSchemaTest {
         errors = validator.validate(parse("{envelopes: [{file: 'a.eml', assertions: {external: [{type: 'imap', server: 'x'}]}}]}"));
         assertTrue(errors.stream().anyMatch(e -> e.contains("server")), errors.toString());
 
+        errors = validator.validate(parse("{envelopes: [{file: 'a.eml', assertions: {timing: [['DATA', 'fast']]}}]}"));
+        assertTrue(errors.stream().anyMatch(e -> e.contains("[1]: expected type integer")), errors.toString());
+
         assertEquals(List.of(), validator.validate(parse("{envelopes: [{subject: 's', message: 'm'}]}")));
     }
 
@@ -142,6 +145,10 @@ class CaseFilesSchemaTest {
                 if (schema.get("items") instanceof Map) {
                     for (int i = 0; i < list.size(); i++) {
                         validate(list.get(i), (Map<String, Object>) schema.get("items"), path + "[" + i + "]", errors);
+                    }
+                } else if (schema.get("items") instanceof List<?> tuple) {
+                    for (int i = 0; i < Math.min(list.size(), tuple.size()); i++) {
+                        validate(list.get(i), (Map<String, Object>) tuple.get(i), path + "[" + i + "]", errors);
                     }
                 }
             }

@@ -348,6 +348,24 @@
           "description": "Alias of protocol",
           "$ref": "#/definitions/protocolAssertions"
         },
+        "timing": {
+          "description": "Reply timing assertions: [COMMAND, maxMillis], every reply to COMMAND came within maxMillis of the reply before it, or of the start of the connection for SMTP",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
         "external": {
           "description": "External assertions",
           "type": "array",

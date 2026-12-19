@@ -38,6 +38,12 @@ public class Transaction implements Serializable {
     private boolean error;
 
     /**
+     * When the transaction was recorded, from {@link System#nanoTime()}, so replies can be timed.
+     * <p>Only meaningful within the process that recorded it, so it is neither serialized nor cloned.
+     */
+    private final transient long recorded = System.nanoTime();
+
+    /**
      * Constructor.
      *
      * @param command Command string.
@@ -161,6 +167,15 @@ public class Transaction implements Serializable {
      */
     public boolean isError() {
         return error;
+    }
+
+    /**
+     * Gets when the transaction was recorded, from {@link System#nanoTime()}.
+     *
+     * @return Nanoseconds.
+     */
+    public long getRecorded() {
+        return recorded;
     }
 
     /**

@@ -138,6 +138,45 @@ class AssertTest {
                 () -> new Assert(new Connection(rcptSession(true, List.of("RCPT", "^250", "some")))).run());
     }
 
+    private static Session timedSession(List<Object> assertion) throws InterruptedException {
+        Session session = new Session();
+        session.addAssertions(new AssertConfig(Map.of("protocolFails", true, "timing", List.of(assertion))));
+        session.getSessionTransactionList().addTransaction("EHLO", "250 example.com", false);
+        session.getSessionTransactionList().addTransaction("RSET", "250 OK", false);
+        Thread.sleep(200);
+        session.getSessionTransactionList().addTransaction("NOOP", "250 OK", false);
+        return session;
+    }
+
+    @Test
+    void timingPassesWhenEveryReplyCameInTime() throws Exception {
+        new Assert(new Connection(timedSession(List.of("RSET", 150.0)))).run();
+        new Assert(new Connection(timedSession(List.of("NOOP", 5000)))).run();
+    }
+
+    @Test
+    void timingFailsAReplyThatTookLonger() {
+        AssertException e = assertThrows(AssertException.class,
+                () -> new Assert(new Connection(timedSession(List.of("NOOP", 150)))).run());
+        assertTrue(e.getMessage().contains("[NOOP] #0 replied in"), e.getMessage());
+    }
+
+    @Test
+    void timingFailsWithoutTheCommand() {
+        assertThrows(AssertException.class,
+                () -> new Assert(new Connection(timedSession(List.of("QUIT", 5000)))).run());
+    }
+
+    @Test
+    void malformedTimingFails() {
+        assertThrows(AssertException.class,
+                () -> new Assert(new Connection(timedSession(List.of("NOOP")))).run());
+        assertThrows(AssertException.class,
+                () -> new Assert(new Connection(timedSession(List.of("NOOP", "fast")))).run());
+        assertThrows(AssertException.class,
+                () -> new Assert(new Connection(timedSession(List.of("NOOP", -1)))).run());
+    }
+
     @Test
     void protocolFailureSkipsWhenNotFatal() throws AssertException {
         Assert assertion = new Assert(new Connection(rcptSession(false, List.of("RCPT", "^421")))).run();

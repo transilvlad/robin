@@ -66,6 +66,11 @@ public class Connection extends SmtpFoundation {
     private int lastSmtpStatus;
 
     /**
+     * [Client] When the last connection attempt started, from {@link System#nanoTime()}, so the greeting can be timed.
+     */
+    private long connectStarted;
+
+    /**
      * [Client] Constructs a new Connection instance with given Session.
      *
      * @param session Session instance.
@@ -140,6 +145,7 @@ public class Connection extends SmtpFoundation {
             try {
                 server = session.getMx().get(i % session.getMx().size());
                 log.info("Connecting to: {}:{}", server, session.getPort());
+                connectStarted = System.nanoTime();
 
                 socket = new Socket();
                 if (StringUtils.isNotBlank(session.getBind())) {
@@ -308,6 +314,15 @@ public class Connection extends SmtpFoundation {
      */
     public String getServer() {
         return server;
+    }
+
+    /**
+     * [Client] Gets when the last connection attempt started, from {@link System#nanoTime()}.
+     *
+     * @return Nanoseconds, or 0 before any attempt.
+     */
+    public long getConnectStarted() {
+        return connectStarted;
     }
 
     /**

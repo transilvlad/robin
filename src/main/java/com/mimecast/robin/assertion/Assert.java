@@ -13,7 +13,11 @@ import com.mimecast.robin.util.Magic;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -73,6 +77,7 @@ public class Assert {
     public Assert run() throws AssertException {
         if (!connection.getSession().getAssertions().isEmpty()) {
             assertProtocol(connection.getSession().getAssertions().getProtocol(), connection.getSession().getSessionTransactionList());
+            assertTiming(connection.getSession().getAssertions().getTiming(), connection.getSession().getSessionTransactionList());
         }
 
         assertEnvelopes();
@@ -186,6 +191,69 @@ public class Assert {
     }
 
     /**
+     * Assert how long replies took.
+     *
+     * <p>Each assertion is {@code [COMMAND, maxMillis]}: every reply to that command must have come within
+     * {@code maxMillis} of the reply before it, or of the start of the connection for the greeting.
+     * The time includes writing the command, and for DATA and BDAT the message.
+     *
+     * @param list            Timing assertions as a list in list.
+     * @param transactionList TransactionList instance.
+     * @throws AssertException Assertion exception.
+     */
+    private void assertTiming(List<List<Object>> list, TransactionList transactionList) throws AssertException {
+        if (list == null || list.isEmpty()) {
+            return;
+        }
+
+        Map<Transaction, Long> elapsed = elapsed();
+        for (List<?> assertion : list) {
+            if (skip) return;
+
+            if (assertion == null || assertion.size() != 2 || !(assertion.get(1) instanceof Number max) || max.doubleValue() < 0) {
+                throw new AssertException("Invalid timing assertion " + assertion + ", expected [COMMAND, maxMillis]");
+            }
+
+            String command = String.valueOf(assertion.get(0));
+            List<Transaction> transactions = transactionList.getTransactions(command);
+            if (transactions.isEmpty()) {
+                protocolFailure("Assert unable to find transaction for [" + command + "]");
+                continue;
+            }
+
+            for (int i = 0; i < transactions.size(); i++) {
+                long millis = elapsed.getOrDefault(transactions.get(i), 0L);
+                if (millis > max.longValue()) {
+                    protocolFailure("Assert [" + command + "] #" + i + " replied in " + millis + "ms, expected within " + max.longValue() + "ms");
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * Times each reply of the session from the reply before it, or from the start of the connection for the first.
+     *
+     * @return Milliseconds by transaction.
+     */
+    private Map<Transaction, Long> elapsed() {
+        List<Transaction> transactions = new ArrayList<>(connection.getSession().getSessionTransactionList().getTransactions());
+        for (EnvelopeTransactionList envelope : connection.getSession().getSessionTransactionList().getEnvelopes()) {
+            transactions.addAll(envelope.getTransactions());
+        }
+        transactions.sort((a, b) -> Long.signum(a.getRecorded() - b.getRecorded()));
+
+        Map<Transaction, Long> elapsed = new IdentityHashMap<>();
+        long previous = connection.getConnectStarted();
+        for (Transaction transaction : transactions) {
+            elapsed.put(transaction, previous == 0 ? 0L : TimeUnit.NANOSECONDS.toMillis(transaction.getRecorded() - previous));
+            previous = transaction.getRecorded();
+        }
+
+        return elapsed;
+    }
+
+    /**
      * Fails the protocol assertion, or skips the remaining assertions when protocol failures are not fatal.
      *
      * @param message Failure message.
@@ -218,6 +286,7 @@ public class Assert {
                         if (!envelope.getAssertions().getProtocol().isEmpty()) {
                             assertProtocol(envelope.getAssertions().getProtocol(), envelopeTransactionList);
                         }
+                        assertTiming(envelope.getAssertions().getTiming(), envelopeTransactionList);
 
                         // External.
                         if (!envelope.getAssertions().getExternal().isEmpty()) {

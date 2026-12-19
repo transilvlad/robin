@@ -89,6 +89,15 @@ public class AssertConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets reply timing assertion list.
+     *
+     * @return List in list.
+     */
+    public List<List<Object>> getTiming() {
+        return getListProperty("timing");
+    }
+
+    /**
      * Gets external assertion configuration instance.
      *
      * @return List of BasicConfig instance.

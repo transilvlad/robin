@@ -179,6 +179,18 @@ Selectors matter for commands that repeat in one envelope: `RCPT`, `BDAT` and `L
 Any other form is a configuration error and fails the case, whatever `protocolFails` is set to.
 With `protocolFails: false` a failed assertion skips the remaining assertions instead of failing.
 
+#### Timing
+`timing` sits next to `protocol`, at session or envelope level, and checks how long replies took.
+`[ COMMAND, maxMillis ]` passes when every reply to that command came within `maxMillis` of the reply before it,
+or of the start of the connection for `SMTP`. The time includes writing the command, and for `DATA` and `BDAT`
+the message, so allow for the message size. A missing command fails like a protocol assertion, and `protocolFails`
+applies the same way.
+
+        timing: [
+          [ "SMTP", 2000 ],  // Greeted within 2 seconds of connecting.
+          [ "DATA", 3000 ]   // The message was answered within 3 seconds.
+        ]
+
 
 MTA Assertions
 ---------------
