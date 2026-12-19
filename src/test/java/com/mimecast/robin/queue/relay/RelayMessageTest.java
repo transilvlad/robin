@@ -7,6 +7,7 @@ import com.mimecast.robin.mime.EmailParser;
 import com.mimecast.robin.queue.InMemoryQueueDatabase;
 import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueItem;
+import com.mimecast.robin.queue.QueueMutationBatch;
 import com.mimecast.robin.queue.QueueUnavailableException;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.smtp.MessageEnvelope;
@@ -14,12 +15,6 @@ import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.session.Session;
-import org.apache.logging.log4j.Level;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.core.LogEvent;
-import org.apache.logging.log4j.core.Logger;
-import org.apache.logging.log4j.core.appender.AbstractAppender;
-import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,17 +29,14 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @Isolated
@@ -219,49 +211,41 @@ class RelayMessageTest {
     }
 
     @Test
-    void aMessageThatCannotBeQueuedWholeWithdrawsTheRelaysAlreadyQueued() throws Exception {
+    void aMessageWithSeveralRelaysIsQueuedInOneWrite() throws Exception {
         enableInboundRelay();
         Config.getServer().getRelay().getMap().put("disableRelayHeader", false);
-        queueTaking(1);
+        List<Integer> writes = new ArrayList<>();
+        queue.close();
+        Factories.setQueueDatabase(() -> new InMemoryQueueDatabase<>() {
+            @Override
+            public synchronized Set<String> applyMutations(QueueMutationBatch<RelaySession> batch) {
+                writes.add(batch.newItems().size());
+                return super.applyMutations(batch);
+            }
+        });
+        queue = PersistentQueue.getInstance();
 
-        Path file = Files.createTempFile("relay-partial-", ".eml");
+        Path file = Files.createTempFile("relay-together-", ".eml");
         Files.writeString(file, "X-Robin-Relay: other.example.com:2525\r\n\r\nbody\r\n");
         RefCountedFileMessageSource source = new RefCountedFileMessageSource(file);
-        Set<Path> before = queueFiles();
 
         try (EmailParser parser = new EmailParser(new ByteArrayInputStream(
                 Files.readString(file).getBytes(StandardCharsets.UTF_8))).parse()) {
-            RelayMessage relayMessage = new RelayMessage(inboundConnection(source, file), parser);
-            assertThrows(IOException.class, relayMessage::relay);
+            new RelayMessage(inboundConnection(source, file), parser).relay();
         }
 
-        assertEquals(0, queue.size(), "the relay queued before the failure must be withdrawn");
-        assertEquals(before, queueFiles(), "no queue file may be left behind");
+        assertEquals(List.of(2), writes, "both relays must be queued in one write");
+        assertEquals(2, queue.size());
         assertEquals(1, source.getRefCount(), "every clone's reference must be released");
     }
 
     @Test
-    void aRelayAWorkerAlreadyDeliversIsNotWithdrawn() throws Exception {
+    void aMessageTheQueueDoesNotTakeQueuesNoneOfItsRelays() throws Exception {
         enableInboundRelay();
         Config.getServer().getRelay().getMap().put("disableRelayHeader", false);
-        queue.close();
-        Factories.setQueueDatabase(() -> new InMemoryQueueDatabase<>() {
-            private String first;
+        queueTaking(0);
 
-            @Override
-            public synchronized QueueItem<RelaySession> enqueue(QueueItem<RelaySession> item) {
-                if (first == null) {
-                    first = item.getUid();
-                    return super.enqueue(item);
-                }
-                // A worker claims the first relay before the second fails to queue.
-                claimByUID(first, "worker", Instant.now().getEpochSecond() + 300);
-                throw new QueueUnavailableException("Failed to enqueue item", null);
-            }
-        });
-        queue = PersistentQueue.getInstance();
-
-        Path file = Files.createTempFile("relay-claimed-", ".eml");
+        Path file = Files.createTempFile("relay-none-", ".eml");
         Files.writeString(file, "X-Robin-Relay: other.example.com:2525\r\n\r\nbody\r\n");
         RefCountedFileMessageSource source = new RefCountedFileMessageSource(file);
         Set<Path> before = queueFiles();
@@ -272,77 +256,8 @@ class RelayMessageTest {
             assertThrows(IOException.class, relayMessage::relay);
         }
 
-        assertEquals(1, queue.size(), "the relay a worker delivers must stay queued");
-        Set<Path> kept = new HashSet<>(queueFiles());
-        kept.removeAll(before);
-        assertEquals(1, kept.size(), "the worker delivering the relay needs its file");
-        for (Path path : kept) {
-            Files.deleteIfExists(path);
-        }
-    }
-
-    @Test
-    void aRelayTheQueueCannotWithdrawIsLoggedWithWhy() throws Exception {
-        enableInboundRelay();
-        Config.getServer().getRelay().getMap().put("disableRelayHeader", false);
-        var down = new QueueUnavailableException("Failed to claim item", null);
-        queue.close();
-        Factories.setQueueDatabase(() -> new InMemoryQueueDatabase<>() {
-            private boolean taken;
-
-            @Override
-            public synchronized QueueItem<RelaySession> enqueue(QueueItem<RelaySession> item) {
-                if (taken) {
-                    throw new QueueUnavailableException("Failed to enqueue item", null);
-                }
-                taken = true;
-                return super.enqueue(item);
-            }
-
-            @Override
-            public synchronized QueueItem<RelaySession> claimByUID(String uid, String consumerId, long claimUntil) {
-                throw down;
-            }
-        });
-        queue = PersistentQueue.getInstance();
-
-        Path file = Files.createTempFile("relay-unwithdrawn-", ".eml");
-        Files.writeString(file, "X-Robin-Relay: other.example.com:2525\r\n\r\nbody\r\n");
-        RefCountedFileMessageSource source = new RefCountedFileMessageSource(file);
-        Set<Path> before = queueFiles();
-
-        List<LogEvent> warnings = new CopyOnWriteArrayList<>();
-        Logger logger = (Logger) LogManager.getLogger(RelayMessage.class);
-        AbstractAppender appender = new AbstractAppender("relay-message-test", null, null, true, Property.EMPTY_ARRAY) {
-            @Override
-            public void append(LogEvent event) {
-                if (event.getMessage().getFormattedMessage().startsWith("Unable to withdraw")) {
-                    warnings.add(event.toImmutable());
-                }
-            }
-        };
-        // Another test may have raised the level, which would drop the warning before any appender.
-        Level previousLevel = logger.getLevel();
-        appender.start();
-        logger.addAppender(appender);
-        logger.setLevel(Level.WARN);
-        try (EmailParser parser = new EmailParser(new ByteArrayInputStream(
-                Files.readString(file).getBytes(StandardCharsets.UTF_8))).parse()) {
-            RelayMessage relayMessage = new RelayMessage(inboundConnection(source, file), parser);
-            assertThrows(IOException.class, relayMessage::relay);
-        } finally {
-            logger.removeAppender(appender);
-            logger.setLevel(previousLevel);
-            appender.stop();
-        }
-
-        assertEquals(1, queue.size(), "a relay the queue cannot withdraw stays queued and is delivered");
-        assertEquals(1, warnings.size());
-        assertSame(down, warnings.getFirst().getThrown(), "the warning says why it could not be withdrawn");
-        Set<Path> kept = new HashSet<>(queueFiles());
-        kept.removeAll(before);
-        for (Path path : kept) {
-            Files.deleteIfExists(path);
-        }
+        assertEquals(0, queue.size(), "no relay of the message may be queued");
+        assertEquals(before, queueFiles(), "no queue file may be left behind");
+        assertEquals(1, source.getRefCount(), "every clone's reference must be released");
     }
 }

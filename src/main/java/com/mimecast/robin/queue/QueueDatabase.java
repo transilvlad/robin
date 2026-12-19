@@ -35,6 +35,7 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
      * returned.
      *
      * @return UIDs of mutations that were not applied.
+     * @throws QueueUnavailableException The queue could not be reached, so nothing was applied.
      */
     Set<String> applyMutations(QueueMutationBatch<T> batch);
 

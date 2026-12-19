@@ -62,6 +62,26 @@ class MapDBQueueDatabaseIntegrityTest {
     }
 
     @Test
+    void newItemsOfABatchAreQueuedAllOrNone() {
+        MapDBQueueDatabase<Payload> database = new MapDBQueueDatabase<>(tempDir.resolve("partial.db").toFile(), 1);
+        database.initialize();
+        try {
+            Payload unstorable = new Payload();
+            unstorable.unwritable = true;
+
+            // The parts of one message relayed to several destinations: its sender is refused, and sends it again.
+            assertThrows(Exception.class, () -> database.applyMutations(
+                    new QueueMutationBatch<>(List.of(), List.of(new Payload(), unstorable, new Payload()))));
+
+            assertEquals(0, database.size(), "No part of the batch is queued");
+            assertTrue(database.claimReady(10, Long.MAX_VALUE / 2, "next", Long.MAX_VALUE / 2 + 60).isEmpty(),
+                    "No part of the batch is delivered");
+        } finally {
+            database.close();
+        }
+    }
+
+    @Test
     void anOutcomeItCannotStoreIsReturnedUnappliedWithoutItsDerivedItems() {
         MapDBQueueDatabase<Payload> database = new MapDBQueueDatabase<>(tempDir.resolve("unstorable.db").toFile(), 1);
         database.initialize();

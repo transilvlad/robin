@@ -167,10 +167,26 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
             }
         }
 
-        for (T newItem : batch.itemsToEnqueue(stale)) {
-            QueueItem<T> queueItem = QueueItem.ready(newItem);
-            removeIndexes(queueItem);
-            putItem(queueItem);
+        // All new items or none: they may be the parts of one message, which is refused when one fails.
+        List<QueueItem<T>> queued = new ArrayList<>();
+        try {
+            for (T newItem : batch.itemsToEnqueue(stale)) {
+                QueueItem<T> queueItem = QueueItem.ready(newItem);
+                queued.add(queueItem);
+                removeIndexes(queueItem);
+                putItem(queueItem);
+            }
+        } catch (Exception | AssertionError e) {
+            // Writing an item reads those stored beside it too; see readItem.
+            for (QueueItem<T> queueItem : queued) {
+                try {
+                    deleteInternal(queueItem.getUid());
+                } catch (Exception | AssertionError undo) {
+                    log.error("MapDB queue item of a failed batch not removed: uid={}, file={}, error={}",
+                            queueItem.getUid(), file.getAbsolutePath(), undo.getMessage());
+                }
+            }
+            throw e;
         }
 
         commit();

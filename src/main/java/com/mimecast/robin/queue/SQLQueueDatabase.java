@@ -453,7 +453,14 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             return Set.of();
         }
 
-        try (Connection connection = dataSource.getConnection()) {
+        Connection connection;
+        try {
+            connection = dataSource.getConnection();
+        } catch (SQLException e) {
+            log.error("Failed to apply queue mutations, no database connection: {}", e.getMessage());
+            throw new QueueUnavailableException("Failed to apply queue mutations", e);
+        }
+        try (connection) {
             connection.setAutoCommit(false);
 
             List<String> ackUids = new ArrayList<>();

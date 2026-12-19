@@ -6,7 +6,6 @@ import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.mime.EmailParser;
 import com.mimecast.robin.mime.headers.MimeHeader;
 import com.mimecast.robin.mx.SessionRouting;
-import com.mimecast.robin.queue.PersistentQueue;
 import com.mimecast.robin.queue.QueueFiles;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.signing.DkimSigningHelper;
@@ -68,8 +67,8 @@ public class RelayMessage {
     /**
      * Relay the message based on the connection and parser.
      *
-     * <p>Either every relay session is queued or none is: if one cannot be queued, those
-     * already queued are withdrawn, so the message can be refused with a temporary failure.
+     * <p>Either every relay session is queued or none is: they are queued in one write, so a
+     * message the queue does not take can be refused with a temporary failure.
      *
      * @return List of Session instances created for relay.
      * @throws IOException Unable to queue the relay sessions.
@@ -140,13 +139,11 @@ public class RelayMessage {
                 acquired.add(sources);
             }
 
-            List<RelaySession> queued = new ArrayList<>();
-            // Relay session whose files are persisted but not yet handed to the queue.
-            RelaySession unqueued = null;
-            int next = 0;
+            // Relay sessions whose files are persisted, queued together once all are ready.
+            List<RelaySession> relaySessions = new ArrayList<>();
+            boolean handedToQueue = false;
             try {
-                for (; next < sessions.size(); next++) {
-                    Session session = sessions.get(next);
+                for (Session session : sessions) {
                     // Wrap into a relay session. Folder selection is protocol-specific.
                     RelaySession relaySession = new RelaySession(session)
                             .setProtocol(mxSessions.contains(session) ? "mx" : "esmtp");
@@ -160,7 +157,7 @@ public class RelayMessage {
                     }
 
                     // Persist any envelope files to storage/queue before signing them.
-                    unqueued = relaySession;
+                    relaySessions.add(relaySession);
                     if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
                         throw new IOException("Failed to persist relay envelope files before enqueue");
                     }
@@ -179,62 +176,32 @@ public class RelayMessage {
                         relaySession.getSession().setBind(bindIp);
                         log.debug("IP pool bind: session={} pool={} ip={}", relaySession.getUID(), poolKey, bindIp);
                     }
-
-                    // Enqueue for relay delivery; on failure the queue files are cleaned up there.
-                    unqueued = null;
-                    QueueFiles.enqueue(relaySession);
-                    queued.add(relaySession);
-                    // Logged under the receiving session, so its log trail leads to the queued delivery.
-                    log.info("Queued relay: item={}, session={}, protocol={}", relaySession.getUID(),
-                            relaySession.getSession().getUID(), relaySession.getProtocol());
-
-                    // Message is safely persisted to the queue; release the references
-                    // the envelope clones acquired so the spool file can be freed.
-                    acquired.get(next).forEach(RefCountedFileMessageSource::release);
                 }
+
+                // Enqueue for relay delivery in one write, so the queue takes every relay session or none.
+                handedToQueue = true;
+                QueueFiles.enqueue(relaySessions);
             } catch (IOException | RuntimeException e) {
-                // Delete the queue files of a session that failed before enqueue, then withdraw those queued before it.
-                if (unqueued != null) {
-                    QueueFiles.deletePersistedFiles(unqueued);
-                }
-                withdraw(queued);
-                for (int i = next; i < sessions.size(); i++) {
-                    acquired.get(i).forEach(RefCountedFileMessageSource::release);
+                // The queue cleans up the files of sessions it was handed; delete those persisted before.
+                if (!handedToQueue) {
+                    relaySessions.forEach(QueueFiles::deletePersistedFiles);
                 }
                 log.warn("Unable to queue relay for session={}: {}", connection.getSession().getUID(), e.getMessage());
                 throw e instanceof IOException io ? io : new IOException("Unable to queue relay: " + e.getMessage(), e);
+            } finally {
+                // The message is queued or refused; release the references the envelope clones
+                // acquired so the spool file can be freed.
+                acquired.forEach(sources -> sources.forEach(RefCountedFileMessageSource::release));
+            }
+
+            for (RelaySession relaySession : relaySessions) {
+                // Logged under the receiving session, so its log trail leads to the queued delivery.
+                log.info("Queued relay: item={}, session={}, protocol={}", relaySession.getUID(),
+                        relaySession.getSession().getUID(), relaySession.getProtocol());
             }
         }
 
         return sessions;
-    }
-
-    /**
-     * Withdraws relay sessions already queued for a message that cannot be queued whole.
-     * <p>An item is claimed before it is removed, so one a worker already delivers is left to it.
-     * An item the queue cannot remove stays queued and is delivered, so a retry of the message by
-     * its sender may deliver that part twice; it is never lost.
-     *
-     * @param queued Relay sessions queued so far.
-     */
-    private void withdraw(List<RelaySession> queued) {
-        PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
-        for (RelaySession relaySession : queued) {
-            boolean removed;
-            try {
-                removed = queue.claimByUID(relaySession.getUID(), PersistentQueue.ItemClaim.WITHDRAW) != null
-                        && queue.deleteByUID(relaySession.getUID());
-            } catch (RuntimeException e) {
-                log.warn("Unable to withdraw queued relay, it will still be delivered: item={}", relaySession.getUID(), e);
-                continue;
-            }
-            if (removed) {
-                QueueFiles.deletePersistedFiles(relaySession);
-                log.info("Withdrew queued relay: item={}", relaySession.getUID());
-            } else {
-                log.warn("Unable to withdraw queued relay, it will still be delivered: item={}", relaySession.getUID());
-            }
-        }
     }
 
     /**

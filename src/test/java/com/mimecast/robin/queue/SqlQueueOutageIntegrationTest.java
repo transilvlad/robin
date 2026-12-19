@@ -1,10 +1,13 @@
 package com.mimecast.robin.queue;
 
+import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.io.Serializable;
 import java.sql.DriverManager;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -28,6 +31,36 @@ class SqlQueueOutageIntegrationTest {
             statement.execute("DROP TABLE IF EXISTS " + table);
         } catch (Exception e) {
             fail(e);
+        }
+    }
+
+    @Test
+    void itemsQueuedTogetherAreQueuedAllOrNone() {
+        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
+        assertNotNull(jdbcUrl, "Supply the isolated integration database URL");
+        String table = "queue_outage_test_" + UUID.randomUUID().toString().replace("-", "");
+        QueuePgSQL<RelaySession> queue = queue(jdbcUrl, table);
+        queue.initialize();
+        try (var connection = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+             var statement = connection.createStatement()) {
+            RelaySession first = new RelaySession(new Session());
+            RelaySession second = new RelaySession(new Session());
+            // Repeats the second's key, so the database refuses the last row of the write.
+            RelaySession repeated = RelaySession.restore(new Session(), second.getUID(), "esmtp", null, null, 0, 0, 0, 0);
+
+            assertThrows(RuntimeException.class,
+                    () -> queue.applyMutations(new QueueMutationBatch<>(List.of(), List.of(first, second, repeated))));
+            assertNull(queue.getByUID(first.getUID()), "no item of a refused write may be queued");
+            assertNull(queue.getByUID(second.getUID()), "no item of a refused write may be queued");
+
+            queue.close();
+            assertThrows(QueueUnavailableException.class,
+                    () -> queue.applyMutations(new QueueMutationBatch<>(List.of(), List.of(first))));
+            statement.execute("DROP TABLE IF EXISTS " + table);
+        } catch (Exception e) {
+            fail(e);
+        } finally {
+            queue.close();
         }
     }
 
@@ -109,7 +142,7 @@ class SqlQueueOutageIntegrationTest {
         }
     }
 
-    private static QueuePgSQL<String> queue(String jdbcUrl, String table) {
+    private static <T extends Serializable> QueuePgSQL<T> queue(String jdbcUrl, String table) {
         return new QueuePgSQL<>(new SQLQueueDatabase.DBConfig(jdbcUrl, "robin", "robin", table, 1, null, 250, 1));
     }
 }

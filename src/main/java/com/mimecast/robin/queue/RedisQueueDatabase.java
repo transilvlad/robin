@@ -121,7 +121,14 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
             }
         }
 
-        try (Jedis jedis = jedisPool.getResource()) {
+        Jedis jedis;
+        try {
+            jedis = jedisPool.getResource();
+        } catch (Exception e) {
+            log.error("Failed to apply queue mutations, no Redis connection: {}", e.getMessage());
+            throw new QueueUnavailableException("Failed to apply queue mutations", e);
+        }
+        try (jedis) {
             // The batch is written in one transaction, so a failed write leaves nothing applied for
             // a retry to find stale. Watching the claimed items aborts it if any claim changes
             // between the check and the write; it is then checked again.

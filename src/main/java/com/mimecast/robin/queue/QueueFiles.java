@@ -96,25 +96,40 @@ public final class QueueFiles {
 
     /**
      * Persist a relay session's envelope files to the storage/queue folder and enqueue it.
-     * <p>If the files cannot be persisted or the queue could not be reached, the files persisted
-     * for it are deleted again. A failure after the queue received the item leaves them in place:
-     * the queue may still have applied it, and its delivery needs them.
      *
      * @param relaySession RelaySession to enqueue.
      * @throws IOException Unable to persist the files or to enqueue the item.
+     * @see #enqueue(List)
      */
     public static void enqueue(RelaySession relaySession) throws IOException {
-        if (!persistEnvelopeFiles(relaySession)) {
-            deletePersistedFiles(relaySession);
-            throw new IOException("Unable to persist envelope files to the queue folder");
+        enqueue(List.of(relaySession));
+    }
+
+    /**
+     * Persist the envelope files of relay sessions to the storage/queue folder and enqueue them
+     * in one write, so the queue takes all of them or none.
+     * <p>If the files cannot be persisted or the queue could not be reached, the files persisted
+     * for them are deleted again. A failure after the queue received them leaves the files in
+     * place: the queue may still have applied the write, and their delivery needs them.
+     *
+     * @param relaySessions RelaySessions to enqueue.
+     * @throws IOException Unable to persist the files or to enqueue the items.
+     */
+    public static void enqueue(List<RelaySession> relaySessions) throws IOException {
+        for (RelaySession relaySession : relaySessions) {
+            if (!persistEnvelopeFiles(relaySession)) {
+                relaySessions.forEach(QueueFiles::deletePersistedFiles);
+                throw new IOException("Unable to persist envelope files to the queue folder");
+            }
         }
         try {
-            PersistentQueue.getInstance().enqueue(relaySession);
+            PersistentQueue.getInstance().applyMutations(new QueueMutationBatch<>(List.of(), relaySessions));
         } catch (QueueUnavailableException e) {
-            deletePersistedFiles(relaySession);
+            relaySessions.forEach(QueueFiles::deletePersistedFiles);
             throw new IOException("Unable to enqueue item: " + e.getMessage(), e);
         } catch (RuntimeException e) {
-            log.warn("Keeping queue files of item the queue may still have taken: item={}", relaySession.getUID());
+            log.warn("Keeping queue files of items the queue may still have taken: items={}",
+                    relaySessions.stream().map(RelaySession::getUID).toList());
             throw new IOException("Unable to enqueue item: " + e.getMessage(), e);
         }
     }

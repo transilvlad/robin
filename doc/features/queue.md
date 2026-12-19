@@ -594,7 +594,7 @@ While the queue fails, as while its database is down or read-only, the dispatche
 waits that double after each failure, from `dispatchIdleMaxMillis` up to 5 seconds, and logs the stack
 trace of the first failure only, so an outage does not fill the log.
 
-When the queue could not be reached at all, the queue files written for the message are deleted. When the database stopped answering after it received the item, it may still apply it once it recovers, so the files are kept and the item is delivered; the sender's retry may then deliver the message twice, but it is never lost. When a message needs several queue items, those already queued are withdrawn the same way: one the queue cannot remove is still delivered.
+When the queue could not be reached at all, the queue files written for the message are deleted. When the database stopped answering after it received the item, it may still apply it once it recovers, so the files are kept and the item is delivered; the sender's retry may then deliver the message twice, but it is never lost. When a message needs several queue items, as when it goes to more than one domain, they are queued in one write: the queue takes all of them or none.
 
 Bots act on a message only once the queue took it. A copy already saved to a local mailbox through Dovecot or Stalwart, such as the Sent folder copy of outbound mail, is not undone, and nor are the retries queued for mailboxes that did not take it: local mailboxes are saved to before the message is queued, after its scans, and a mailbox delivery cannot be taken back. The sender's retry then saves that copy again; a duplicate is preferred to losing the part that was not queued.
 

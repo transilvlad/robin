@@ -86,8 +86,15 @@ public class InMemoryQueueDatabase<T extends Serializable> implements QueueDatab
             }
         }
 
-        for (T newItem : batch.itemsToEnqueue(stale)) {
-            enqueue(QueueItem.ready(newItem));
+        // All new items or none: they may be the parts of one message, which is refused when one fails.
+        List<QueueItem<T>> queued = new ArrayList<>();
+        try {
+            for (T newItem : batch.itemsToEnqueue(stale)) {
+                queued.add(enqueue(QueueItem.ready(newItem)));
+            }
+        } catch (RuntimeException e) {
+            queued.forEach(item -> deleteInternal(item.getUid()));
+            throw e;
         }
         return stale;
     }

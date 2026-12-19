@@ -32,8 +32,7 @@ public class PersistentQueue<T extends Serializable> implements Closeable {
      */
     public enum ItemClaim {
         ADMIN_RETRY("admin-retry"),
-        ADMIN_BOUNCE("admin-bounce"),
-        WITHDRAW("relay-withdraw");
+        ADMIN_BOUNCE("admin-bounce");
 
         private final String owner;
 
