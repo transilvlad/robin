@@ -290,6 +290,7 @@
     ],
 
     // Maximum time in seconds to wait for RBL responses (default: 5).
+    // Providers that have not answered by then are interrupted, logged and counted as failed lookups.
     timeoutSeconds: 5
   },
 

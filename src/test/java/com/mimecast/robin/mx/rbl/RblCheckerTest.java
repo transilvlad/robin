@@ -250,14 +250,14 @@ class RblCheckerTest {
     }
 
     @Test
-    void checksStillQueuedWhenTheirConnectionGivesUpAreNotRun() throws Exception {
-        AtomicInteger asked = new AtomicInteger();
+    void checksStillRunningWhenTheirConnectionGivesUpAreInterrupted() throws Exception {
+        AtomicInteger finished = new AtomicInteger();
         Lookup.setDefaultResolver(new LocalDnsResolver() {
             @Override
             public Message send(Message question) {
-                asked.incrementAndGet();
                 try {
                     Thread.sleep(1500);
+                    finished.incrementAndGet();
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -269,9 +269,10 @@ class RblCheckerTest {
             for (int i = 0; i < 30; i++) {
                 providers.add("slow-" + i + ".example.com");
             }
-            assertTrue(RblChecker.checkIpAgainstRbls("10.0.0.12", providers, 1).isEmpty(), "Timed out");
+            List<RblResult> results = RblChecker.checkIpAgainstRbls("10.0.0.12", providers, 1);
+            assertTrue(results.stream().allMatch(RblResult::isFailed), "Timed out");
             Thread.sleep(2500);
-            assertTrue(asked.get() <= 10, "Only the checks that had a thread ran: " + asked.get());
+            assertEquals(0, finished.get(), "No lookup outlives its connection's timeout");
         } finally {
             Lookup.setDefaultResolver(new LocalDnsResolver());
         }

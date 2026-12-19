@@ -7,16 +7,16 @@ import org.xbill.DNS.TextParseException;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.stream.Collectors;
 
 /**
  * RBL (Realtime Blackhole List) Checker.
@@ -69,13 +69,10 @@ public class RblChecker {
 
     /**
      * Shared executor for parallel RBL queries.
-     * <p>Creating and shutting down a thread pool per connection wastes threads.
+     * <p>Virtual threads, so slow or hung lookups from some connections never queue
+     * the lookups of others behind a fixed number of threads.
      */
-    private static final ExecutorService RBL_EXECUTOR = Executors.newFixedThreadPool(10, runnable -> {
-        Thread thread = new Thread(runnable, "rbl-checker");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final ExecutorService RBL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     /**
      * Check if an IP address is listed in multiple RBL services.
@@ -90,10 +87,12 @@ public class RblChecker {
 
     /**
      * Check if an IP address is listed in multiple RBL services with a specified timeout.
+     * <p>Providers are queried in parallel. Lookups still running when the timeout expires are
+     * interrupted and reported as failed; the answers that did arrive are kept.
      *
      * @param ip             The IP address to check
      * @param rblProviders   List of RBL provider domains
-     * @param timeoutSeconds Timeout in seconds for each RBL query
+     * @param timeoutSeconds Timeout in seconds for all RBL queries
      * @return List of RBL check results
      */
     public static List<RblResult> checkIpAgainstRbls(String ip, List<String> rblProviders, int timeoutSeconds) {
@@ -109,25 +108,28 @@ public class RblChecker {
             return cached.results();
         }
 
-        // Create a future for each RBL check
-        List<CompletableFuture<RblResult>> futures = rblProviders.stream()
-                .map(rbl -> CompletableFuture.supplyAsync(
-                        () -> checkIpAgainstRbl(ip, rbl),
-                        RBL_EXECUTOR
-                ))
-                .collect(Collectors.toList());
         try {
-            // Combine all futures into a single future that completes when all checks complete
-            CompletableFuture<List<RblResult>> allFutures = CompletableFuture.allOf(
-                    futures.toArray(new CompletableFuture[0])
-            ).thenApply(v ->
-                    futures.stream()
-                            .map(CompletableFuture::join)
-                            .collect(Collectors.toList())
-            );
+            // Lookups still running at the timeout are interrupted, so they never outlive this check.
+            List<Callable<RblResult>> checks = rblProviders.stream()
+                    .<Callable<RblResult>>map(rbl -> () -> checkIpAgainstRbl(ip, rbl))
+                    .toList();
+            List<Future<RblResult>> futures = RBL_EXECUTOR.invokeAll(checks, timeoutSeconds, TimeUnit.SECONDS);
 
-            // Wait for completion with timeout
-            List<RblResult> results = allFutures.get(timeoutSeconds, TimeUnit.SECONDS);
+            // Keep the answers that arrived, so a slow provider does not discard a listing from another.
+            List<RblResult> results = new ArrayList<>(futures.size());
+            List<String> timedOut = new ArrayList<>();
+            for (int i = 0; i < futures.size(); i++) {
+                String rbl = rblProviders.get(i);
+                if (futures.get(i).isCancelled()) {
+                    timedOut.add(rbl);
+                    results.add(new RblResult(ip, rbl, false, Collections.emptyList(), true));
+                } else {
+                    results.add(futures.get(i).get());
+                }
+            }
+            if (!timedOut.isEmpty()) {
+                log.warn("RBL checks of {} timed out after {} seconds: {}", ip, timeoutSeconds, timedOut);
+            }
 
             // Cache completed lookups only; timeouts and failures are retried on next connection.
             if (results.stream().noneMatch(RblResult::isFailed)) {
@@ -135,14 +137,10 @@ public class RblChecker {
             }
 
             return results;
-        } catch (TimeoutException e) {
-            // Checks still waiting for a thread are dropped, so a slow DNS does not leave a backlog
-            // that makes later connections' checks time out too.
-            futures.forEach(future -> future.cancel(false));
-            log.warn("RBL checks of {} timed out after {} seconds", ip, timeoutSeconds);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             return Collections.emptyList();
         } catch (Exception e) {
-            futures.forEach(future -> future.cancel(false));
             log.error("Error checking IP against RBLs: {}", e.getMessage());
             return Collections.emptyList();
         }
