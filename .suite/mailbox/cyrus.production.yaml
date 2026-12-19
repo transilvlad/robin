@@ -1,6 +1,7 @@
 # Production settings for the Cyrus mailbox backend.
 x-runtime: &runtime
   restart: unless-stopped
+  security_opt: [no-new-privileges:true]
   logging:
     driver: json-file
     options:

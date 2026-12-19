@@ -538,6 +538,14 @@ class ProductionHardeningModelTest(unittest.TestCase):
                 for name in ("suite-roundcube", "suite-admin", "suite-postgres"):
                     self.assertNotIn("suite-mailbox", services[name].get("networks", {}), name)
 
+    def test_production_services_cannot_gain_privileges_through_exec(self):
+        for backend, services in self.each_backend():
+            # The Dovecot compatibility backend is not yet verified with this option.
+            mailbox = () if backend == "dovecot" else ("suite-cyrus", "suite-imap-proxy")
+            for name in ("suite-robin", "suite-postgres", "suite-redis", "suite-clamav", "suite-rspamd",
+                         "suite-roundcube", *mailbox):
+                self.assertIn("no-new-privileges:true", services[name].get("security_opt", []), name)
+
     def test_postgres_reserves_connections_for_robin_and_caps_webmail_and_admin(self):
         limits = (SUITE / "db-init" / "04-connection-limits.sql").read_text(encoding="utf-8")
         caps = {role: int(value) for role, value in
