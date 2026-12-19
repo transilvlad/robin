@@ -339,6 +339,23 @@ class DestinationConcurrencyTest {
     }
 
     @Test
+    void anOutcomeTheQueueGaveItselfNeitherFailsNorClearsADestination() {
+        var limits = new DestinationConcurrency(0, 5);
+        deliver(limits, item("mx", "dead.example"), "101 Connection refused", 1000);
+        // No server is contacted to prepare the notifications an item owes, nor to expire or bounce it.
+        var owing = item("mx", "dead.example");
+        owing.getPayload().getSession().getSessionTransactionList().addTransaction("QUEUE", "550 5.1.1 Missing", true);
+        deliver(limits, owing, "550 5.1.1 Missing", 1001);
+        assertTrue(limits.isFailing("mx-domain:dead.example"));
+
+        var unreached = item("mx", "up.example");
+        unreached.getPayload().getSession().getSessionTransactionList()
+                .addTransaction("QUEUE", "101 Connection refused", true);
+        deliver(limits, unreached, "101 Connection refused", 1001);
+        assertFalse(limits.isFailing("mx-domain:up.example"));
+    }
+
+    @Test
     void aDestinationGivingNoReplyTakesAtMostItsShareOfWorkersBeforeAnyDeliveryFails() {
         var limits = new DestinationConcurrency(0, 5, null, 2);
         var first = limits.tryAcquire(item("mx", "silent.example"), 1000, 0).orElseThrow();

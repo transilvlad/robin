@@ -173,6 +173,24 @@ class QueuePayloadCodecTest {
     }
 
     @Test
+    void owedNotificationsAreKeptOnlyWhenOwed() {
+        RelaySession delivering = QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(
+                new RelaySession(new Session().setUID("delivering"))));
+        assertEquals(null, delivering.getOwedNotificationError());
+        assertEquals(0, delivering.getNotificationAttempts());
+
+        RelaySession owing = QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(
+                new RelaySession(new Session().setUID("owing")).owesNotifications("550 5.1.1 Missing", 3,
+                        List.of(new RelaySession.OwedRecipient(0, "one@example.net", "550 5.1.1 Missing"),
+                                new RelaySession.OwedRecipient(1, "two@example.net", "552 5.2.2 Full")))));
+        assertEquals("550 5.1.1 Missing", owing.getOwedNotificationError());
+        assertEquals(3, owing.getNotificationAttempts());
+        assertEquals(List.of(new RelaySession.OwedRecipient(0, "one@example.net", "550 5.1.1 Missing"),
+                new RelaySession.OwedRecipient(1, "two@example.net", "552 5.2.2 Full")), owing.getOwedRecipients());
+        assertEquals("owing", owing.getSession().getUID());
+    }
+
+    @Test
     void payloadsHoldingOtherClassesAreNotRead() {
         // A class Robin never queues, standing in for one whose reading runs code.
         java.io.File foreign = new java.io.File("/etc/passwd");

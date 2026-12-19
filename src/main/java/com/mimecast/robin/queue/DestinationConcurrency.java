@@ -550,7 +550,8 @@ final class DestinationConcurrency {
      * <p>It got none when its reason is a {@code 101} connection error and the session holds no
      * reply, not even the greeting: a connection error after the server replied, such as a reset or
      * a read timeout while sending a large message, says nothing about the destination being down.
-     * A failure before reaching any server, such as on DNS, says nothing either way.
+     * A failure before reaching any server, such as on DNS, says nothing either way, and neither
+     * does an outcome the queue gave without trying one.
      */
     private static Reply reply(QueueMutation<RelaySession> outcome) {
         if (outcome.type() == QueueMutationType.ACK) {
@@ -559,6 +560,11 @@ final class DestinationConcurrency {
         RelaySession relay = outcome.item() != null ? outcome.item().getPayload() : null;
         if (relay != null && relay.getSession() != null) {
             var transactions = relay.getSession().getSessionTransactionList();
+            // An outcome the queue gave itself, as for an expired item or one owing only notifications,
+            // came from no server.
+            if (transactions.getTransactions().stream().anyMatch(transaction -> "QUEUE".equals(transaction.getCommand()))) {
+                return Reply.UNKNOWN;
+            }
             boolean replied = !transactions.getEnvelopes().isEmpty() || transactions.getTransactions().stream()
                     .anyMatch(transaction -> !"DNS".equals(transaction.getCommand()) && !isConnectionError(transaction));
             if (replied) {

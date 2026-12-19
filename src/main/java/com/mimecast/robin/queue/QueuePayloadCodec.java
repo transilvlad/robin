@@ -86,6 +86,17 @@ final class QueuePayloadCodec {
             output.writeLong(relaySession.getCreateTime());
             output.writeLong(relaySession.getLastRetryTime());
             writeSession(output, relaySession.getSession());
+            // Optional, so earlier versions, which ignore what follows the session, still read it.
+            if (relaySession.getOwedNotificationError() != null) {
+                writeString(output, relaySession.getOwedNotificationError());
+                output.writeInt(relaySession.getNotificationAttempts());
+                output.writeInt(relaySession.getOwedRecipients().size());
+                for (RelaySession.OwedRecipient owed : relaySession.getOwedRecipients()) {
+                    output.writeInt(owed.envelope());
+                    writeString(output, owed.recipient());
+                    writeString(output, owed.reason());
+                }
+            }
             output.flush();
             return bos.toByteArray();
         }
@@ -101,8 +112,18 @@ final class QueuePayloadCodec {
         long createTime = input.readLong();
         long lastRetryTime = input.readLong();
         Session session = readSession(input);
-        return RelaySession.restore(session, uid, protocol, mailbox, poolKey, retryCount, maxRetryCount, createTime,
-                lastRetryTime);
+        RelaySession relaySession = RelaySession.restore(session, uid, protocol, mailbox, poolKey, retryCount,
+                maxRetryCount, createTime, lastRetryTime);
+        if (input.available() > 0) {
+            String error = readString(input);
+            int attempts = input.readInt();
+            List<RelaySession.OwedRecipient> owed = new ArrayList<>();
+            for (int count = input.available() > 0 ? input.readInt() : 0; owed.size() < count; ) {
+                owed.add(new RelaySession.OwedRecipient(input.readInt(), readString(input), readString(input)));
+            }
+            relaySession.owesNotifications(error, attempts, owed);
+        }
+        return relaySession;
     }
 
     private static byte[] serializeJavaPayload(Serializable payload) throws IOException {

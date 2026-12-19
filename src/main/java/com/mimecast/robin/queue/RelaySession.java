@@ -9,6 +9,7 @@ import java.io.Serializable;
 import java.text.SimpleDateFormat;
 import java.time.Instant;
 import java.util.Date;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -64,6 +65,31 @@ public class RelaySession implements Serializable {
      * Last retry bump time (epoch seconds).
      */
     private long lastRetryTime = 0;
+
+    /**
+     * Error delivery ended with, while delivery status notifications for its recipients are still
+     * owed, or null while delivery goes on.
+     */
+    private String owedNotificationError;
+
+    /**
+     * Attempts made to prepare the owed notifications.
+     */
+    private int notificationAttempts = 0;
+
+    /**
+     * Why each recipient still owed a notification failed, as the replies that said so are not kept.
+     */
+    private List<OwedRecipient> owedRecipients = List.of();
+
+    /**
+     * Why a recipient owed a notification failed.
+     *
+     * @param envelope  Index of its envelope in the session.
+     * @param recipient Recipient address.
+     * @param reason    Reply its delivery failed with.
+     */
+    public record OwedRecipient(int envelope, String recipient, String reason) implements Serializable {}
 
     /**
      * Constructs a new RelaySession instance.
@@ -217,6 +243,58 @@ public class RelaySession implements Serializable {
     }
 
     /**
+     * Gets the error delivery ended with, while notifications for the recipients left are owed.
+     *
+     * @return Error, or null while delivery goes on.
+     */
+    public String getOwedNotificationError() {
+        return owedNotificationError;
+    }
+
+    /**
+     * Gets the attempts made to prepare the owed notifications.
+     *
+     * @return Attempts.
+     */
+    public int getNotificationAttempts() {
+        return notificationAttempts;
+    }
+
+    /**
+     * Gets why each recipient still owed a notification failed.
+     *
+     * @return Recipients, by envelope index.
+     */
+    public List<OwedRecipient> getOwedRecipients() {
+        return owedRecipients;
+    }
+
+    /**
+     * Ends delivery with an error, leaving the recipients left to be notified, not delivered to.
+     *
+     * @param error      Error delivery ended with.
+     * @param attempts   Attempts made to prepare their notifications.
+     * @param recipients Why each of them failed, which {@link #getRejection(MessageEnvelope, String)} then gives.
+     * @return Self.
+     */
+    public RelaySession owesNotifications(String error, int attempts, List<OwedRecipient> recipients) {
+        this.owedNotificationError = error;
+        this.notificationAttempts = attempts;
+        this.owedRecipients = List.copyOf(recipients);
+        return this;
+    }
+
+    /**
+     * Records that no notification is owed any more, once all are prepared, so the item is
+     * delivered, not notified again, if an administrator retries it.
+     *
+     * @return Self.
+     */
+    public RelaySession owesNoNotifications() {
+        return owesNotifications(null, 0, List.of());
+    }
+
+    /**
      * Gets last retry time in epoch seconds.
      *
      * @return Long.
@@ -270,6 +348,11 @@ public class RelaySession implements Serializable {
     public String getRejection(MessageEnvelope envelope, String recipient) {
         var transactions = session.getSessionTransactionList();
         int index = session.getEnvelopes().indexOf(envelope);
+        for (OwedRecipient owed : owedRecipients) {
+            if (owed.envelope() == index && owed.recipient().equals(recipient)) {
+                return owed.reason();
+            }
+        }
         if (index >= 0 && index < transactions.getEnvelopes().size()) {
             var envelopeTransactions = transactions.getEnvelopes().get(index);
             for (var finalReply : envelopeTransactions.getLmtp()) {

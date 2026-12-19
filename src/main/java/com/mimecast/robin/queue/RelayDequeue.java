@@ -28,7 +28,6 @@ import java.util.concurrent.atomic.AtomicLong;
 public class RelayDequeue {
     private static final Logger log = LogManager.getLogger(RelayDequeue.class);
     private static final AtomicLong RESCHEDULE_COUNT = new AtomicLong(0);
-    private static final long NOTIFICATION_RETRY_SECONDS = 60;
 
     private final PersistentQueue<RelaySession> queue;
     private final PooledLmtpDelivery pooledLmtpDelivery;
@@ -78,6 +77,9 @@ public class RelayDequeue {
             return new RelayQueueWorkResult(QueueMutation.acknowledge(queueItem), List.of(), List.of());
         }
 
+        if (relaySession.getOwedNotificationError() != null) {
+            return notifyOwed(queueItem, relaySession);
+        }
         long maximumAge = RetryScheduler.getMaxAgeSeconds();
         if (maximumAge > 0 && currentEpochSeconds - queueItem.getCreatedAtEpochSeconds() >= maximumAge) {
             return expireClaimedItem(queueItem);
@@ -344,7 +346,7 @@ public class RelayDequeue {
             return new RelayQueueWorkResult(QueueMutation.reschedule(item, item.getNextAttemptAtEpochSeconds(),
                     item.getLastError()), List.of(), discarded);
         }
-        item.setPayload(session).setRetryCount(session.getRetryCount()).dead(reason);
+        item.setPayload(session.owesNoNotifications()).setRetryCount(session.getRetryCount()).dead(reason);
         return new RelayQueueWorkResult(QueueMutation.dead(item, reason), prepared.sessions(), List.of());
     }
 
@@ -353,8 +355,23 @@ public class RelayDequeue {
         if (session == null || session.getSession() == null) {
             return new RelayQueueWorkResult(QueueMutation.acknowledge(item), List.of(), List.of());
         }
+        if (session.getOwedNotificationError() != null) {
+            return notifyOwed(item, session);
+        }
         session.getSession().getSessionTransactionList().clear();
         String error = "554 5.4.7 Delivery time expired";
+        session.getSession().getSessionTransactionList().addTransaction("QUEUE", error, true);
+        return deadSession(item, session, List.of(), error);
+    }
+
+    /**
+     * Prepares the notifications still owed for an item whose delivery has ended, each giving why
+     * its recipient failed, without delivering it again.
+     */
+    private RelayQueueWorkResult notifyOwed(QueueItem<RelaySession> item, RelaySession session) {
+        String error = session.getOwedNotificationError();
+        session.getSession().getSessionTransactionList().clear();
+        // Given for a recipient without a reason of its own.
         session.getSession().getSessionTransactionList().addTransaction("QUEUE", error, true);
         return deadSession(item, session, List.of(), error);
     }
@@ -366,18 +383,26 @@ public class RelayDequeue {
         if (!prepared.unprepared().isEmpty()) {
             return awaitNotifications(item, session, cleanupPaths, prepared, error);
         }
-        item.setPayload(session).setRetryCount(session.getRetryCount()).dead(error);
+        item.setPayload(session.owesNoNotifications()).setRetryCount(session.getRetryCount()).dead(error);
         return new RelayQueueWorkResult(QueueMutation.dead(item, error), prepared.sessions(), cleanupPaths);
     }
 
     /**
      * Enqueues the prepared notifications and retires their recipients, keeping only recipients
      * whose notification is still owed. Dead-lettering now would lose those notifications.
+     * <p>The item is not delivered again: its later claims only prepare the owed notifications,
+     * waiting longer each time as the retry schedule does, so a store that stays unwritable is not
+     * tried every minute.
      */
     private RelayQueueWorkResult awaitNotifications(QueueItem<RelaySession> item, RelaySession session,
                                                    List<Path> cleanupPaths, PreparedNotifications prepared,
                                                    String error) {
         Set<RecipientFailure> owed = new LinkedHashSet<>(prepared.unprepared());
+        // Read before envelopes are retired, which moves those left.
+        List<String> reasons = new ArrayList<>(owed.size());
+        for (RecipientFailure failure : owed) {
+            reasons.add(session.getRejection(failure.envelope(), failure.recipient()));
+        }
         List<MessageEnvelope> retired = new ArrayList<>();
         for (MessageEnvelope envelope : session.getSession().getEnvelopes()) {
             if (envelope.getRcpts() != null) {
@@ -389,10 +414,22 @@ public class RelayDequeue {
         session.getSession().getEnvelopes().removeAll(retired);
         List<Path> paths = new ArrayList<>(cleanupPaths);
         paths.addAll(collectCleanupPaths(retired));
+        List<RelaySession.OwedRecipient> recipients = new ArrayList<>(owed.size());
+        int index = 0;
+        for (RecipientFailure failure : owed) {
+            int envelope = session.getSession().getEnvelopes().indexOf(failure.envelope());
+            String reason = reasons.get(index++);
+            if (envelope >= 0) recipients.add(new RelaySession.OwedRecipient(envelope, failure.recipient(), reason));
+        }
+        // A retry keeps the error delivery ended with, not the one given for its notifications.
+        String ended = session.getOwedNotificationError() != null ? session.getOwedNotificationError() : error;
+        int attempts = session.getNotificationAttempts() + 1;
+        session.owesNotifications(ended, attempts, recipients);
         item.setPayload(session).setRetryCount(session.getRetryCount());
         RESCHEDULE_COUNT.incrementAndGet();
-        long nextAttempt = java.time.Instant.now().getEpochSecond() + NOTIFICATION_RETRY_SECONDS;
-        return new RelayQueueWorkResult(QueueMutation.reschedule(item, nextAttempt, error),
+        int wait = RetryScheduler.getNextRetry(Math.min(attempts, RetryScheduler.getTotalRetries()));
+        long nextAttempt = java.time.Instant.now().getEpochSecond() + Math.max(1, wait);
+        return new RelayQueueWorkResult(QueueMutation.reschedule(item, nextAttempt, ended),
                 prepared.sessions(), paths);
     }
 

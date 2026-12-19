@@ -273,6 +273,86 @@ class RelayRecipientFailureTest {
     }
 
     @Test
+    void anItemOwingOnlyNotificationsIsNotDeliveredAgain() {
+        var relay = relay(envelope("author@example.com", "hard@example.net"));
+        queue.enqueue(relay);
+        long now = Instant.now().getEpochSecond();
+        var claimed = queue.claimReady(1, now, "test", now + 100).getFirst();
+        var held = failingNotifications(item -> item.getSession().getSessionTransactionList().addEnvelope(
+                rcpts("hard@example.net", "550 5.1.1 Missing"))).processClaimedItem(claimed, now);
+        assertEquals(QueueMutationType.RESCHEDULE, held.mutation().type());
+        long first = held.mutation().nextAttemptAtEpochSeconds() - now;
+        assertTrue(first >= RetryScheduler.getFirstWaitMinutes() * 60L * 0.5,
+                "The owed notification waits as a retry would, not a minute: " + first + "s");
+        queue.applyMutations(new QueueMutationBatch<>(List.of(held.mutation()), List.of()));
+
+        long next = held.mutation().nextAttemptAtEpochSeconds();
+        var reclaimed = queue.claimReady(1, next, "next", next + 100).getFirst();
+        assertEquals("550 5.1.1 Missing", reclaimed.getPayload().getOwedNotificationError());
+        var again = failingNotifications(item -> fail("A finished item must not be delivered again"))
+                .processClaimedItem(reclaimed, next);
+        assertEquals(QueueMutationType.RESCHEDULE, again.mutation().type());
+        assertEquals(2, again.mutation().item().getPayload().getNotificationAttempts());
+        queue.applyMutations(new QueueMutationBatch<>(List.of(again.mutation()), List.of()));
+
+        long last = again.mutation().nextAttemptAtEpochSeconds();
+        var recovered = new RelayDequeue(queue) {
+            @Override void attemptDelivery(RelaySession item) { fail("A finished item must not be delivered again"); }
+        }.processClaimedItem(queue.claimReady(1, last, "last", last + 100).getFirst(), last);
+        assertEquals(QueueMutationType.DEAD, recovered.mutation().type());
+        assertEquals("550 5.1.1 Missing", recovered.mutation().lastError());
+        assertEquals(1, recovered.newItems().size(), "The owed notification is prepared once persistence recovers");
+        notifications.add(Path.of(recovered.newItems().getFirst().getSession().getEnvelopes().getFirst().getFile()));
+        assertNull(recovered.mutation().item().getPayload().getOwedNotificationError(),
+                "Nothing is owed any more, so an administrator's retry delivers it and does not notify again");
+        assertEquals(List.of(), recovered.mutation().item().getPayload().getOwedRecipients());
+    }
+
+    @Test
+    void owedNotificationsKeepEachRecipientsReasonAndOutliveExpiry() throws Exception {
+        var relay = relay(envelope("author@example.com", "one@example.net", "two@example.net"));
+        queue.enqueue(relay);
+        long now = Instant.now().getEpochSecond();
+        var claimed = queue.claimReady(1, now, "test", now + 100).getFirst();
+        var held = failingNotifications(item -> item.getSession().getSessionTransactionList().addEnvelope(
+                rcpts("one@example.net", "550 5.1.1 One missing", "two@example.net", "552 5.2.2 Two full")))
+                .processClaimedItem(claimed, now);
+        assertEquals(QueueMutationType.RESCHEDULE, held.mutation().type());
+        queue.applyMutations(new QueueMutationBatch<>(List.of(held.mutation()), List.of()));
+        String owed = held.mutation().item().getPayload().getOwedNotificationError();
+
+        long next = held.mutation().nextAttemptAtEpochSeconds();
+        var reclaimed = queue.claimReady(1, next, "next", next + 100).getFirst();
+        // Past its maximum age by now; the notifications still give why each recipient failed.
+        var expired = new RelayDequeue(queue).expireClaimedItem(reclaimed);
+        assertEquals(QueueMutationType.DEAD, expired.mutation().type());
+        assertEquals(owed, expired.mutation().lastError(), "The reason delivery ended is kept");
+        assertEquals(1, expired.newItems().size());
+        notifications.add(Path.of(expired.newItems().getFirst().getSession().getEnvelopes().getFirst().getFile()));
+        String report = report(expired.newItems().getFirst());
+        assertTrue(report.contains("Diagnostic-Code: SMTP; 550 5.1.1 One missing"), report);
+        assertTrue(report.contains("Status: 5.1.1"), report);
+        assertTrue(report.contains("Diagnostic-Code: SMTP; 552 5.2.2 Two full"), report);
+        assertTrue(report.contains("Status: 5.2.2"), report);
+        assertFalse(report.contains("5.4.7"), report);
+    }
+
+    @Test
+    void anOwedNotificationKeepsItsReasonWhenItsPreparationFailsAgainAfterExpiry() {
+        var relay = relay(envelope("author@example.com", "hard@example.net"));
+        queue.enqueue(relay);
+        long now = Instant.now().getEpochSecond();
+        var claimed = queue.claimReady(1, now, "test", now + 100).getFirst();
+        var worker = failingNotifications(item -> item.getSession().getSessionTransactionList().addEnvelope(
+                rcpts("hard@example.net", "550 5.1.1 Missing")));
+        var held = worker.processClaimedItem(claimed, now);
+        var again = worker.expireClaimedItem(held.mutation().item());
+        assertEquals(QueueMutationType.RESCHEDULE, again.mutation().type());
+        assertEquals("550 5.1.1 Missing", again.mutation().item().getPayload().getOwedNotificationError());
+        assertEquals("550 5.1.1 Missing", again.mutation().lastError());
+    }
+
+    @Test
     void expiredItemWithFailedNotificationIsHeldUntilTheNotificationIsPrepared() {
         var relay = relay(envelope("author@example.com", "late@example.net"));
         queue.enqueue(relay);

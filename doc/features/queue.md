@@ -34,6 +34,13 @@ are removed separately; temporary 4xx and unconfirmed DATA recipients retain the
 original retry content. Explicitly disabled notifications and null reverse paths
 still suppress DSNs. If preparing any notification fails, already-prepared
 notification files are cleaned and no queue mutation is returned.
+When delivery of an item has ended, by permanent failures, retries or age, but
+a notification cannot be prepared, as when the store cannot be written, the
+prepared ones are queued and the item keeps only the recipients still owed one.
+It is not delivered again: each later claim only prepares those notifications,
+waiting between tries as the retry schedule does. The item keeps why each of
+those recipients failed, so each notification gives its own recipient's reason,
+also once the item is past its maximum age.
 
 LMTP RCPT admission is not final mailbox delivery. DATA and BDAT LAST read one
 final reply for each admitted recipient, including replies after a rejection.
