@@ -35,6 +35,11 @@ import java.util.concurrent.atomic.AtomicLong;
 public class LmtpConnectionPool {
     private static final Logger log = LogManager.getLogger(LmtpConnectionPool.class);
 
+    /**
+     * How often a borrow waiting after a refused connection checks that a borrowed one can still come back.
+     */
+    private static final long WAIT_SLICE_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
+
     private final BlockingQueue<PooledLmtpConnection> idleConnections;
     private final int maxSize;
     private final long borrowTimeoutSeconds;
@@ -105,7 +110,8 @@ public class LmtpConnectionPool {
      * Borrows a connection from the pool.
      * <p>
      * First tries to get an idle connection. If none available and under max size,
-     * creates a new connection. If at max size, waits for an idle connection.
+     * creates a new connection. If at max size, or no server takes a new connection,
+     * waits for a borrowed connection to come back, failing at once when none is borrowed.
      *
      * @param envelope The envelope to deliver (used to set up fresh session).
      * @return A pooled connection ready for use, or null if timeout/failure.
@@ -127,6 +133,7 @@ public class LmtpConnectionPool {
         }
 
         // Try to create a new connection if under limit
+        boolean refused = false;
         if (totalConnections.get() < maxSize) {
             pooled = createNewConnection(envelope);
             if (pooled != null) {
@@ -135,13 +142,23 @@ public class LmtpConnectionPool {
                         idleConnections.size(), totalConnections.get(), borrowedCount.get());
                 return pooled;
             }
+            // No server took a new connection, so only a borrowed one coming back can serve this delivery.
+            refused = true;
         }
 
         // Wait for an idle connection
         try {
             log.debug("Pool exhausted, waiting for idle connection (max={}, borrowed={})",
                     maxSize, borrowedCount.get());
-            pooled = idleConnections.poll(borrowTimeoutSeconds, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(borrowTimeoutSeconds);
+            long remaining;
+            while (pooled == null && (remaining = deadline - System.nanoTime()) > 0) {
+                // With none borrowed, waiting would only delay the failure.
+                if (refused && borrowedCount.get() == 0) {
+                    return null;
+                }
+                pooled = idleConnections.poll(Math.min(remaining, WAIT_SLICE_NANOS), TimeUnit.NANOSECONDS);
+            }
             if (pooled != null) {
                 if (validateConnection(pooled) && resetConnection(pooled)) {
                     prepareForReuse(pooled, envelope);

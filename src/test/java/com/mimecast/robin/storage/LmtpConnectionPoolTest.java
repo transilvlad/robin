@@ -3,6 +3,7 @@ package com.mimecast.robin.storage;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.Session;
+import com.mimecast.robin.util.Sleep;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedReader;
@@ -12,11 +13,15 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class LmtpConnectionPoolTest {
 
@@ -79,6 +84,59 @@ class LmtpConnectionPoolTest {
     }
 
     @Test
+    void borrowFailsAtOnceWhenNoServerTakesANewConnection() {
+        var pool = new LmtpConnectionPool(4, 30, 60, 60, 10, List.of("127.0.0.1"), 24, false) {
+            @Override
+            protected PooledLmtpConnection createNewConnection(MessageEnvelope envelope) {
+                return null;
+            }
+        };
+
+        // Nothing is borrowed, so no connection can come back to wait for.
+        assertNull(assertTimeoutPreemptively(Duration.ofSeconds(5), () -> pool.borrow(envelope())));
+        assertEquals(0, pool.getBorrowedCount());
+    }
+
+    @Test
+    void borrowWaitsForABorrowedConnectionWhenNoServerTakesANewOne() throws Exception {
+        TestLmtpConnectionPool pool = new TestLmtpConnectionPool(3, 30);
+        LmtpConnectionPool.PooledLmtpConnection busy = pool.borrow(envelope());
+        pool.refuseNewConnections = true;
+
+        Thread delivery = new Thread(() -> {
+            Sleep.nap(200);
+            pool.returnConnection(busy);
+        });
+        delivery.start();
+        try {
+            // The server is at its connection limit, not down: the busy connection serves this delivery.
+            assertSame(busy, assertTimeoutPreemptively(Duration.ofSeconds(10), () -> pool.borrow(envelope())));
+            assertEquals(0, pool.getBorrowTimeoutCount());
+        } finally {
+            delivery.join();
+        }
+    }
+
+    @Test
+    void borrowStopsWaitingOnceNoBorrowedConnectionCanComeBack() throws Exception {
+        TestLmtpConnectionPool pool = new TestLmtpConnectionPool(3, 30);
+        LmtpConnectionPool.PooledLmtpConnection busy = pool.borrow(envelope());
+        pool.refuseNewConnections = true;
+
+        Thread delivery = new Thread(() -> {
+            Sleep.nap(200);
+            pool.invalidate(busy);
+        });
+        delivery.start();
+        try {
+            // The server went down under the busy connection too, so the pool timeout is not waited out.
+            assertNull(assertTimeoutPreemptively(Duration.ofSeconds(10), () -> pool.borrow(envelope())));
+        } finally {
+            delivery.join();
+        }
+    }
+
+    @Test
     void aServerThatDidNotAcceptIsTriedLastForAMinute() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
             Thread lmtp = new Thread(() -> {
@@ -128,13 +186,21 @@ class LmtpConnectionPoolTest {
         private int closeCount;
         private int resetCount;
         private boolean resetSucceeds = true;
+        private volatile boolean refuseNewConnections;
 
         private TestLmtpConnectionPool(int maxMessagesPerConnection) {
-            super(4, 1, 60, 60, maxMessagesPerConnection, List.of("127.0.0.1"), 24, false);
+            this(maxMessagesPerConnection, 1);
+        }
+
+        private TestLmtpConnectionPool(int maxMessagesPerConnection, long borrowTimeoutSeconds) {
+            super(4, borrowTimeoutSeconds, 60, 60, maxMessagesPerConnection, List.of("127.0.0.1"), 24, false);
         }
 
         @Override
         protected PooledLmtpConnection createNewConnection(MessageEnvelope envelope) {
+            if (refuseNewConnections) {
+                return null;
+            }
             Connection connection = new Connection(new Session());
             connection.getSession().addEnvelope(envelope);
             return trackNewConnection(connection, "test");
