@@ -179,11 +179,23 @@ public class ImapClient implements AutoCloseable {
      * @return The Message if found, otherwise null.
      */
     public Message searchByHeader(String header, String messageId) {
+        List<Message> found = searchAllByHeader(header, messageId);
+        return found.isEmpty() ? null : found.getFirst();
+    }
+
+    /**
+     * Searches for every email whose header contains a Message-ID, using IMAP SEARCH.
+     *
+     * @param header    Header to search, for example Message-ID or In-Reply-To.
+     * @param messageId The Message-ID to search for.
+     * @return List of Messages (possibly empty). Never returns null.
+     */
+    public List<Message> searchAllByHeader(String header, String messageId) {
         log.debug("Searching for {} using IMAP SEARCH: {}", header, messageId);
         try {
             if (!open(buildProperties())) {
                 log.error("Folder '{}' not found or does not exist on host {}", folder, host);
-                return null;
+                return new ArrayList<>();
             }
 
             // IMAP SEARCH HEADER matches a substring, as the linear scan does.
@@ -191,19 +203,19 @@ public class ImapClient implements AutoCloseable {
             Message[] results = mailbox.search(searchTerm);
 
             if (results != null && results.length > 0) {
-                log.debug("IMAP SEARCH found {} message(s), returning first match", results.length);
-                return results[0];
+                log.debug("IMAP SEARCH found {} message(s)", results.length);
+                return Arrays.asList(results);
             }
 
             log.debug("IMAP SEARCH found no matching messages");
-            return null;
+            return new ArrayList<>();
 
         } catch (MessagingException me) {
             log.warn("IMAP SEARCH failed: {}", me.getMessage());
-            return null;
+            return new ArrayList<>();
         } catch (Exception e) {
             log.error("Unexpected error during IMAP SEARCH: {}", e.getMessage());
-            return null;
+            return new ArrayList<>();
         }
     }
 
@@ -229,16 +241,33 @@ public class ImapClient implements AutoCloseable {
      * @return The Message if found, otherwise null.
      */
     public Message fetchEmailByHeader(String header, String messageId) {
+        List<Message> found = fetchEmailsByHeader(header, messageId);
+        return found.isEmpty() ? null : found.getFirst();
+    }
+
+    /**
+     * Fetches every email whose header contains a Message-ID, for example each copy of a message
+     * delivered more than once.
+     *
+     * <p>First attempts to use IMAP SEARCH for efficiency. If SEARCH fails or returns
+     * no results, falls back to a linear scan over all messages.
+     *
+     * @param header    Header to match, for example Message-ID, In-Reply-To or References.
+     * @param messageId The Message-ID to search for.
+     * @return List of Messages (possibly empty). Never returns null.
+     */
+    public List<Message> fetchEmailsByHeader(String header, String messageId) {
         // Try IMAP SEARCH first for efficiency.
-        Message result = searchByHeader(header, messageId);
-        if (result != null) {
-            return result;
+        List<Message> found = searchAllByHeader(header, messageId);
+        if (!found.isEmpty()) {
+            return found;
         }
 
         // Fallback to linear scan.
         log.debug("Falling back to linear scan for {}: {}", header, messageId);
         List<Message> messages = fetchEmails();
         log.debug("Found {} messages in mailbox", messages.size());
+        found = new ArrayList<>();
         for (Message message : messages) {
             String[] headers;
             try {
@@ -247,7 +276,7 @@ public class ImapClient implements AutoCloseable {
                     log.debug("Checking {}: {}", header, headers[0]);
                     if (headers[0].contains(messageId)) {
                         log.debug("Found matching message!");
-                        return message;
+                        found.add(message);
                     }
                 }
             } catch (MessagingException e) {
@@ -255,8 +284,10 @@ public class ImapClient implements AutoCloseable {
             }
         }
 
-        log.debug("No matching message found");
-        return null;
+        if (found.isEmpty()) {
+            log.debug("No matching message found");
+        }
+        return found;
     }
 
     /**
@@ -274,18 +305,38 @@ public class ImapClient implements AutoCloseable {
             return false;
         }
 
+        return deleteMessages(List.of(message)) == 1;
+    }
+
+    /**
+     * Deletes messages found in one folder, such as the results of one search.
+     *
+     * <p>The folder is reopened in READ_WRITE mode if necessary. The messages are marked
+     * as deleted and then expunged from the server together.
+     *
+     * @param messages The messages to delete, all from the same folder.
+     * @return How many were deleted.
+     */
+    public int deleteMessages(List<Message> messages) {
+        if (messages.isEmpty()) {
+            return 0;
+        }
+
         try {
-            Folder messageFolder = message.getFolder();
+            Folder messageFolder = messages.getFirst().getFolder();
             if (messageFolder == null) {
                 log.error("Message has no associated folder");
-                return false;
+                return 0;
             }
 
-            // Capture UID before any close: closing a Jakarta Mail Folder invalidates every
+            // Capture UIDs before any close: closing a Jakarta Mail Folder invalidates every
             // Message reference obtained from it, so setFlag after reopen silently fails.
-            long uid = (messageFolder instanceof UIDFolder)
-                    ? ((UIDFolder) messageFolder).getUID(message)
-                    : -1L;
+            List<Long> uids = new ArrayList<>();
+            for (Message message : messages) {
+                uids.add((messageFolder instanceof UIDFolder)
+                        ? ((UIDFolder) messageFolder).getUID(message)
+                        : -1L);
+            }
 
             // Reopen folder in READ_WRITE mode if needed.
             if (messageFolder.isOpen() && messageFolder.getMode() != Folder.READ_WRITE) {
@@ -295,21 +346,26 @@ public class ImapClient implements AutoCloseable {
                 messageFolder.open(Folder.READ_WRITE);
             }
 
-            Message target = (uid >= 0 && messageFolder instanceof UIDFolder)
-                    ? ((UIDFolder) messageFolder).getMessageByUID(uid)
-                    : message;
-            if (target == null) {
-                log.warn("Message no longer exists in folder '{}' (uid={})", messageFolder.getName(), uid);
-                return false;
+            int deleted = 0;
+            for (int i = 0; i < messages.size(); i++) {
+                long uid = uids.get(i);
+                Message target = (uid >= 0 && messageFolder instanceof UIDFolder)
+                        ? ((UIDFolder) messageFolder).getMessageByUID(uid)
+                        : messages.get(i);
+                if (target == null) {
+                    log.warn("Message no longer exists in folder '{}' (uid={})", messageFolder.getName(), uid);
+                    continue;
+                }
+                target.setFlag(Flags.Flag.DELETED, true);
+                deleted++;
             }
-            target.setFlag(Flags.Flag.DELETED, true);
             messageFolder.expunge();
-            log.info("Deleted message from folder '{}'", messageFolder.getName());
-            return true;
+            log.info("Deleted {} message(s) from folder '{}'", deleted, messageFolder.getName());
+            return deleted;
 
         } catch (MessagingException me) {
             log.error("Failed to delete message: {}", me.getMessage());
-            return false;
+            return 0;
         }
     }
 

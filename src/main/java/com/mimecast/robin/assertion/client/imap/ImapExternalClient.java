@@ -80,7 +80,8 @@ public class ImapExternalClient extends MatchExternalClient {
      * Runs the IMAP client to fetch and verify message.
      *
      * <p>Retries while the message is missing or does not match. With {@code absent: true} the message
-     * must not be found on any attempt.
+     * must not be found on any attempt. With {@code count: N} exactly N copies must be found and every one
+     * must match; finding more fails at once, since copies do not go away by themselves.
      *
      * @throws AssertException If verification fails or no email is found.
      */
@@ -106,6 +107,10 @@ public class ImapExternalClient extends MatchExternalClient {
         boolean byMessageId = "Message-ID".equalsIgnoreCase(findBy);
 
         boolean absent = config.getBooleanProperty("absent", false);
+        Integer count = config.hasProperty("count") ? config.getLongProperty("count").intValue() : null;
+        if (count != null && (count < 1 || absent)) {
+            throw new AssertException("IMAP assertion count must be at least 1 and cannot be combined with absent");
+        }
         boolean deleteAfter = config.getBooleanProperty("delete", false);
         boolean purgeAfter = config.getBooleanProperty("purge", false);
 
@@ -115,28 +120,39 @@ public class ImapExternalClient extends MatchExternalClient {
 
         // Closed at the end, so the connection is not left to the server to time out.
         try (ImapClient imapClient = getClient()) {
-            Message verifiedMessage = null;
+            List<Message> verifiedMessages = null;
 
             long delay = config.getWait() > 0 ? config.getWait() * 1000L : 0L;
-            for (int count = 0; count < config.getRetry(); count++) {
+            for (int attempt = 0; attempt < config.getRetry(); attempt++) {
                 Sleep.nap((int) delay);
                 delay = config.getDelay() * 1000L; // Retry delay.
 
-                Message message = byMessageId
-                        ? imapClient.fetchEmailByMessageId(messageId)
-                        : imapClient.fetchEmailByHeader(findBy, messageId);
+                List<Message> messages = imapClient.fetchEmailsByHeader(byMessageId ? "Message-ID" : findBy, messageId);
                 if (absent) {
-                    if (message != null) {
+                    if (!messages.isEmpty()) {
                         fail("IMAP email found when expected absent: " + messageId);
                         return;
                     }
-                } else if (verifyMessage(message, imapClient)) {
-                    verifiedMessage = message;
+                } else if (count != null) {
+                    if (messages.size() > count) {
+                        fail("IMAP found " + messages.size() + " emails when expecting " + count + ": " + messageId);
+                        return;
+                    }
+                    if (messages.size() == count && verifyAll(messages, imapClient)) {
+                        verifiedMessages = messages;
+                        log.info("AssertExternal IMAP fetch verify success for {} email(s)", count);
+                        break;
+                    }
+                    if (messages.size() < count) {
+                        lastFailure = "found " + messages.size() + " of " + count + " emails";
+                    }
+                } else if (verifyMessage(messages.isEmpty() ? null : messages.getFirst(), imapClient)) {
+                    verifiedMessages = List.of(messages.getFirst());
                     log.info("AssertExternal IMAP fetch verify success");
                     break;
                 }
 
-                log.info("AssertExternal IMAP fetch verify {}", (count < config.getRetry() - 1 ? "failure" : "attempts spent"));
+                log.info("AssertExternal IMAP fetch verify {}", (attempt < config.getRetry() - 1 ? "failure" : "attempts spent"));
             }
 
             if (absent) {
@@ -144,7 +160,7 @@ public class ImapExternalClient extends MatchExternalClient {
                 return;
             }
 
-            if (verifiedMessage == null) {
+            if (verifiedMessages == null) {
                 fail("IMAP email verification failed: " + lastFailure);
                 return;
             }
@@ -154,14 +170,31 @@ public class ImapExternalClient extends MatchExternalClient {
                 int purged = imapClient.purgeFolder();
                 log.info("AssertExternal IMAP purged {} message(s) from folder", purged);
             } else if (deleteAfter) {
-                boolean deleted = imapClient.deleteMessage(verifiedMessage);
-                if (deleted) {
-                    log.info("AssertExternal IMAP deleted verified message");
+                int deleted = imapClient.deleteMessages(verifiedMessages);
+                if (deleted == verifiedMessages.size()) {
+                    log.info("AssertExternal IMAP deleted {} verified message(s)", deleted);
                 } else {
-                    log.warn("AssertExternal IMAP failed to delete verified message");
+                    log.warn("AssertExternal IMAP deleted {} of {} verified message(s)", deleted, verifiedMessages.size());
                 }
             }
         }
+    }
+
+    /**
+     * Verifies every fetched message.
+     *
+     * @param messages   The email messages to verify.
+     * @param imapClient The IMAP client for part extraction.
+     * @return Boolean indicating every message matched.
+     * @throws AssertException If the configuration is invalid or a message cannot be read.
+     */
+    private boolean verifyAll(List<Message> messages, ImapClient imapClient) throws AssertException {
+        for (Message message : messages) {
+            if (!verifyMessage(message, imapClient)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

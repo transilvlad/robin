@@ -563,6 +563,11 @@
           "description": "imap: fail if the message is found on any attempt",
           "type": "boolean"
         },
+        "count": {
+          "description": "imap: exactly this many copies must be found and match; more fails at once",
+          "type": "integer",
+          "minimum": 1
+        },
         "findBy": {
           "description": "imap: header that must contain the envelope's Message-ID (default Message-ID); In-Reply-To or References finds a reply such as a DSN",
           "type": "string",

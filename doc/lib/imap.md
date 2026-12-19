@@ -32,8 +32,11 @@ The class implements `AutoCloseable` and is intended to be used in a try-with-re
 |--------|-------------|
 | `List<Message> fetchEmails()` | Returns all messages in the configured folder (read-only). Returns an empty list on error. |
 | `Message fetchEmailByMessageId(String messageId)` | Finds a message by Message-ID using IMAP SEARCH with linear scan fallback. |
+| `Message fetchEmailByHeader(String header, String messageId)` | Finds a message whose header, such as In-Reply-To, contains the Message-ID. |
+| `List<Message> fetchEmailsByHeader(String header, String messageId)` | Finds every such message, for example each copy of one delivered twice. |
 | `Message searchByMessageId(String messageId)` | Server-side IMAP SEARCH by Message-ID header. More efficient for large mailboxes. |
 | `boolean deleteMessage(Message message)` | Deletes a single message from the mailbox. |
+| `int deleteMessages(List<Message> messages)` | Deletes messages from one folder together. Returns how many were deleted. |
 | `int purgeFolder()` | Deletes all messages in the configured folder. Returns count or -1 on error. |
 | `List<MimePart> extractMimeParts(Message message)` | Extracts MIME parts using the built-in EmailParser. Caller must close returned FileMimeParts. |
 | `List<PartDescriptor> extractParts(Message message)` | Extracts MIME parts as PartDescriptor records with headers, body, hashes, and size. |
@@ -211,6 +214,23 @@ See `doc/testing/case-smtp.md` for configuration details.
 `absent: true` fails if the message is found on any attempt, proving it was not delivered. Connection failures
 also look like absence, so pair it with a positive assertion that uses the same server and credentials.
 
+### Copies
+
+    {
+      type: "imap",
+      user: "test@example.com",
+      pass: "secret",
+      count: 1,
+      matches: {
+        headers: [["^subject: Test Email$"]]
+      }
+    }
+
+`count: N` retries until exactly N copies are found and every one matches, and fails at once if more than N are
+found, since copies do not go away by themselves. `count: 1` proves a message was delivered once and not twice.
+A copy that arrives after the assertion passed is not seen, so wait long enough for a duplicate to have arrived.
+`delete: true` deletes every copy. `count` cannot be combined with `absent`.
+
 ### Replies and bounces
 
     {
@@ -229,7 +249,7 @@ sender's mailbox finds the bounce for that envelope. It works with `absent: true
 
 ### Cleanup options
 
-- `delete: true` - Deletes only the verified message after successful assertion. Useful for test cleanup.
+- `delete: true` - Deletes only the verified message, or every copy with `count`, after successful assertion. Useful for test cleanup.
 - `purge: true` - Deletes all messages in the folder after successful assertion. If both are set, `purge` takes precedence.
 - Cleanup only runs on successful verification. Failed assertions preserve messages for debugging.
 

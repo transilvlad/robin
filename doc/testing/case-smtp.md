@@ -318,6 +318,8 @@ A counter that went up during the case, read from Prometheus before and after:
 `type: "imap"` fetches the envelope's message by Message-ID, so the eml must use `{$MSGID}` in its Message-ID header.
 See [imap.md](../lib/imap.md) for all options. It retries until the message is found and matches.
 `absent: true` instead fails if the message is found on any attempt; use it to prove a message was not delivered.
+`count: N` waits for exactly N copies, all matching, and fails at once if more are found; `count: 1` proves a message
+was not delivered twice.
 `findBy: "In-Reply-To"` finds the message that replies to the envelope's message instead, such as the delivery status
 notification for a bounced message.
 

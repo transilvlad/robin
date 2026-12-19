@@ -2,6 +2,7 @@ package com.mimecast.robin.imap;
 
 import com.mimecast.robin.mime.parts.FileMimePart;
 import com.mimecast.robin.mime.parts.MimePart;
+import com.mimecast.robin.assertion.AssertException;
 import com.mimecast.robin.assertion.client.imap.ImapExternalClient;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.Session;
@@ -114,15 +115,9 @@ class ImapClientTest {
                 "Subject: Delivery Status Notification (Failure)\r\n\r\nBody\r\n".getBytes(StandardCharsets.US_ASCII)));
         ImapClient stub = new ImapClient("imap.example.test", 993, "", "") {
             @Override
-            public jakarta.mail.Message fetchEmailByHeader(String header, String messageId) {
+            public List<jakarta.mail.Message> fetchEmailsByHeader(String header, String messageId) {
                 lookups.add(header + "=" + messageId);
-                return dsn;
-            }
-
-            @Override
-            public jakarta.mail.Message fetchEmailByMessageId(String messageId) {
-                lookups.add("Message-ID=" + messageId);
-                return null;
+                return "In-Reply-To".equals(header) ? List.of(dsn) : List.of();
             }
         };
         Session session = new Session().addEnvelope(new com.mimecast.robin.smtp.MessageEnvelope());
@@ -141,5 +136,78 @@ class ImapClientTest {
         assertion.run();
 
         assertEquals(List.of("In-Reply-To=" + session.getEnvelopes().getFirst().getMessageId()), lookups);
+    }
+
+    /**
+     * Runs an IMAP assertion against a stub mailbox that returns the given copies on each lookup.
+     */
+    private static void runCount(Map<String, Object> config, List<List<jakarta.mail.Message>> lookups, List<Integer> deleted) throws Exception {
+        java.util.Iterator<List<jakarta.mail.Message>> found = lookups.iterator();
+        ImapClient stub = new ImapClient("imap.example.test", 993, "", "") {
+            @Override
+            public List<jakarta.mail.Message> fetchEmailsByHeader(String header, String messageId) {
+                return found.hasNext() ? found.next() : List.of();
+            }
+
+            @Override
+            public int deleteMessages(List<jakarta.mail.Message> messages) {
+                deleted.add(messages.size());
+                return messages.size();
+            }
+        };
+        Session session = new Session().addEnvelope(new com.mimecast.robin.smtp.MessageEnvelope());
+        session.addAssertions(new com.mimecast.robin.config.assertion.AssertConfig(Map.of("verifyFails", true)));
+        ImapExternalClient assertion = new ImapExternalClient() {
+            @Override
+            protected ImapClient getClient() {
+                return stub;
+            }
+        };
+        assertion.setConnection(new Connection(session));
+        assertion.setTransactionId(0);
+        Map<String, Object> map = new java.util.HashMap<>(Map.of("type", "imap", "retry", 3, "delay", 0,
+                "matches", Map.of("headers", List.of(List.of("^subject: Copy")))));
+        map.putAll(config);
+        assertion.setConfig(new com.mimecast.robin.config.BasicConfig(map));
+        assertion.run();
+    }
+
+    private static MimeMessage copy(String subject) throws MessagingException {
+        return new MimeMessage(null, new java.io.ByteArrayInputStream(
+                ("Subject: " + subject + "\r\n\r\nBody\r\n").getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    @Test
+    void countWaitsForEveryCopyAndDeletesThemAll() throws Exception {
+        List<Integer> deleted = new java.util.ArrayList<>();
+        runCount(Map.of("count", 2, "delete", true),
+                List.of(List.of(copy("Copy")), List.of(copy("Copy"), copy("Copy"))), deleted);
+        assertEquals(List.of(2), deleted);
+    }
+
+    @Test
+    void countFailsAtOnceOnAnExtraCopy() throws MessagingException {
+        List<List<jakarta.mail.Message>> lookups = new java.util.ArrayList<>(List.of(List.of(copy("Copy"), copy("Copy"))));
+        AssertException e = assertThrows(AssertException.class,
+                () -> runCount(Map.of("count", 1), lookups, new java.util.ArrayList<>()));
+        assertTrue(e.getMessage().contains("found 2 emails when expecting 1"), e.getMessage());
+    }
+
+    @Test
+    void countFailsWhenTooFewCopiesArriveOrOneDoesNotMatch() throws MessagingException {
+        AssertException e = assertThrows(AssertException.class,
+                () -> runCount(Map.of("count", 2), List.of(List.of(copy("Copy"))), new java.util.ArrayList<>()));
+        assertTrue(e.getMessage().contains("found 0 of 2 emails"), e.getMessage());
+
+        List<jakarta.mail.Message> mismatch = List.of(copy("Copy"), copy("Other"));
+        List<List<jakarta.mail.Message>> lookups = List.of(mismatch, mismatch, mismatch);
+        e = assertThrows(AssertException.class, () -> runCount(Map.of("count", 2), lookups, new java.util.ArrayList<>()));
+        assertTrue(e.getMessage().contains("no header matched"), e.getMessage());
+    }
+
+    @Test
+    void countMustBePositiveAndNotAbsent() {
+        assertThrows(AssertException.class, () -> runCount(Map.of("count", 0), List.of(), new java.util.ArrayList<>()));
+        assertThrows(AssertException.class, () -> runCount(Map.of("count", 1, "absent", true), List.of(), new java.util.ArrayList<>()));
     }
 }
