@@ -1,5 +1,6 @@
 package com.mimecast.robin.smtp.extension.client;
 
+import com.mimecast.robin.endpoints.ApiEndpointUtils;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.auth.DigestMD5Client;
 import com.mimecast.robin.smtp.auth.DigestCache;
@@ -11,6 +12,8 @@ import com.mimecast.robin.smtp.connection.SmtpFoundation;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import javax.naming.ConfigurationException;
 import java.io.IOException;
@@ -288,6 +291,37 @@ class ClientAuthTest {
             assertFalse(log.contains("dG9ueUBleGFtcGxlLmNvbQ=="), log);
             assertFalse(log.contains("c3Rhcms="), log);
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "login, false, '334 UGFzc3dvcmQ6', AUTH LOGIN ****",
+            "login, true, '334 UGFzc3dvcmQ6', AUTH LOGIN ****",
+            "plain, false, '', AUTH PLAIN ****",
+            "digest-md5, false, '334 cmVhbG09IiIsbm9uY2U9IkdySWZncEw5TGFCbUlZSzEyNnMwZGc9PSIscW9wPSJhdXRoIixjaGFyc2V0PSJ1dGYtOCIsYWxnb3JpdGhtPSJtZDUtc2VzcyI=\r\n"
+                    + "334 cnNwYXV0aD1mOTdhNjllZjI0M2I0ZjY3MDY2ZTRhNmI3ZDMyYzg5NQ==', /****"
+    })
+    void serializedSessionHasNoCredentials(String mechanism, boolean combined, String challenges, String payload)
+            throws IOException {
+        StringBuilder stringBuilder = new StringBuilder();
+        if (!challenges.isEmpty()) {
+            stringBuilder.append(challenges).append("\r\n");
+        }
+        stringBuilder.append("235 2.7.0 Authorized\r\n");
+        ConnectionMock connection = getConnection(stringBuilder);
+        connection.getSession().setEhloAuth(Collections.singletonList(mechanism));
+        connection.getSession().setAuthLoginCombined(combined);
+
+        assertTrue(new ClientAuthMock().process(connection));
+        String recorded = connection.getSession().getSessionTransactionList().getLast("AUTH").getPayload();
+        assertTrue(recorded.endsWith(payload), recorded);
+
+        String json = ApiEndpointUtils.getGson().toJson(connection.getSession());
+        assertTrue(json.contains("\"AUTH\""), json);
+        assertFalse(json.contains("dG9ueUBleGFtcGxlLmNvbQ"), json); // tony@example.com, alone or in PLAIN
+        assertFalse(json.contains("c3Rhcms"), json); // stark
+        assertFalse(json.contains("AHN0YXJr"), json); // \0stark, the end of the PLAIN payload
+        assertFalse(json.contains("dXNlcm5hbWU9"), json); // username=, the start of the DIGEST-MD5 response
     }
 
     @Test

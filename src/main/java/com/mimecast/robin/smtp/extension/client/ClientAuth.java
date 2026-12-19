@@ -5,12 +5,15 @@ import com.mimecast.robin.smtp.auth.DigestMD5Client;
 import com.mimecast.robin.smtp.auth.Login;
 import com.mimecast.robin.smtp.auth.Plain;
 import com.mimecast.robin.smtp.connection.Connection;
+import com.mimecast.robin.smtp.connection.SmtpFoundation;
 import org.apache.commons.lang3.StringUtils;
 
 import java.io.IOException;
 
 /**
  * AUTH extension processor.
+ * <p>AUTH transactions are recorded with credentials masked, as sessions are returned by the API,
+ * attached to reports and listed with the queue.
  */
 public class ClientAuth extends ClientProcessor {
 
@@ -127,19 +130,19 @@ public class ClientAuth extends ClientProcessor {
             String server = read.substring(4);
 
             if (!read.startsWith("334")) {
-                connection.getSession().getSessionTransactionList().addTransaction("AUTH", challenge + "/" + response, read, true);
+                connection.getSession().getSessionTransactionList().addTransaction("AUTH", challenge + "/" + SmtpFoundation.MASK, read, true);
                 return false;
             }
 
             if (!digestMd5.authenticateServer(server)) {
-                connection.getSession().getSessionTransactionList().addTransaction("AUTH", challenge + "/" + response, read);
+                connection.getSession().getSessionTransactionList().addTransaction("AUTH", challenge + "/" + SmtpFoundation.MASK, read);
                 return false;
             }
             connection.write("");
             read = connection.read("235");
         }
 
-        connection.getSession().getSessionTransactionList().addTransaction("AUTH", challenge + "/" + response, read, !read.startsWith("235"));
+        connection.getSession().getSessionTransactionList().addTransaction("AUTH", challenge + "/" + SmtpFoundation.MASK, read, !read.startsWith("235"));
         return read.startsWith("235");
     }
 
@@ -169,7 +172,7 @@ public class ClientAuth extends ClientProcessor {
                 authLoginRetry = authLoginCombined = false;
                 return authLogin();
             }
-            connection.getSession().getSessionTransactionList().addTransaction("AUTH", write, read, true);
+            connection.getSession().getSessionTransactionList().addTransaction("AUTH", SmtpFoundation.mask(write), read, true);
             return false;
         }
 
@@ -180,7 +183,7 @@ public class ClientAuth extends ClientProcessor {
 
         }
 
-        connection.getSession().getSessionTransactionList().addTransaction("AUTH", write + " " + login.getPassword(), read, !read.startsWith("235"));
+        connection.getSession().getSessionTransactionList().addTransaction("AUTH", SmtpFoundation.mask(write), read, !read.startsWith("235"));
         return read.startsWith("235");
     }
 
@@ -196,7 +199,7 @@ public class ClientAuth extends ClientProcessor {
 
         connection.write(write);
         String read = connection.read("235");
-        connection.getSession().getSessionTransactionList().addTransaction("AUTH", write, read, !read.startsWith("235"));
+        connection.getSession().getSessionTransactionList().addTransaction("AUTH", SmtpFoundation.mask(write), read, !read.startsWith("235"));
         return read.startsWith("235");
     }
 }

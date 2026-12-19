@@ -138,9 +138,9 @@ public abstract class SmtpFoundation {
             Thread.ofPlatform().name("robin-connection-deadline").daemon().factory());
 
     /**
-     * Logged in place of credentials.
+     * Logged and recorded in place of credentials.
      */
-    private static final String MASK = "****";
+    public static final String MASK = "****";
 
     /**
      * AUTH command with an initial response, which carries credentials.
@@ -368,12 +368,12 @@ public abstract class SmtpFoundation {
     }
 
     /**
-     * Masks the initial response of an AUTH command for logging.
+     * Masks the initial response of an AUTH command for logging or recording.
      *
      * @param line Command line.
      * @return Line with any AUTH initial response replaced by {@link #MASK}.
      */
-    private static String mask(String line) {
+    public static String mask(String line) {
         return AUTH_INITIAL_RESPONSE.matcher(line).replaceFirst("$1 " + MASK);
     }
 
