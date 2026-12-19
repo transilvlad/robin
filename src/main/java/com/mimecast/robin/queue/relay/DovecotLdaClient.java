@@ -13,15 +13,21 @@ import org.apache.commons.lang3.tuple.Pair;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Dovecot LDA client.
@@ -46,6 +52,16 @@ public class DovecotLdaClient {
     private static final AtomicInteger totalLdaAttempts = new AtomicInteger(0);
     private static final AtomicInteger totalLdaTimeouts = new AtomicInteger(0);
     private static final AtomicInteger totalLdaConcurrencyFailures = new AtomicInteger(0);
+
+    /**
+     * Most of an LDA process's output kept, from each of its standard and error output.
+     */
+    static final int MAX_OUTPUT_BYTES = 64 * 1024;
+
+    /**
+     * Longest wait for an exited LDA process's output, and its input to be closed.
+     */
+    private static final long OUTPUT_WAIT_SECONDS = 1;
 
     private final RelaySession relaySession;
     
@@ -281,35 +297,27 @@ public class DovecotLdaClient {
 
             log.debug("Running command: {} (active processes: {})", command, activeLdaProcesses.get());
 
-            // Instantiate process builder and start running.
-            ProcessBuilder pb = new ProcessBuilder(command);
-            process = pb.start();
-
-            try (InputStream input = envelope.openMessageStream();
-                 OutputStream output = process.getOutputStream()) {
-                if (input == null) {
-                    throw new IOException("No message source available for Dovecot LDA");
-                }
-                input.transferTo(output);
+            InputStream message = envelope.openMessageStream();
+            if (message == null) {
+                throw new IOException("No message source available for Dovecot LDA");
+            }
+            try {
+                process = new ProcessBuilder(command).start();
+            } catch (IOException e) {
+                message.close();
+                throw e;
             }
 
             // Wait for process to finish with timeout from configuration.
             long timeoutSeconds = Config.getServer().getDovecot().getSaveLda().getLdaTimeoutSeconds();
-            boolean completed = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-            if (!completed) {
+            Pair<Integer, String> result = run(process, message, timeoutSeconds);
+            if (result == null) {
                 totalLdaTimeouts.incrementAndGet();
-                process.destroyForcibly();
                 log.error("LDA process timeout after {} seconds for recipient: {}. Active: {}, Total attempts: {}, Total timeouts: {}",
                          timeoutSeconds, recipient, activeLdaProcesses.get(), totalLdaAttempts.get(), totalLdaTimeouts.get());
                 return Pair.of(75, "LDA process timeout");  // EX_TEMPFAIL
             }
-
-            int exitCode = process.exitValue();
-            String error = new String(process.getErrorStream().readAllBytes());
-            if (StringUtils.isBlank(error)) {
-                error = new String(process.getInputStream().readAllBytes());
-            }
-            return Pair.of(exitCode, error);
+            return result;
 
         } finally {
             activeLdaProcesses.decrementAndGet();
@@ -319,6 +327,93 @@ public class DovecotLdaClient {
             if (process != null && process.isAlive()) {
                 process.destroyForcibly();
             }
+        }
+    }
+
+    /**
+     * Writes a message to an LDA process and reads what it prints while it runs, so neither side
+     * waits on a full pipe, and ends it once it has run as long as allowed, even if it never reads
+     * the message.
+     *
+     * @param process        LDA process.
+     * @param message        Message to write to it, closed once written.
+     * @param timeoutSeconds Longest it may run.
+     * @return Exit code and error output, or standard output if there is none; null on timeout.
+     * @throws IOException          If the message could not be read; the process is ended unfinished.
+     * @throws InterruptedException On interruption.
+     */
+    static Pair<Integer, String> run(Process process, InputStream message, long timeoutSeconds)
+            throws IOException, InterruptedException {
+        CompletableFuture<String> errors = drain(process.getErrorStream());
+        CompletableFuture<String> output = drain(process.getInputStream());
+        AtomicReference<IOException> unread = new AtomicReference<>();
+        Thread writer = Thread.ofVirtual().name("robin-lda-input").start(() -> write(process, message, unread));
+        try {
+            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+                return null;
+            }
+            writer.join(TimeUnit.SECONDS.toMillis(OUTPUT_WAIT_SECONDS));
+            if (unread.get() != null) {
+                throw unread.get();
+            }
+            String error = printed(errors);
+            return Pair.of(process.exitValue(), StringUtils.isBlank(error) ? printed(output) : error);
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    private static void write(Process process, InputStream message, AtomicReference<IOException> unread) {
+        byte[] buffer = new byte[8192];
+        try (message; OutputStream input = process.getOutputStream()) {
+            while (true) {
+                int read;
+                try {
+                    read = message.read(buffer);
+                } catch (IOException e) {
+                    // Ended before its input is closed, so a message cut short is not delivered.
+                    process.destroyForcibly();
+                    unread.set(e);
+                    return;
+                }
+                if (read < 0) {
+                    return;
+                }
+                input.write(buffer, 0, read);
+            }
+        } catch (IOException e) {
+            // The process stopped reading; its exit code tells why.
+            log.debug("LDA process input closed early: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Reads a process's output as it is printed, keeping only its first {@value #MAX_OUTPUT_BYTES} bytes.
+     */
+    private static CompletableFuture<String> drain(InputStream stream) {
+        return CompletableFuture.supplyAsync(() -> {
+            ByteArrayOutputStream kept = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            try (stream) {
+                int read;
+                while ((read = stream.read(buffer)) >= 0) {
+                    kept.write(buffer, 0, Math.max(0, Math.min(read, MAX_OUTPUT_BYTES - kept.size())));
+                }
+            } catch (IOException e) {
+                log.debug("LDA process output closed: {}", e.getMessage());
+            }
+            return kept.toString(StandardCharsets.UTF_8);
+        }, command -> Thread.ofVirtual().name("robin-lda-output").start(command));
+    }
+
+    private static String printed(CompletableFuture<String> output) throws InterruptedException {
+        try {
+            // A process it started may still hold the output open after it exits.
+            return output.get(OUTPUT_WAIT_SECONDS, TimeUnit.SECONDS);
+        } catch (ExecutionException | TimeoutException e) {
+            return "";
         }
     }
 }
