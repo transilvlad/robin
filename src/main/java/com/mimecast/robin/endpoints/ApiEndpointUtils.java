@@ -369,14 +369,15 @@ public final class ApiEndpointUtils {
     }
 
     /**
-     * Escapes a string for safe inclusion in JSON.
+     * Escapes a string for safe inclusion in a JSON string.
      *
      * @param s String to escape.
-     * @return Escaped string with backslashes and quotes escaped.
+     * @return Escaped string, without the enclosing quotes; empty for null.
      */
     public static String escapeJson(String s) {
         if (s == null) return "";
-        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+        String quoted = GSON_SIMPLE.toJson(s);
+        return quoted.substring(1, quoted.length() - 1);
     }
 
     /**
