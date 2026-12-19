@@ -74,6 +74,40 @@ class RequestGuardTest {
     }
 
     @Test
+    void aChangeFromAnotherSiteIsRefused() throws Exception {
+        HttpResponse<String> response = client.send(HttpRequest.newBuilder(URI.create(base + "/client/queue/delete"))
+                .header("Content-Type", "application/json")
+                .header("Origin", "http://attacker.test")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[]}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(403, response.statusCode());
+    }
+
+    @Test
+    void aChangeFromThisServersOwnPageIsServed() throws Exception {
+        HttpResponse<String> response = client.send(HttpRequest.newBuilder(URI.create(base + "/client/queue/delete"))
+                .header("Content-Type", "application/json")
+                .header("Origin", base)
+                .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[]}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+
+        assertEquals(200, response.statusCode());
+    }
+
+    @Test
+    void aPlainTextOrFormBodyIsRefused() throws Exception {
+        for (String type : new String[]{"text/plain", "application/x-www-form-urlencoded"}) {
+            HttpResponse<String> response = client.send(HttpRequest.newBuilder(URI.create(base + "/client/queue/delete"))
+                    .header("Content-Type", type)
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[]}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(415, response.statusCode(), type);
+        }
+    }
+
+    @Test
     void theUploadedFileIsTakenFromAMultipartBody() {
         String body = "--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nskip\r\n"
                 + "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"m.eml\"\r\n\r\n"

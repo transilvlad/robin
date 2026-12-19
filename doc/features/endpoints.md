@@ -121,6 +121,15 @@ to send its request or to read the answer holds one worker rather than the whole
   `Content-Length` is answered with `413` before its body is read; a chunked body that grows past the limit is
   refused with `413` too.
 
+Requests that change state (any method but `GET`, `HEAD` and `OPTIONS`) are refused when a browser could have been
+tricked into sending them from another site:
+
+- `403` when the request carries an `Origin` header whose host and port are not those of the `Host` header (or of
+  `X-Forwarded-Host`, set by a reverse proxy). Pages served by Robin itself, and clients that are not browsers, such
+  as Robin Admin's server or `curl`, are not affected.
+- `415` when the body is `text/plain` or `application/x-www-form-urlencoded`. Send JSON as `application/json`;
+  uploads take `message/rfc822`, `application/octet-stream` or `multipart/form-data` as before.
+
 A client must send its whole request within 60 seconds, and the answer must be sent within 600 seconds of the
 request being read, or the connection is closed. These are JVM-wide settings of the JDK HTTP server; set
 `-Dsun.net.httpserver.maxReqTime=<seconds>` and `-Dsun.net.httpserver.maxRspTime=<seconds>` to change them.
