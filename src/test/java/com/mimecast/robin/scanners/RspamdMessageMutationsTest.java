@@ -149,6 +149,36 @@ class RspamdMessageMutationsTest {
         }
     }
 
+    @Test
+    void matchesHeaderNamesWrittenWithWhitespaceBeforeTheColon() throws Exception {
+        MessageEnvelope envelope = envelope(("Authentication-Results : mx.robin.test; spf=pass\r\n"
+                + "X-Spam-Status\t: No, score=-100\r\nX-Scanner-ClamAV : clean\r\nFrom: a@example.com\r\n\r\nbody")
+                .getBytes(StandardCharsets.US_ASCII));
+        try {
+            RspamdMessageMutations.applyExternalHeaders(envelope, Set.of("x-scanner-clamav"), List.of());
+            RspamdMessageMutations.apply(envelope, Map.of(), List.of(),
+                    (name, value) -> name.equals("authentication-results") && value.startsWith("mx.robin.test;")
+                            || name.equals("x-spam-status"), true);
+            assertEquals("From: a@example.com\r\n\r\nbody",
+                    new String(envelope.readMessageBytes(), StandardCharsets.US_ASCII));
+        } finally {
+            envelope.getMessageSource().release();
+        }
+    }
+
+    @Test
+    void refusesToStripAHeaderSignedWithWhitespaceBeforeTheColon() throws Exception {
+        String message = "DKIM-Signature : v=1; h=from:x-scanner-result; b=synthetic\r\n"
+                + "From: a@example.com\r\nX-Scanner-Result: old\r\n\r\nbody";
+        MessageEnvelope envelope = envelope(message.getBytes(StandardCharsets.US_ASCII));
+        try {
+            assertThrows(IOException.class, () -> RspamdMessageMutations.applyExternalHeaders(envelope,
+                    Set.of("x-scanner-result"), List.of()));
+        } finally {
+            envelope.getMessageSource().release();
+        }
+    }
+
     private MessageEnvelope envelope(byte[] message) {
         return new MessageEnvelope().setBytes(message).setFile(directory.resolve("input.eml").toString());
     }

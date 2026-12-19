@@ -294,8 +294,9 @@ public final class RspamdMessageMutations {
                 if (name != null) headers.add(new Header(name, current.toByteArray()));
                 current.reset();
                 int colon = text.indexOf(':');
-                if (colon < 1) throw new IOException("Malformed message header");
-                name = text.substring(0, colon).toLowerCase(Locale.ROOT);
+                // Obsolete syntax allows whitespace before the colon; readers still treat it as the same field.
+                name = colon < 1 ? "" : text.substring(0, colon).strip().toLowerCase(Locale.ROOT);
+                if (name.isEmpty()) throw new IOException("Malformed message header");
             } else if (name == null) {
                 throw new IOException("Header continuation has no field");
             }
