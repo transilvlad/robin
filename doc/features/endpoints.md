@@ -192,6 +192,10 @@ When using the base `ServiceEndpoint` directly, endpoints are available at:
         ```
 
 - **`/env`** - Exposes the system environment variables. This is useful for diagnosing configuration issues related to the environment the application is running in.
+  Values of variables whose names end in a word naming a secret (`PASS`, `AUTH`, `KEY`, `DSN`, `COOKIE`, `CREDENTIALS`,
+  or one ending in `PASSWORD`, `PWD`, `SECRET` or `TOKEN`, such as `DB_PWD` or `PGPASSWORD`) are shown as `[redacted]`,
+  as are the password of any `scheme://user:password@host` URL and passwords, secrets and tokens set in a query string
+  (`?password=`), connection string (`;pwd=`) or JVM option (`-Dmail.smtp.password=`).
     - **Content-Type**: `text/plain; charset=utf-8`
     - **Example**:
         ```
@@ -201,6 +205,7 @@ When using the base `ServiceEndpoint` directly, endpoints are available at:
         ```
 
 - **`/sysprops`** - Exposes the Java system properties (`-D` flags, etc.). This helps verify JVM-level settings.
+  Secret-looking values are hidden as for `/env`.
     - **Content-Type**: `text/plain; charset=utf-8`
     - **Example**:
         ```
@@ -230,6 +235,12 @@ When using Robin's `RobinMetricsEndpoint`, endpoints are reorganized into logica
 **Configuration Endpoints:**
 
 - **/config** - Configuration viewer UI showing current `properties.json5` and `server.json5` configurations in formatted JSON with reload button.
+  Secrets are resolved when configuration loads, so values of keys whose last word names a secret or several (such as
+  `pass`, `auth`, `authValue`, `apiKey`, `keyStorePassword`, `token`, `allowedTokens`, `passphrase`, `authorization`,
+  `dsn` or `cookie`) are shown as
+  `[redacted]`, with the same hiding inside values as for `/env`. Keys whose last word says what else they hold, such
+  as `keyPath`, `keyTtlSeconds` or `passwordQuery`, and keys naming where something is kept, such as `queueKey`, are
+  shown.
     - **Content-Type**: `text/html; charset=utf-8`
 
 - **/config/reload** - Triggers immediate reload of configuration files via POST request (thread-safe, uses single-threaded scheduler).
@@ -250,10 +261,10 @@ When using Robin's `RobinMetricsEndpoint`, endpoints are reorganized into logica
 
 **System Endpoints** (grouped under `/system/`):
 
-- **/system/env** - Exposes the system environment variables.
+- **/system/env** - Exposes the system environment variables, secret ones hidden as for `/env`.
     - **Content-Type**: `text/plain; charset=utf-8`
 
-- **/system/props** - Exposes the Java system properties.
+- **/system/props** - Exposes the Java system properties, secret ones hidden as for `/env`.
     - **Content-Type**: `text/plain; charset=utf-8`
 
 - **/system/threads** - Provides a Java thread dump.

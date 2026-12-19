@@ -210,7 +210,7 @@ public class ServiceEndpoint extends HttpEndpoint {
     }
 
     /**
-     * Handles requests for environment variables.
+     * Handles requests for environment variables; secret ones are hidden.
      *
      * @param exchange The HTTP exchange object.
      * @throws IOException If an I/O error occurs.
@@ -223,13 +223,13 @@ public class ServiceEndpoint extends HttpEndpoint {
             return;
         }
         String response = System.getenv().entrySet().stream()
-                .map(e -> e.getKey() + "=" + e.getValue())
+                .map(e -> e.getKey() + "=" + SecretRedactor.redactVariable(e.getKey(), e.getValue()))
                 .collect(Collectors.joining("\n"));
         sendResponse(exchange, 200, "text/plain; charset=utf-8", response);
     }
 
     /**
-     * Handles requests for Java system properties.
+     * Handles requests for Java system properties; secret ones are hidden.
      *
      * @param exchange The HTTP exchange object.
      * @throws IOException If an I/O error occurs.
@@ -242,7 +242,7 @@ public class ServiceEndpoint extends HttpEndpoint {
             return;
         }
         String response = System.getProperties().entrySet().stream()
-                .map(e -> e.getKey() + "=" + e.getValue())
+                .map(e -> e.getKey() + "=" + SecretRedactor.redactVariable(String.valueOf(e.getKey()), String.valueOf(e.getValue())))
                 .collect(Collectors.joining("\n"));
         sendResponse(exchange, 200, "text/plain; charset=utf-8", response);
     }

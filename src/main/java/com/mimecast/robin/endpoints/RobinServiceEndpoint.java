@@ -233,7 +233,7 @@ public class RobinServiceEndpoint extends ServiceEndpoint {
 
     /**
      * Handles GET requests to display configuration viewer UI.
-     * Shows properties and server configuration in formatted JSON with reload button.
+     * Shows properties and server configuration in formatted JSON with reload button; secrets are hidden.
      *
      * @param exchange The HTTP exchange object.
      * @throws IOException If an I/O error occurs.
@@ -253,8 +253,8 @@ public class RobinServiceEndpoint extends ServiceEndpoint {
         }
 
         try {
-            String propertiesJson = GSON.toJson(Config.getProperties().getMap());
-            String serverJson = GSON.toJson(Config.getServer().getMap());
+            String propertiesJson = GSON.toJson(SecretRedactor.redact(Config.getProperties().getMap()));
+            String serverJson = GSON.toJson(SecretRedactor.redact(Config.getServer().getMap()));
             String html = buildConfigViewerHtml(propertiesJson, serverJson);
 
             sendResponse(exchange, 200, "text/html; charset=utf-8", html);
@@ -423,7 +423,7 @@ public class RobinServiceEndpoint extends ServiceEndpoint {
     private void appendConfigSection(StringBuilder sb, String title, Object data) {
         if (data instanceof Map && ((Map<?, ?>) data).isEmpty()) return;
         if (data instanceof List && ((List<?>) data).isEmpty()) return;
-        String json = GSON.toJson(data);
+        String json = GSON.toJson(SecretRedactor.redact(data));
         sb.append("<div class=\"config-section\">")
           .append("<h2>").append(escapeHtml(title)).append("</h2>")
           .append("<pre>").append(escapeHtml(json)).append("</pre>")

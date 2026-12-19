@@ -88,6 +88,25 @@ class RobinConfigStatusTest {
         assertEquals("fixture.test", Config.getServer().getHostname());
     }
 
+    @Test
+    void configViewerHidesResolvedSecrets() throws Exception {
+        Files.writeString(directory.resolve("server.json5"), "{hostname:'fixture.test',"
+                + "users:{list:[{name:'tony@example.com',pass:'user-secret'}]},"
+                + "api:{authType:'basic',authValue:'fixture:api-secret'},"
+                + "queue:{url:'jdbc:postgresql://robin:url-secret@db.test/robin'},"
+                + "custom:{headers:{Authorization:'Bearer header-secret'},vault:{token:'vault-secret'}}}");
+        Config.initServer(directory.resolve("server.json5").toString());
+
+        var response = send("/config", false);
+
+        assertEquals(200, response.statusCode());
+        assertTrue(response.body().contains("fixture.test"));
+        assertTrue(response.body().contains("tony@example.com"));
+        for (String secret : new String[]{"user-secret", "api-secret", "url-secret", "header-secret", "vault-secret"}) {
+            assertFalse(response.body().contains(secret), secret);
+        }
+    }
+
     private HttpResponse<String> send(String path, boolean post) throws Exception {
         var request = HttpRequest.newBuilder(base.resolve(path)).header("Authorization", authorization);
         if (post) {
