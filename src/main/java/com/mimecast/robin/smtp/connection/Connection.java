@@ -272,8 +272,8 @@ public class Connection extends SmtpFoundation {
     }
 
     @Override
-    public void write(byte[] bytes) throws IOException {
-        super.write(bytes);
+    protected void write(byte[] bytes, boolean secret) throws IOException {
+        super.write(bytes, secret);
         if (bytes != null && bytes.length >= 3 && isDigit(bytes[0]) && isDigit(bytes[1]) && isDigit(bytes[2])) {
             lastSmtpStatus = (bytes[0] - '0') * 100 + (bytes[1] - '0') * 10 + (bytes[2] - '0');
         }

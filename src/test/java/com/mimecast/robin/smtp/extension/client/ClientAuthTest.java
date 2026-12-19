@@ -6,6 +6,8 @@ import com.mimecast.robin.smtp.auth.DigestCache;
 import com.mimecast.robin.smtp.auth.InstanceDigestCache;
 import com.mimecast.robin.smtp.auth.NotRandom;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.connection.LogCapture;
+import com.mimecast.robin.smtp.connection.SmtpFoundation;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -267,6 +269,25 @@ class ClientAuthTest {
         assertEquals(1, connection.getSession().getSessionTransactionList().getTransactions().size());
         assertEquals("235 2.7.0 Authorized", connection.getSession().getSessionTransactionList().getLast("AUTH").getResponse());
         assertFalse(connection.getSession().getSessionTransactionList().getLast("AUTH").isError());
+    }
+
+    @Test
+    void loginCredentialsAreLoggedMasked() throws IOException {
+        StringBuilder stringBuilder = new StringBuilder()
+                .append("334 UGFzc3dvcmQ6\r\n")
+                .append("235 2.7.0 Authorized\r\n");
+        ConnectionMock connection = getConnection(stringBuilder);
+        connection.getSession().setEhloAuth(Arrays.asList("login", "plain"));
+
+        try (LogCapture capture = new LogCapture(SmtpFoundation.class)) {
+            assertTrue(new ClientAuthMock().process(connection));
+
+            String log = capture.getLog();
+            assertTrue(log.contains(">> AUTH LOGIN ****"), log);
+            assertTrue(log.contains(">> ****"), log);
+            assertFalse(log.contains("dG9ueUBleGFtcGxlLmNvbQ=="), log);
+            assertFalse(log.contains("c3Rhcms="), log);
+        }
     }
 
     @Test

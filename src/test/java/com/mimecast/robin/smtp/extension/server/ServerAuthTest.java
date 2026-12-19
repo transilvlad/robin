@@ -7,6 +7,8 @@ import com.mimecast.robin.auth.SqlAuthManager;
 import com.zaxxer.hikari.HikariDataSource;
 import com.mimecast.robin.smtp.SmtpResponses;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.connection.LogCapture;
+import com.mimecast.robin.smtp.connection.SmtpFoundation;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.verb.Verb;
 import com.mimecast.robin.smtp.security.SubmissionLimits;
@@ -274,6 +276,22 @@ class ServerAuthTest {
         assertTrue(connection.getSession().isAuth());
         assertEquals("tony@example.com", connection.getSession().getUsername());
         assertEquals("stark", connection.getSession().getPassword());
+    }
+
+    @Test
+    void authPayloadLinesAreLoggedMasked() throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder("dG9ueUBleGFtcGxlLmNvbQ==\r\nc3Rhcms=\r\n"));
+        connection.getSession().setDirection(EmailDirection.OUTBOUND);
+        connection.getSession().setStartTls(true);
+
+        try (LogCapture capture = new LogCapture(SmtpFoundation.class)) {
+            assertTrue(new ServerAuth().process(connection, new Verb("AUTH LOGIN")));
+
+            String log = capture.getLog();
+            assertTrue(log.contains("<< ****"), log);
+            assertFalse(log.contains("dG9ueUBleGFtcGxlLmNvbQ=="), log);
+            assertFalse(log.contains("c3Rhcms="), log);
+        }
     }
 
     @Test

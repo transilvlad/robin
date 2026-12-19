@@ -122,7 +122,7 @@ public class ClientAuth extends ClientProcessor {
             challenge = read.substring(4);
 
             response = digestMd5.authenticateClient(challenge);
-            connection.write(response);
+            connection.writeSecret(response);
             read = connection.read("334");
             String server = read.substring(4);
 
@@ -175,7 +175,7 @@ public class ClientAuth extends ClientProcessor {
 
         // If password requested send again.
         if (read.startsWith("334")) {
-            connection.write(login.getPassword());
+            connection.writeSecret(login.getPassword());
             read = connection.read("235");
 
         }

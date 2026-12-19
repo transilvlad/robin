@@ -31,6 +31,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * SMTP foundation for socket reads and writes.
@@ -135,6 +136,17 @@ public abstract class SmtpFoundation {
      */
     private static final ScheduledExecutorService DEADLINES = Executors.newSingleThreadScheduledExecutor(
             Thread.ofPlatform().name("robin-connection-deadline").daemon().factory());
+
+    /**
+     * Logged in place of credentials.
+     */
+    private static final String MASK = "****";
+
+    /**
+     * AUTH command with an initial response, which carries credentials.
+     */
+    private static final Pattern AUTH_INITIAL_RESPONSE =
+            Pattern.compile("^(AUTH\\s+\\S+)\\s+\\S.*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
     /**
      * @param timeout Time in milliseconds.
@@ -300,6 +312,18 @@ public abstract class SmtpFoundation {
      * @throws IOException           Unable to communicate.
      */
     public String readCommand() throws IOException {
+        return readCommand(false);
+    }
+
+    /**
+     * Read one command line from the client, logging it masked when it carries credentials.
+     *
+     * @param secret True for an AUTH payload line, logged entirely masked.
+     * @return Line read, or empty string at end of stream.
+     * @throws SmtpProtocolException Line longer than {@link #COMMAND_LINE_LIMIT}.
+     * @throws IOException           Unable to communicate.
+     */
+    public String readCommand(boolean secret) throws IOException {
         try {
             byte[] read = readLine(COMMAND_LINE_LIMIT, SmtpResponses.LINE_TOO_LONG_500);
             if (read == null) {
@@ -307,7 +331,7 @@ public abstract class SmtpFoundation {
             }
 
             String line = new String(read, UTF_8);
-            log.info("<< {}", logLine(line));
+            log.info("<< {}", secret ? MASK : mask(logLine(line)));
             return line;
         } catch (IOException e) {
             log.info("Error reading: {}", e.getMessage());
@@ -341,6 +365,16 @@ public abstract class SmtpFoundation {
      */
     private static String logLine(String line) {
         return StringUtils.abbreviate(StringUtils.stripEnd(line, null), LOG_LINE_LIMIT);
+    }
+
+    /**
+     * Masks the initial response of an AUTH command for logging.
+     *
+     * @param line Command line.
+     * @return Line with any AUTH initial response replaced by {@link #MASK}.
+     */
+    private static String mask(String line) {
+        return AUTH_INITIAL_RESPONSE.matcher(line).replaceFirst("$1 " + MASK);
     }
 
     /**
@@ -515,12 +549,34 @@ public abstract class SmtpFoundation {
      * @param bytes String to write to socket.
      * @throws IOException Unable to communicate.
      */
-    @SuppressWarnings("java:S2629") // Info should always be enabled.
     public void write(byte[] bytes) throws IOException {
+        write(bytes, false);
+    }
+
+    /**
+     * Write an AUTH payload line to a socket, logging it masked.
+     *
+     * @param string String to write to socket.
+     * @throws IOException Unable to communicate.
+     */
+    public void writeSecret(String string) throws IOException {
+        write((string + "\r\n").getBytes(UTF_8), true);
+    }
+
+    /**
+     * Write bytes to a socket via the instance DataOutputStream.
+     * <p>Every write goes through here; subclasses override it to keep track of what was written.
+     *
+     * @param bytes  Bytes to write to socket.
+     * @param secret True to log the bytes entirely masked.
+     * @throws IOException Unable to communicate.
+     */
+    @SuppressWarnings("java:S2629") // Info should always be enabled.
+    protected void write(byte[] bytes, boolean secret) throws IOException {
         try {
             out.write(bytes);
             out.flush();
-            log.info(LOG_WRITE, new String(bytes).trim());
+            log.info(LOG_WRITE, secret ? MASK : mask(new String(bytes).trim()));
         } catch (IOException e) {
             log.info("Error writing: {}", e.getMessage());
             throw e;
