@@ -14,6 +14,7 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -104,6 +105,36 @@ class LineInputStreamTest {
             deadline.setDeadline(System.currentTimeMillis() - 1);
             assertThrows(SocketTimeoutException.class, deadline::readLine);
             assertTrue(deadline.isTimedOut());
+        }
+    }
+
+    @Test
+    void lineOutlastingTheStressTimeoutFailsOnlyUnderStress() throws IOException {
+        String first = "EHLO example.com\r\n";
+        AtomicBoolean stressed = new AtomicBoolean(false);
+        // One byte every 20 ms; stress begins while the second line is being read.
+        InputStream trickle = new ByteArrayInputStream((first + "MAIL FROM:<john@example.com>\r\n")
+                .getBytes(StandardCharsets.US_ASCII)) {
+            @Override
+            public synchronized int read(byte[] bytes, int offset, int length) {
+                try {
+                    Thread.sleep(20);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                if (pos == first.length() + 5) {
+                    stressed.set(true);
+                }
+                return super.read(bytes, offset, Math.min(1, length));
+            }
+        };
+        try (LineInputStream stream = new LineInputStream(trickle, 64)) {
+            stream.setStressTimeout(100, stressed::get);
+
+            assertEquals(first, new String(stream.readLine(), StandardCharsets.US_ASCII));
+            LineInputStream.StressTimeoutException e =
+                    assertThrows(LineInputStream.StressTimeoutException.class, stream::readLine);
+            assertTrue(e.getMessage().contains("under stress"), e.getMessage());
         }
     }
 }

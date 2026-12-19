@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.PushbackInputStream;
 import java.net.SocketTimeoutException;
+import java.util.function.BooleanSupplier;
 
 /**
  * Input stream with binary line reading capability.
@@ -82,6 +83,21 @@ public class LineInputStream extends PushbackInputStream {
     private long deadline = 0;
 
     /**
+     * Longest time in milliseconds to read one line while under stress, 0 for none.
+     */
+    private long stressTimeout = 0;
+
+    /**
+     * Tells if the server is under stress, checked only once a line has taken longer than the stress timeout.
+     */
+    private BooleanSupplier stressed = () -> false;
+
+    /**
+     * When the line being read started, in epoch milliseconds.
+     */
+    private long lineStarted = 0;
+
+    /**
      * Set once a read timed out.
      */
     private boolean timedOut = false;
@@ -147,12 +163,37 @@ public class LineInputStream extends PushbackInputStream {
     }
 
     /**
-     * Tells if a read timed out, by its socket timeout or the deadline.
+     * Tells if a read timed out, by its socket timeout, the deadline or the stress timeout.
      *
      * @return True once a read timed out.
      */
     public boolean isTimedOut() {
         return timedOut;
+    }
+
+    /**
+     * Sets a shorter time to read each line in, which applies only while the server is under stress.
+     * <p>Stress is checked at every read, so a line that started before the stress is cut short too.
+     * Bulk reads, such as of a BDAT chunk, are not bounded by it.
+     *
+     * @param timeout  Time in milliseconds, 0 for none.
+     * @param stressed Tells if the server is under stress.
+     */
+    public void setStressTimeout(long timeout, BooleanSupplier stressed) {
+        this.stressTimeout = timeout;
+        this.stressed = stressed;
+    }
+
+    /**
+     * Checks the stress timeout of the line being read.
+     *
+     * @throws StressTimeoutException Line took too long while the server is under stress.
+     */
+    private void checkStressTimeout() throws StressTimeoutException {
+        if (stressTimeout > 0 && System.currentTimeMillis() - lineStarted > stressTimeout && stressed.getAsBoolean()) {
+            timedOut = true;
+            throw new StressTimeoutException("Line not read within " + stressTimeout + " ms while the server is under stress");
+        }
     }
 
     /**
@@ -211,6 +252,7 @@ public class LineInputStream extends PushbackInputStream {
     @SuppressWarnings({"squid:S1168", "squid:S135"})
     public byte[] readLine(int maxLength) throws IOException {
         checkDeadline();
+        lineStarted = System.currentTimeMillis();
 
         // Reset reusable line buffer.
         lineBuffer.reset();
@@ -225,6 +267,7 @@ public class LineInputStream extends PushbackInputStream {
                 bufferLimit = readStream(readBuffer, 0, readBuffer.length);
                 bufferPos = 0;
                 checkDeadline();
+                checkStressTimeout();
 
                 // End of stream.
                 if (bufferLimit == -1) {
@@ -436,6 +479,21 @@ public class LineInputStream extends PushbackInputStream {
         } else {
             // Called recursively - just delegate without buffer management.
             super.unread(b, off, len);
+        }
+    }
+
+    /**
+     * Read timed out while the server is under stress.
+     */
+    public static class StressTimeoutException extends SocketTimeoutException {
+
+        /**
+         * Constructs a new StressTimeoutException instance with given message.
+         *
+         * @param message Message.
+         */
+        public StressTimeoutException(String message) {
+            super(message);
         }
     }
 }

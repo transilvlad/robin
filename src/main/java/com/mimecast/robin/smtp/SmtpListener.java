@@ -172,7 +172,29 @@ public class SmtpListener {
         if (listener == null) {
             listener = openServerSocket();
             log.info("Listening to [{}]:{}", bind, port);
+            String warning = poolWarning(config, port);
+            if (warning != null) {
+                log.warn(warning);
+            }
         }
+    }
+
+    /**
+     * Describes a listener whose worker pool refuses connections before the connection limit does.
+     * <p>The pool then decides who is refused, without regard to per-IP limits, so a few client IPs
+     * can occupy every worker.
+     *
+     * @param config Listener configuration.
+     * @param port   Listener port.
+     * @return Warning, or null when the pool is at least the connection limit or DoS protection is off.
+     */
+    static String poolWarning(ListenerConfig config, int port) {
+        if (!config.isDosProtectionEnabled() || config.getMaximumPoolSize() >= config.getMaxTotalConnections()) {
+            return null;
+        }
+        return "SMTP listener on port " + port + " has maximumPoolSize " + config.getMaximumPoolSize()
+                + " below maxTotalConnections " + config.getMaxTotalConnections()
+                + ": busy workers, not the connection limits, decide who is refused; raise maximumPoolSize";
     }
 
     /**
@@ -439,7 +461,9 @@ public class SmtpListener {
                 if (closingSessions) {
                     return;
                 }
-                new EmailReceipt(sock, client, config, secure, submission, whitelisted).run();
+                new EmailReceipt(sock, client, config, secure, submission, whitelisted)
+                        .setActiveWorkers(executor::getActiveCount)
+                        .run();
             } catch (Exception e) {
                 SmtpMetrics.incrementEmailReceiptException(e.getClass().getSimpleName());
                 log.error("Email receipt unexpected exception: {}", e.getMessage());

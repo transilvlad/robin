@@ -12,6 +12,7 @@ import com.mimecast.robin.smtp.connection.ConnectionMock;
 import com.mimecast.robin.smtp.connection.SmtpException;
 import com.mimecast.robin.smtp.connection.SmtpFoundation;
 import com.mimecast.robin.smtp.extension.server.ServerStartTls;
+import com.mimecast.robin.smtp.security.ConnectionTracker;
 import com.mimecast.robin.smtp.security.DefaultTLSSocket;
 import com.mimecast.robin.smtp.verb.Verb;
 import com.mimecast.robin.smtp.webhook.WebhookCallerInterface;
@@ -607,6 +608,42 @@ class EmailReceiptTest {
         assertTrue(connection.getOutput().contains(SmtpResponses.READY_WILLING_354), connection.getOutput());
         assertTrue(connection.getOutput().endsWith(SmtpResponses.TIMEOUT_421 + "\r\n"), connection.getOutput());
         assertEquals(0, connection.getSmtpAuditContext().getAcceptedMessages());
+    }
+
+    @Test
+    void commandTrickledPastTheStressTimeoutIsRefusedUnderStress() {
+        // One connection is all this node takes, so it is under stress.
+        ConnectionTracker.recordConnection("192.0.2.1");
+        try {
+            ConnectionMock connection = runTrickled(trickle("NOOP " + "x".repeat(100) + "\r\n", 20),
+                    new ListenerConfig().setMaxTotalConnections(1).setStressCommandTimeoutSeconds(1));
+
+            assertFalse(connection.getOutput().contains("250 "), connection.getOutput());
+            assertTrue(connection.getOutput().endsWith(SmtpResponses.TIMEOUT_421 + "\r\n"), connection.getOutput());
+            assertEquals("timeout", connection.getSmtpAuditContext().getTerminationReason());
+        } finally {
+            ConnectionTracker.recordDisconnection("192.0.2.1");
+        }
+    }
+
+    @Test
+    void dataLineTrickledPastTheStressTimeoutIsRefusedUnderStress() {
+        ConnectionTracker.recordConnection("192.0.2.1");
+        try {
+            ConnectionMock connection = runTrickled(trickle("EHLO example.com\r\n" +
+                            "MAIL FROM:<john@example.com>\r\n" +
+                            "RCPT TO:<jane@example.com>\r\n" +
+                            "DATA\r\n" +
+                            "Subject: Slow\r\n\r\n" + "x".repeat(200) + "\r\n.\r\n", 10),
+                    new ListenerConfig().setMaxTotalConnections(1).setStressCommandTimeoutSeconds(1)
+                            .setMinDataRateBytesPerSecond(0));
+
+            assertTrue(connection.getOutput().contains(SmtpResponses.READY_WILLING_354), connection.getOutput());
+            assertTrue(connection.getOutput().endsWith(SmtpResponses.TIMEOUT_421 + "\r\n"), connection.getOutput());
+            assertEquals(0, connection.getSmtpAuditContext().getAcceptedMessages());
+        } finally {
+            ConnectionTracker.recordDisconnection("192.0.2.1");
+        }
     }
 
     @Test

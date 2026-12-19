@@ -31,6 +31,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -190,6 +191,19 @@ public abstract class SmtpFoundation {
      */
     public boolean isReadTimeout(Exception e) {
         return e instanceof SocketTimeoutException && inc != null && inc.isTimedOut();
+    }
+
+    /**
+     * Sets a shorter time to read each line in, which applies only while the server is under stress.
+     *
+     * @param timeout  Time in milliseconds, 0 for none.
+     * @param stressed Tells if the server is under stress.
+     * @see LineInputStream#setStressTimeout(long, BooleanSupplier)
+     */
+    public void setStressTimeout(long timeout, BooleanSupplier stressed) {
+        if (inc != null) {
+            inc.setStressTimeout(timeout, stressed);
+        }
     }
 
     /**

@@ -17,8 +17,10 @@ import com.mimecast.robin.smtp.extension.server.ServerEhlo;
 import com.mimecast.robin.smtp.extension.server.ServerMail;
 import com.mimecast.robin.smtp.extension.server.ServerProcessor;
 import com.mimecast.robin.smtp.extension.server.ServerRcpt;
+import com.mimecast.robin.smtp.io.LineInputStream;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 import com.mimecast.robin.smtp.security.CommandRateCounter;
+import com.mimecast.robin.smtp.security.ConnectionTracker;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.smtp.verb.BdatVerb;
@@ -34,6 +36,8 @@ import java.net.Socket;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 
 /**
  * Email receipt runnable.
@@ -77,6 +81,11 @@ public class EmailReceipt implements Runnable {
      * <p>When true, this connection bypasses RBL checks and command rate limiting.
      */
     private boolean whitelisted = false;
+
+    /**
+     * Counts the busy workers of the listener serving this receipt.
+     */
+    private IntSupplier activeWorkers = () -> 0;
 
     /**
      * Connection age deadline in epoch milliseconds, 0 for none.
@@ -199,6 +208,18 @@ public class EmailReceipt implements Runnable {
     }
 
     /**
+     * Sets what counts the busy workers of the listener serving this receipt, which put it under
+     * stress near the listener's maximumPoolSize.
+     *
+     * @param activeWorkers Counts the listener's busy workers.
+     * @return Self.
+     */
+    public EmailReceipt setActiveWorkers(IntSupplier activeWorkers) {
+        this.activeWorkers = activeWorkers;
+        return this;
+    }
+
+    /**
      * Server receipt runner.
      * <p>The loop begins after a connection is received and the welcome message sent.
      * <p>It will stop is processing any command returns false.
@@ -242,10 +263,20 @@ public class EmailReceipt implements Runnable {
             SmtpMetrics.incrementEmailReceiptStart();
 
             Verb verb;
+            // While this node's connections or this listener's busy workers near their limit, each line
+            // must arrive much sooner, so slow clients cannot hold them all (Postfix smtpd_timeout under stress).
+            int stressConnections = whitelisted ? 0 : config.getStressConnections();
+            int stressWorkers = whitelisted ? 0 : config.getStressWorkers();
+            long stressTimeout = stressConnections > 0 || stressWorkers > 0
+                    ? config.getStressCommandTimeoutSeconds() * 1000L : 0;
+            BooleanSupplier stressed = () ->
+                    stressConnections > 0 && ConnectionTracker.getNodeActiveConnections() >= stressConnections
+                            || stressWorkers > 0 && activeWorkers.getAsInt() >= stressWorkers;
             for (int i = 0; i < config.getTransactionsLimit(); i++) {
                 // A client trickling bytes resets the socket timeout on every read, so commands
                 // and the whole session are bounded too.
                 connection.setReadDeadline(commandDeadline());
+                connection.setStressTimeout(stressTimeout, stressed);
                 String read = connection.readCommand().trim();
                 if (read.isEmpty()) {
                     log.debug("Read empty, breaking.");
@@ -312,6 +343,9 @@ public class EmailReceipt implements Runnable {
             SmtpMetrics.incrementEmailReceiptException(e.getClass().getSimpleName());
             // A timeout talking to storage, a scanner or a proxy is not the client's.
             if (connection.isReadTimeout(e)) {
+                if (e instanceof LineInputStream.StressTimeoutException) {
+                    SmtpMetrics.incrementDosStressTimeout();
+                }
                 log.info("Timeout reading: {}", e.getMessage());
                 connection.getSmtpAuditContext().setTerminationReason("timeout");
                 reply(SmtpResponses.TIMEOUT_421);

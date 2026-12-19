@@ -82,6 +82,12 @@
     // Maximum connection age in seconds after which no further command is read (default: 1800, 0 to disable).
     sessionTimeoutSeconds: 1800,
 
+    // Maximum time in seconds to receive one command or DATA line while this listener is under stress (default: 10, 0 to disable).
+    stressCommandTimeoutSeconds: 10,
+
+    // Share of maxTotalConnections or maximumPoolSize in percent at which this listener is under stress (default: 80, 0 to disable).
+    stressThresholdPercent: 80,
+
     // Tarpit delay in milliseconds for suspicious behavior (default: 1000, 0 to disable).
     tarpitDelayMillis: 1000
   },
@@ -107,6 +113,8 @@
     maxDataTimeoutSeconds: 300,
     commandTimeoutSeconds: 300,
     sessionTimeoutSeconds: 1800,
+    stressCommandTimeoutSeconds: 10,
+    stressThresholdPercent: 80,
     tarpitDelayMillis: 1000
   },
 
@@ -131,6 +139,8 @@
     maxDataTimeoutSeconds: 300,
     commandTimeoutSeconds: 300,
     sessionTimeoutSeconds: 1800,
+    stressCommandTimeoutSeconds: 10,
+    stressThresholdPercent: 80,
     tarpitDelayMillis: 1000
   },
 

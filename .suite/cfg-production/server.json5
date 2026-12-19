@@ -48,7 +48,8 @@
     dosProtectionEnabled: true, maxCommandsPerMinute: 100,
     maxDataTimeoutSeconds: 300, rateLimitWindowSeconds: 60,
     maxConnectionsPerWindow: 30, minDataRateBytesPerSecond: 10240,
-    commandTimeoutSeconds: 300, sessionTimeoutSeconds: 1800
+    commandTimeoutSeconds: 300, sessionTimeoutSeconds: 1800,
+    stressCommandTimeoutSeconds: 10, stressThresholdPercent: 80
   },
   secureConfig: {
     backlog: 50, errorLimit: 3, envelopeLimit: 100,
@@ -58,7 +59,8 @@
     dosProtectionEnabled: true, maxCommandsPerMinute: 100,
     maxDataTimeoutSeconds: 300, rateLimitWindowSeconds: 60,
     maxConnectionsPerWindow: 30, minDataRateBytesPerSecond: 10240,
-    commandTimeoutSeconds: 300, sessionTimeoutSeconds: 1800
+    commandTimeoutSeconds: 300, sessionTimeoutSeconds: 1800,
+    stressCommandTimeoutSeconds: 10, stressThresholdPercent: 80
   },
   submissionConfig: {
     backlog: 50, errorLimit: 3, envelopeLimit: 100,
@@ -68,6 +70,7 @@
     dosProtectionEnabled: true, maxCommandsPerMinute: 100,
     maxDataTimeoutSeconds: 300, rateLimitWindowSeconds: 60,
     maxConnectionsPerWindow: 30, minDataRateBytesPerSecond: 10240,
-    commandTimeoutSeconds: 300, sessionTimeoutSeconds: 1800
+    commandTimeoutSeconds: 300, sessionTimeoutSeconds: 1800,
+    stressCommandTimeoutSeconds: 10, stressThresholdPercent: 80
   }
 }

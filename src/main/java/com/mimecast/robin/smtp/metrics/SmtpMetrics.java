@@ -35,6 +35,7 @@ public final class SmtpMetrics {
     private static volatile Counter dosTarpitCounter;
     private static volatile Counter dosSlowTransferRejectionCounter;
     private static volatile Counter dosCommandFloodRejectionCounter;
+    private static volatile Counter dosStressTimeoutCounter;
     private static volatile Counter whitelistBypassCounter;
     private static volatile Counter adaptiveRateLimitAppliedCounter;
     private static volatile Counter geoIpBlockRejectionCounter;
@@ -183,6 +184,14 @@ public final class SmtpMetrics {
      */
     public static void incrementDosCommandFloodRejection() {
         incrementCounter(() -> dosCommandFloodRejectionCounter, "DoS command flood rejection counter");
+    }
+
+    /**
+     * Increment the DoS stress timeout counter.
+     * <p>Called when a connection is closed for a line that took too long while the listener was under stress.
+     */
+    public static void incrementDosStressTimeout() {
+        incrementCounter(() -> dosStressTimeoutCounter, "DoS stress timeout counter");
     }
 
     /**
@@ -485,6 +494,10 @@ public final class SmtpMetrics {
                 .description("Number of connections rejected due to command flooding")
                 .register(registry);
 
+        dosStressTimeoutCounter = Counter.builder("robin.dos.stresstimeout")
+                .description("Number of connections closed for a slow line while the listener was under stress")
+                .register(registry);
+
         whitelistBypassCounter = Counter.builder("robin.whitelist.bypass")
                 .description("Number of connections from whitelisted IPs bypassing DoS limits and RBL")
                 .register(registry);
@@ -533,6 +546,7 @@ public final class SmtpMetrics {
         dosTarpitCounter = null;
         dosSlowTransferRejectionCounter = null;
         dosCommandFloodRejectionCounter = null;
+        dosStressTimeoutCounter = null;
         whitelistBypassCounter = null;
         adaptiveRateLimitAppliedCounter = null;
         geoIpBlockRejectionCounter = null;

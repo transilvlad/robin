@@ -3,6 +3,8 @@ package com.mimecast.robin.config.server;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -330,5 +332,31 @@ class ListenerConfigDosTest {
         config.setMaxConnectionsPerIp(15);
         assertEquals(15, config.getMaxConnectionsPerIp());
     }
-}
 
+    @Test
+    void stressConnectionsAreTheThresholdShareOfTheGlobalLimit() {
+        assertEquals(80, new ListenerConfig().getStressConnections());
+        assertEquals(10, new ListenerConfig().getStressCommandTimeoutSeconds());
+        assertEquals(3, new ListenerConfig().setMaxTotalConnections(3).getStressConnections());
+        assertEquals(50, new ListenerConfig().setStressThresholdPercent(50).getStressConnections());
+
+        assertEquals(0, new ListenerConfig().setDosProtectionEnabled(false).getStressConnections());
+        assertEquals(0, new ListenerConfig().setStressCommandTimeoutSeconds(0).getStressConnections());
+        assertEquals(0, new ListenerConfig().setStressThresholdPercent(0).getStressConnections());
+        assertEquals(0, new ListenerConfig().setMaxTotalConnections(0).getStressConnections());
+    }
+
+    @Test
+    void stressWorkersAreTheThresholdShareOfThePool() {
+        assertEquals(80, new ListenerConfig().getStressWorkers());
+        assertEquals(2, new ListenerConfig(Map.of("maximumPoolSize", 2L)).getStressWorkers());
+        assertEquals(16, new ListenerConfig(Map.of("maximumPoolSize", 20L)).getStressWorkers());
+        assertEquals(1, new ListenerConfig(Map.of("maximumPoolSize", 1L, "stressThresholdPercent", 10L)).getStressWorkers());
+
+        assertEquals(0, new ListenerConfig().setDosProtectionEnabled(false).getStressWorkers());
+        assertEquals(0, new ListenerConfig().setStressCommandTimeoutSeconds(0).getStressWorkers());
+        assertEquals(0, new ListenerConfig().setStressThresholdPercent(0).getStressWorkers());
+        // The pool still puts a listener under stress without a connection limit.
+        assertEquals(80, new ListenerConfig().setMaxTotalConnections(0).getStressWorkers());
+    }
+}

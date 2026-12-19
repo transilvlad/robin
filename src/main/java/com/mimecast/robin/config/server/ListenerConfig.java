@@ -262,6 +262,62 @@ public class ListenerConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets command timeout in seconds while this listener is under stress.
+     * <p>This bounds the time to receive one command line, or one DATA line, while this node's
+     * connections are at or above {@link #getStressThresholdPercent()} of {@link #getMaxTotalConnections()},
+     * or this listener's busy workers are at or above that share of {@link #getMaximumPoolSize()}.
+     *
+     * @return Stress command timeout in seconds (default: 10, 0 to disable).
+     */
+    public int getStressCommandTimeoutSeconds() {
+        return Math.toIntExact(getLongProperty("stressCommandTimeoutSeconds", 10L));
+    }
+
+    /**
+     * Gets the share of {@link #getMaxTotalConnections()} or of {@link #getMaximumPoolSize()} at which
+     * this listener is under stress.
+     *
+     * @return Stress threshold in percent (default: 80, 0 to disable).
+     */
+    public int getStressThresholdPercent() {
+        return Math.toIntExact(getLongProperty("stressThresholdPercent", 80L));
+    }
+
+    /**
+     * Gets how many connections on this node put it under stress, when DoS protection is enabled.
+     * <p>That is {@link #getStressThresholdPercent()} of {@link #getMaxTotalConnections()}, rounded up.
+     *
+     * @return Connections at or above which this node is under stress, 0 when stress timeouts are off.
+     */
+    public int getStressConnections() {
+        return stressShare(getMaxTotalConnections());
+    }
+
+    /**
+     * Gets how many busy workers of this listener put it under stress, when DoS protection is enabled.
+     * <p>That is {@link #getStressThresholdPercent()} of {@link #getMaximumPoolSize()}, rounded up.
+     *
+     * @return Busy workers at or above which this listener is under stress, 0 when stress timeouts are off.
+     */
+    public int getStressWorkers() {
+        return stressShare(getMaximumPoolSize());
+    }
+
+    /**
+     * Gets the stress threshold share of a limit, rounded up and at least 1.
+     *
+     * @param limit Limit, 0 for none.
+     * @return Share of the limit, 0 when stress timeouts are off or there is no limit.
+     */
+    private int stressShare(long limit) {
+        long percent = getStressThresholdPercent();
+        if (!isDosProtectionEnabled() || getStressCommandTimeoutSeconds() <= 0 || limit <= 0 || percent <= 0) {
+            return 0;
+        }
+        return (int) Math.max(1, (limit * percent + 99) / 100);
+    }
+
+    /**
      * Gets tarpit delay in milliseconds for suspicious behavior.
      * <p>Progressive delays are applied when abuse patterns are detected.
      *
@@ -340,6 +396,16 @@ public class ListenerConfig extends ConfigFoundation {
 
     public ListenerConfig setSessionTimeoutSeconds(int seconds) {
         map.put("sessionTimeoutSeconds", (long) seconds);
+        return this;
+    }
+
+    public ListenerConfig setStressCommandTimeoutSeconds(int seconds) {
+        map.put("stressCommandTimeoutSeconds", (long) seconds);
+        return this;
+    }
+
+    public ListenerConfig setStressThresholdPercent(int percent) {
+        map.put("stressThresholdPercent", (long) percent);
         return this;
     }
 

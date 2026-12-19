@@ -44,6 +44,15 @@ class SmtpMetricsDosTest {
     }
 
     @Test
+    void testIncrementDosStressTimeout() {
+        SmtpMetrics.incrementDosStressTimeout();
+
+        Counter counter = registry.find("robin.dos.stresstimeout").counter();
+        assertNotNull(counter, "Stress timeout counter should exist");
+        assertEquals(1.0, counter.count(), 0.01);
+    }
+
+    @Test
     void testIncrementDosRateLimitRejectionMultiple() {
         SmtpMetrics.incrementDosRateLimitRejection();
         SmtpMetrics.incrementDosRateLimitRejection();

@@ -37,12 +37,13 @@ that client's socket.
    - Zero-configuration singleton pattern
 
 3. **SmtpMetrics Extensions** (`SmtpMetrics.java`)
-   - Added 5 new Micrometer counters for monitoring:
+   - Added 6 new Micrometer counters for monitoring:
      - `robin.dos.ratelimit.rejection` - Rate limit violations
      - `robin.dos.connectionlimit.rejection` - Connection limit violations
      - `robin.dos.tarpit` - Tarpit delay applications
      - `robin.dos.slowtransfer.rejection` - Slow transfer disconnections
      - `robin.dos.commandflood.rejection` - Command flood disconnections
+     - `robin.dos.stresstimeout` - Connections closed for a slow line while the listener was under stress
    - Integrated with both Prometheus and Graphite registries
 
 4. **SmtpListener Connection Admission Control** (`SmtpListener.java`)
@@ -181,6 +182,8 @@ here.
 | `maxDataTimeoutSeconds` | `300` | Absolute maximum time for DATA and for each BDAT chunk |
 | `commandTimeoutSeconds` | `300` | Maximum time to receive one command line (0=disable) |
 | `sessionTimeoutSeconds` | `1800` | Connection age after which no further command is read (0=disable) |
+| `stressCommandTimeoutSeconds` | `10` | Maximum time to receive one command or DATA line while the listener is under stress (0=disable) |
+| `stressThresholdPercent` | `80` | Share of `maxTotalConnections`, or of the listener's `maximumPoolSize`, at which the listener is under stress (0=disable) |
 | `tarpitDelayMillis` | `1000` | Base delay for progressive tarpitting (0=disable) |
 
 ### Worker Pool Sizing
@@ -194,7 +197,9 @@ least ten client IPs are needed to fill a listener.
 
 `maxTotalConnections` counts sessions across all listeners of the node, so keep
 it at or below each listener's `maximumPoolSize`; then the node-wide limit, not
-the pool, decides who is refused. Memory follows `maxTotalConnections`: each
+the pool, decides who is refused. A listener whose `maximumPoolSize` is below
+`maxTotalConnections` logs a warning at startup, as its pool refuses clients
+first, without regard to per-IP limits. Memory follows `maxTotalConnections`: each
 session buffers up to `storage.messageBufferMaxBytes` (1 MB by default) in heap
 before spilling to disk, and scanners read finished messages into memory. The
 image sizes the heap to 60% of the container's memory limit; with a 1 GB heap
@@ -252,6 +257,8 @@ smtpConfig: {
   maxDataTimeoutSeconds: 300,
   commandTimeoutSeconds: 300,
   sessionTimeoutSeconds: 1800,
+  stressCommandTimeoutSeconds: 10,
+  stressThresholdPercent: 80,
   tarpitDelayMillis: 1000
 }
 ```
@@ -456,6 +463,15 @@ The socket timeout restarts on every read, so one byte sent before each timeout 
 - A TLS handshake, on the secure port or after STARTTLS, must end within the same deadline as a command
   line; it reads the socket directly, so the connection is closed at that deadline. The secure port's
   handshake counts towards `sessionTimeoutSeconds`
+- While a listener is under stress, each command line, the first command after the greeting and each DATA line must
+  arrive within `stressCommandTimeoutSeconds` (default 10s), as Postfix shortens `smtpd_timeout` under stress. A
+  listener is under stress while the node's connections are at or above `stressThresholdPercent` (default 80%) of
+  `maxTotalConnections`, or its own busy workers are at or above that share of its `maximumPoolSize`, whichever
+  limit is nearer. Stress is checked at every read against the time the line started, so connections already
+  waiting when stress begins are cut short too. BDAT chunk payloads are bounded by the slow transfer checks instead;
+  the commands between chunks are bounded by the stress timeout. Whitelisted clients are exempt
+- A stress timeout replies `421 4.4.2 Timeout` like the other deadlines, is recorded with termination reason
+  `timeout`, logged as a line not read while the server is under stress, and counted in `robin.dos.stresstimeout`
 - A read deadline is checked between socket reads, so it may be overrun by up to one socket timeout
 - Deadline breaches reply `421 4.4.2 Timeout` and close the connection at once. Only reads from the client
   count: a timeout talking to storage, a scanner or a proxy is handled as that failure, not as a client timeout
@@ -496,6 +512,9 @@ robin_dos_slowtransfer_rejection_total
 
 # Command flood disconnections
 robin_dos_commandflood_rejection_total
+
+# Slow lines cut short while the listener was under stress
+robin_dos_stresstimeout_total
 ```
 
 ### Recommended Alerts

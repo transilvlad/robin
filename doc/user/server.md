@@ -324,7 +324,8 @@ Example `server.json5` (core listeners & feature flags):
         errorLimit: 3
 
         // DoS limits (dosProtectionEnabled, per-IP and total connections, command rate,
-        // data rate, commandTimeoutSeconds, sessionTimeoutSeconds, tarpitting) are set here too;
+        // data rate, commandTimeoutSeconds, sessionTimeoutSeconds, the shorter
+        // stressCommandTimeoutSeconds near the connection or worker limit, tarpitting) are set here too;
         // see doc/features/dos-protection.md.
       },
 

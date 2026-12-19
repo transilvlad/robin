@@ -352,6 +352,60 @@ class SmtpListenerTest {
     }
 
     @Test
+    void tricklingClientsHoldingEveryWorkerAreCutShortByTheStressTimeout() throws Exception {
+        // Two workers but room for a thousand connections: the busy pool alone puts the listener under stress.
+        // At 50% one busy worker is stress, so the second trickler is still cut once the first is gone.
+        withListener(new LocalConnectionStore(), Map.of("maximumPoolSize", 2L, "maxTotalConnections", 1000L,
+                "maxConnectionsPerIp", 100L, "stressCommandTimeoutSeconds", 1L,
+                "stressThresholdPercent", 50L), port -> {
+            List<Socket> held = new ArrayList<>();
+            try (var tricklers = Executors.newVirtualThreadPerTaskExecutor()) {
+                try {
+                    List<BufferedReader> readers = new ArrayList<>();
+                    for (int i = 0; i < 2; i++) {
+                        Socket socket = new Socket("127.0.0.1", port);
+                        socket.setSoTimeout(10_000);
+                        held.add(socket);
+                        BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(),
+                                StandardCharsets.US_ASCII));
+                        assertTrue(reader.readLine().startsWith("220"));
+                        readers.add(reader);
+                        // One byte every 200 ms, never ending the line.
+                        tricklers.submit(() -> {
+                            for (int b = 0; b < 100; b++) {
+                                socket.getOutputStream().write('x');
+                                Thread.sleep(200);
+                            }
+                            return null;
+                        });
+                    }
+                    for (BufferedReader reader : readers) {
+                        assertEquals(SmtpResponses.TIMEOUT_421, reader.readLine());
+                    }
+                } finally {
+                    // Stops the tricklers.
+                    for (Socket socket : held) {
+                        socket.close();
+                    }
+                }
+            }
+        });
+    }
+
+    @Test
+    void aPoolSmallerThanTheConnectionLimitIsWarnedAbout() {
+        String warning = SmtpListener.poolWarning(new ListenerConfig(Map.of("maximumPoolSize", 20L,
+                "maxTotalConnections", 100L)), 25);
+        assertNotNull(warning);
+        assertTrue(warning.contains("maximumPoolSize 20 below maxTotalConnections 100"), warning);
+
+        assertNull(SmtpListener.poolWarning(new ListenerConfig(Map.of("maximumPoolSize", 100L,
+                "maxTotalConnections", 100L)), 25));
+        assertNull(SmtpListener.poolWarning(new ListenerConfig(Map.of("maximumPoolSize", 20L,
+                "maxTotalConnections", 100L, "dosProtectionEnabled", false)), 25));
+    }
+
+    @Test
     void failedAcceptDoesNotStopListener() throws Exception {
         Files.writeString(directory.resolve("server.json5"),
                 "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:false}}");
