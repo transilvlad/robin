@@ -4,6 +4,8 @@ import com.mimecast.robin.main.Config;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.smtp.MessageEnvelope;
 
+import java.util.List;
+
 /**
  * Bounce message generator.
  */
@@ -34,13 +36,28 @@ public class BounceGenerator {
      * @return String.
      */
     public String generatePlainText(String recipient) {
-        return "The original message was received at " + relaySession.getSession().getDate() + "\r\n" +
-                "from " + relaySession.getSession().getFriendRdns() + " [" + relaySession.getSession().getFriendAddr() + "]\r\n" +
-                "\r\n" +
-                "   ----- The following addresses had permanent fatal errors -----\r\n" +
-                "From: <" + originalEnvelope(recipient).getMail() + ">\r\n" +
-                "To: <" + recipient + ">\r\n" +
-                "    (reason: " + rejection(recipient) + ")\r\n";
+        return generatePlainText(List.of(recipient));
+    }
+
+    /**
+     * Generates the bounce text/plain part for recipients of one envelope.
+     *
+     * @param recipients Recipient email addresses.
+     * @return String.
+     */
+    public String generatePlainText(List<String> recipients) {
+        StringBuilder text = new StringBuilder("The original message was received at ")
+                .append(relaySession.getSession().getDate()).append("\r\n")
+                .append("from ").append(relaySession.getSession().getFriendRdns())
+                .append(" [").append(relaySession.getSession().getFriendAddr()).append("]\r\n")
+                .append("\r\n")
+                .append("   ----- The following addresses had permanent fatal errors -----\r\n");
+        for (String recipient : recipients) {
+            text.append("From: <").append(originalEnvelope(recipient).getMail()).append(">\r\n")
+                    .append("To: <").append(recipient).append(">\r\n")
+                    .append("    (reason: ").append(rejection(recipient)).append(")\r\n");
+        }
+        return text.toString();
     }
 
     /**
@@ -50,16 +67,31 @@ public class BounceGenerator {
      * @return String.
      */
     public String generateDeliveryStatus(String recipient) {
-        return "Reporting-MTA: dns; " + Config.getServer().getHostname() + "\r\n" +
-                "Received-From-MTA: DNS; " + relaySession.getSession().getFriendRdns() + "\r\n" +
-                "Arrival-Date: " + relaySession.getSession().getDate() + "\r\n" +
-                "\r\n" +
-                "Final-Recipient: RFC822; " + recipient + "\r\n" +
-                "Action: failed\r\n" +
-                "Status: " + deliveryStatus(recipient) + "\r\n" +
-                "Remote-MTA: DNS; [" + relaySession.getSession().getFriendAddr() + "]\r\n" +
-                "Diagnostic-Code: SMTP; " + rejection(recipient) + "\r\n" +
-                "Last-Attempt-Date: " + relaySession.getLastRetryDate() + "\r\n";
+        return generateDeliveryStatus(List.of(recipient));
+    }
+
+    /**
+     * Generates the bounce message/status part for recipients of one envelope: the message's
+     * fields, then each recipient's, after an empty line (RFC 3464 section 2.1).
+     *
+     * @param recipients Recipient email addresses.
+     * @return String.
+     */
+    public String generateDeliveryStatus(List<String> recipients) {
+        StringBuilder status = new StringBuilder("Reporting-MTA: dns; ")
+                .append(Config.getServer().getHostname()).append("\r\n")
+                .append("Received-From-MTA: DNS; ").append(relaySession.getSession().getFriendRdns()).append("\r\n")
+                .append("Arrival-Date: ").append(relaySession.getSession().getDate()).append("\r\n");
+        for (String recipient : recipients) {
+            status.append("\r\n")
+                    .append("Final-Recipient: RFC822; ").append(recipient).append("\r\n")
+                    .append("Action: failed\r\n")
+                    .append("Status: ").append(deliveryStatus(recipient)).append("\r\n")
+                    .append("Remote-MTA: DNS; [").append(relaySession.getSession().getFriendAddr()).append("]\r\n")
+                    .append("Diagnostic-Code: SMTP; ").append(rejection(recipient)).append("\r\n")
+                    .append("Last-Attempt-Date: ").append(relaySession.getLastRetryDate()).append("\r\n");
+        }
+        return status.toString();
     }
 
     private MessageEnvelope originalEnvelope(String recipient) {

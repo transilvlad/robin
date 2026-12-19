@@ -178,7 +178,7 @@ class RelayRecipientFailureTest {
     private RelayDequeue failingNotifications(Consumer<RelaySession> script) {
         return new RelayDequeue(queue) {
             @Override void attemptDelivery(RelaySession item) { script.accept(item); }
-            @Override RelaySession createBounceSession(RelaySession item, MessageEnvelope envelope, String recipient) {
+            @Override RelaySession createBounceSession(RelaySession item, MessageEnvelope envelope, List<String> recipients) {
                 throw new IllegalStateException("Synthetic notification persistence failure");
             }
         };
@@ -244,22 +244,23 @@ class RelayRecipientFailureTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void secondNotificationFailureEnqueuesFirstAndKeepsOnlyOwedRecipientQueued(boolean whollyPermanent) {
-        var recipients = whollyPermanent ? new String[]{"first@example.net", "second@example.net"}
-                : new String[]{"first@example.net", "second@example.net", "soft@example.net"};
-        var relay = relay(envelope("author@example.com", recipients));
+        var second = whollyPermanent ? envelope("second@example.com", "second@example.net")
+                : envelope("second@example.com", "second@example.net", "soft@example.net");
+        var relay = relay(envelope("author@example.com", "first@example.net"), second);
         queue.enqueue(relay);
         long now = Instant.now().getEpochSecond();
         var claimed = queue.claimReady(1, now, "test", now + 100).getFirst();
         var worker = new RelayDequeue(queue) {
             private int count;
             @Override void attemptDelivery(RelaySession item) {
-                var tx = rcpts("first@example.net", "550 First", "second@example.net", "550 Second");
+                item.getSession().getSessionTransactionList().addEnvelope(rcpts("first@example.net", "550 First"));
+                var tx = rcpts("second@example.net", "550 Second");
                 if (!whollyPermanent) tx.addTransaction("RCPT", "RCPT TO:<soft@example.net>", "451 Later", true);
                 item.getSession().getSessionTransactionList().addEnvelope(tx);
             }
-            @Override RelaySession createBounceSession(RelaySession item, MessageEnvelope envelope, String recipient) {
+            @Override RelaySession createBounceSession(RelaySession item, MessageEnvelope envelope, List<String> recipients) {
                 if (++count == 2) throw new IllegalStateException("Synthetic second notification failure");
-                return super.createBounceSession(item, envelope, recipient);
+                return super.createBounceSession(item, envelope, recipients);
             }
         };
         var result = worker.processClaimedItem(claimed, now);
@@ -268,8 +269,26 @@ class RelayRecipientFailureTest {
         notifications.add(notification);
         assertTrue(Files.exists(notification));
         assertEquals(QueueMutationType.RESCHEDULE, result.mutation().type());
+        var envelopes = result.mutation().item().getPayload().getSession().getEnvelopes();
+        assertEquals(1, envelopes.size(), "The notified envelope is retired");
         assertEquals(whollyPermanent ? List.of("second@example.net") : List.of("second@example.net", "soft@example.net"),
-                result.mutation().item().getPayload().getSession().getEnvelopes().getFirst().getRcpts());
+                envelopes.getFirst().getRcpts());
+    }
+
+    @Test
+    void oneNotificationListsEveryFailedRecipientOfAnEnvelope() throws Exception {
+        var result = process(relay(envelope("author@example.com", "one@example.net", "two@example.net", "soft@example.net")),
+                item -> item.getSession().getSessionTransactionList().addEnvelope(rcpts(
+                        "one@example.net", "550 5.1.1 One missing", "two@example.net", "552 5.2.2 Two full",
+                        "soft@example.net", "451 Later")));
+        assertEquals(1, result.newItems().size(), "One notification for the message, not one per recipient");
+        String report = report(result.newItems().getFirst());
+        assertTrue(report.contains("Final-Recipient: RFC822; one@example.net"), report);
+        assertTrue(report.contains("Status: 5.1.1"), report);
+        assertTrue(report.contains("Final-Recipient: RFC822; two@example.net"), report);
+        assertTrue(report.contains("Status: 5.2.2"), report);
+        assertFalse(report.contains("soft@example.net"), report);
+        assertEquals(1, report.split("Reporting-MTA:", -1).length - 1, "The message's fields are given once");
     }
 
     @Test

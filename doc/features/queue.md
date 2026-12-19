@@ -28,6 +28,9 @@ notification leaves the original queue mutation uncommitted.
 Delivery failures are evaluated per original envelope and recipient. A repeated
 target in another envelope retains that envelope's reverse path and diagnostic;
 a null sender in one envelope does not suppress another sender's notification.
+Each envelope gets one notification, listing every recipient of it that failed
+at once, each with its own status and diagnostic (RFC 3464), not one per
+recipient.
 Within SMTP/MX and LMTP queue attempts, permanent 5xx recipients leave retry state together with
 their persisted DSN enqueue in the same queue mutation batch. Confirmed deliveries
 are removed separately; temporary 4xx and unconfirmed DATA recipients retain the

@@ -37,7 +37,7 @@ public class BounceMessageGenerator {
     static final int MAX_ORIGINAL_HEADER_BYTES = 64 * 1024;
 
     private final RelaySession relaySession;
-    private final String recipient;
+    private final List<String> recipients;
     private final MessageEnvelope envelope;
 
     /**
@@ -53,8 +53,19 @@ public class BounceMessageGenerator {
     }
 
     public BounceMessageGenerator(RelaySession relaySession, MessageEnvelope envelope, String recipient) {
+        this(relaySession, envelope, List.of(recipient));
+    }
+
+    /**
+     * Constructs a generator of one notification for recipients of one envelope.
+     *
+     * @param relaySession RelaySession instance.
+     * @param envelope     Envelope the recipients were in.
+     * @param recipients   Recipient email addresses.
+     */
+    public BounceMessageGenerator(RelaySession relaySession, MessageEnvelope envelope, List<String> recipients) {
         this.relaySession = relaySession;
-        this.recipient = recipient;
+        this.recipients = List.copyOf(recipients);
         this.envelope = java.util.Objects.requireNonNull(envelope);
     }
 
@@ -65,8 +76,8 @@ public class BounceMessageGenerator {
      */
     public ByteArrayOutputStream getStream() {
         BounceGenerator bounceGenerator = new BounceGenerator(relaySession, envelope);
-        String text = bounceGenerator.generatePlainText(recipient);
-        String status = bounceGenerator.generateDeliveryStatus(recipient);
+        String text = bounceGenerator.generatePlainText(recipients);
+        String status = bounceGenerator.generateDeliveryStatus(recipients);
 
         // Build MIME.
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
@@ -123,7 +134,7 @@ public class BounceMessageGenerator {
         }
         int at = sender.lastIndexOf('@');
         if (at < 1 || at == sender.length() - 1) {
-            log.warn("Suppressing delivery status notification to unroutable reverse path: recipient={}", recipient);
+            log.warn("Suppressing delivery status notification to unroutable reverse path: recipients={}", recipients);
             return null;
         }
         Session session = new Session().setMx(List.of(sender.substring(at + 1)))

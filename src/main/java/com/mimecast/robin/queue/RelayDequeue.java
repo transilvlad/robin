@@ -17,8 +17,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -233,9 +235,10 @@ public class RelayDequeue {
     record PreparedNotifications(List<RelaySession> sessions, List<RecipientFailure> unprepared) {}
 
     /**
-     * Prepares one notification per failure. Failures are reported per recipient instead of thrown:
-     * a thrown exception leaves the item claimed, so reclaiming it re-delivers recipients that
-     * already accepted the message and an expired item could never be retired.
+     * Prepares one notification per envelope, listing each of its failed recipients (RFC 3464), so
+     * a sender gets one notice for a message, not one per recipient. Failures are reported instead
+     * of thrown: a thrown exception leaves the item claimed, so reclaiming it re-delivers recipients
+     * that already accepted the message and an expired item could never be retired.
      */
     private PreparedNotifications prepareNotifications(RelaySession relay, List<RecipientFailure> failures) {
         List<RelaySession> sessions = new ArrayList<>();
@@ -243,14 +246,24 @@ public class RelayDequeue {
         if (!Config.getServer().getRelay().getBooleanProperty("bounce", true)) {
             return new PreparedNotifications(sessions, unprepared);
         }
+        Map<MessageEnvelope, List<RecipientFailure>> byEnvelope = new IdentityHashMap<>();
+        List<List<RecipientFailure>> groups = new ArrayList<>();
         for (RecipientFailure failure : failures) {
+            byEnvelope.computeIfAbsent(failure.envelope(), envelope -> {
+                List<RecipientFailure> group = new ArrayList<>();
+                groups.add(group);
+                return group;
+            }).add(failure);
+        }
+        for (List<RecipientFailure> group : groups) {
             try {
-                RelaySession notification = createBounceSession(relay, failure.envelope(), failure.recipient());
+                RelaySession notification = createBounceSession(relay, group.getFirst().envelope(),
+                        group.stream().map(RecipientFailure::recipient).toList());
                 if (notification != null) sessions.add(notification);
             } catch (RuntimeException e) {
-                log.error("Delivery status notification not prepared, keeping recipient queued: uid={}, error={}",
-                        relay.getSession().getUID(), e.getMessage());
-                unprepared.add(failure);
+                log.error("Delivery status notification not prepared, keeping recipients queued: uid={}, recipients={}, error={}",
+                        relay.getSession().getUID(), group.size(), e.getMessage());
+                unprepared.addAll(group);
             }
         }
         return new PreparedNotifications(sessions, unprepared);
@@ -619,8 +632,8 @@ public class RelayDequeue {
         return persistBounce(new BounceMessageGenerator(originalSession, recipient));
     }
 
-    RelaySession createBounceSession(RelaySession originalSession, MessageEnvelope envelope, String recipient) {
-        return persistBounce(new BounceMessageGenerator(originalSession, envelope, recipient));
+    RelaySession createBounceSession(RelaySession originalSession, MessageEnvelope envelope, List<String> recipients) {
+        return persistBounce(new BounceMessageGenerator(originalSession, envelope, recipients));
     }
 
     private RelaySession persistBounce(BounceMessageGenerator bounce) {

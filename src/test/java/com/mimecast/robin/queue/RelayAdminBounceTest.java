@@ -62,18 +62,15 @@ class RelayAdminBounceTest {
 
 
         List<QueueItem<RelaySession>> notifications = queue.list(0, 10, QueueListFilter.activeOnly()).items();
-        assertEquals(2, notifications.size(), "One notification per remaining recipient");
-        List<String> reported = new ArrayList<>();
-        for (QueueItem<RelaySession> notification : notifications) {
-            MessageEnvelope envelope = notification.getPayload().getSession().getEnvelopes().getFirst();
-            assertEquals("", envelope.getMail(), "Notifications have a null reverse path");
-            assertEquals(List.of("author@example.com"), envelope.getRcpts());
-            String report = new String(envelope.readMessageBytes(), StandardCharsets.UTF_8);
-            assertTrue(report.contains("Status: 5.0.0"), report);
-            assertTrue(report.contains("Diagnostic-Code: SMTP; " + REASON), report);
-            reported.add(report.contains("Final-Recipient: RFC822; one@example.net") ? "one" : "two");
-        }
-        assertEquals(List.of("one", "two"), reported.stream().sorted().toList());
+        assertEquals(1, notifications.size(), "One notification for the message, listing each remaining recipient");
+        MessageEnvelope envelope = notifications.getFirst().getPayload().getSession().getEnvelopes().getFirst();
+        assertEquals("", envelope.getMail(), "Notifications have a null reverse path");
+        assertEquals(List.of("author@example.com"), envelope.getRcpts());
+        String report = new String(envelope.readMessageBytes(), StandardCharsets.UTF_8);
+        assertTrue(report.contains("Status: 5.0.0"), report);
+        assertTrue(report.contains("Diagnostic-Code: SMTP; " + REASON), report);
+        assertTrue(report.contains("Final-Recipient: RFC822; one@example.net"), report);
+        assertTrue(report.contains("Final-Recipient: RFC822; two@example.net"), report);
     }
 
     @Test
@@ -106,16 +103,18 @@ class RelayAdminBounceTest {
 
     @Test
     void aNotificationThatCannotBePreparedLeavesTheItemQueuedAsItWas() {
-        RelaySession relay = relay("unprepared", "author@example.com", "one@example.net", "two@example.net");
+        RelaySession relay = relay("unprepared", "author@example.com", "one@example.net");
+        relay.getSession().addEnvelope(new MessageEnvelope().setMail("second@example.com")
+                .setRcpts(new ArrayList<>(List.of("two@example.net"))));
         QueueItem<RelaySession> queued = queue.enqueue(relay);
         List<RelaySession> prepared = new ArrayList<>();
         RelayDequeue dequeue = new RelayDequeue(queue) {
             @Override
-            RelaySession createBounceSession(RelaySession original, MessageEnvelope envelope, String recipient) {
-                if (recipient.startsWith("two")) {
+            RelaySession createBounceSession(RelaySession original, MessageEnvelope envelope, List<String> recipients) {
+                if (envelope.getMail().startsWith("second")) {
                     throw new IllegalStateException("disk full");
                 }
-                RelaySession notification = super.createBounceSession(original, envelope, recipient);
+                RelaySession notification = super.createBounceSession(original, envelope, recipients);
                 prepared.add(notification);
                 return notification;
             }
@@ -126,8 +125,8 @@ class RelayAdminBounceTest {
         QueueItem<RelaySession> item = queue.getByUID(relay.getUID());
         assertEquals(QueueItemState.READY, item.getState());
         assertEquals(queued.getNextAttemptAtEpochSeconds(), item.getNextAttemptAtEpochSeconds());
-        assertEquals(List.of("one@example.net", "two@example.net"),
-                item.getPayload().getSession().getEnvelopes().getFirst().getRcpts());
+        assertEquals(List.of("one@example.net"), item.getPayload().getSession().getEnvelopes().getFirst().getRcpts());
+        assertEquals(List.of("two@example.net"), item.getPayload().getSession().getEnvelopes().getLast().getRcpts());
         assertTrue(item.getPayload().getSession().getSessionTransactionList().getTransactions().isEmpty(),
                 "The stored payload does not carry the bounce reason");
         assertEquals(1, queue.size(), "No notification is queued");
