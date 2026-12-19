@@ -97,24 +97,6 @@ public class LocalConnectionStore implements ConnectionStore {
     }
 
     @Override
-    public void recordCommand(String ipAddress) {
-        if (ipAddress == null) {
-            log.warn("Attempted to record command with null IP address");
-            return;
-        }
-        update(ipAddress, IpConnectionState::recordCommand);
-    }
-
-    @Override
-    public int getCommandsPerMinute(String ipAddress) {
-        if (ipAddress == null) {
-            return 0;
-        }
-        IpConnectionState state = ipStates.get(ipAddress);
-        return state != null ? state.getCommandsPerMinute() : 0;
-    }
-
-    @Override
     public void recordBytesTransferred(String ipAddress, long bytes) {
         if (ipAddress == null) {
             log.warn("Attempted to record bytes transferred with null IP address");
@@ -194,7 +176,6 @@ public class LocalConnectionStore implements ConnectionStore {
         private final String ipAddress;
         private final AtomicInteger activeConnections = new AtomicInteger(0);
         private final ConcurrentHashMap<Long, Integer> connectionHistory = new ConcurrentHashMap<>();
-        private final ConcurrentHashMap<Long, Integer> commandHistory = new ConcurrentHashMap<>();
         private final AtomicLong bytesTransferred = new AtomicLong(0);
         private volatile long lastActivityTime = Instant.now().getEpochSecond();
 
@@ -231,29 +212,6 @@ public class LocalConnectionStore implements ConnectionStore {
                     .filter(entry -> {
                         if (entry.getKey() < cutoff) {
                             connectionHistory.remove(entry.getKey());
-                            return false;
-                        }
-                        return true;
-                    })
-                    .mapToInt(ConcurrentMap.Entry::getValue)
-                    .sum();
-        }
-
-        void recordCommand() {
-            long now = Instant.now().getEpochSecond();
-            commandHistory.merge(now, 1, Integer::sum);
-            lastActivityTime = now;
-        }
-
-        int getCommandsPerMinute() {
-            long now = Instant.now().getEpochSecond();
-            long cutoff = now - 60;
-
-            // Clean old entries while counting.
-            return commandHistory.entrySet().stream()
-                    .filter(entry -> {
-                        if (entry.getKey() < cutoff) {
-                            commandHistory.remove(entry.getKey());
                             return false;
                         }
                         return true;

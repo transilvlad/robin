@@ -192,6 +192,19 @@ public class ServerConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets the IPv6 prefix length used to group clients for per-IP DoS limits.
+     * <p>IPv6 clients in the same prefix share connection limits and rate windows.
+     * Each address counts on its own by default, since large senders run many relays
+     * in one /64; a shorter prefix such as 64 stops a client rotating addresses.
+     *
+     * @return Prefix length, 1 to 128 (default: 128).
+     * @throws IllegalArgumentException If it is not a prefix length of an IPv6 address.
+     */
+    public int getIpv6PrefixLength() {
+        return (int) getLongProperty("ipv6PrefixLength", 128L, 1, 128);
+    }
+
+    /**
      * Gets DNS negative TTL (seconds) for caching NXDOMAIN/NODATA responses.
      *
      * @return ttl seconds.
@@ -814,6 +827,8 @@ public class ServerConfig extends ConfigFoundation {
      * @throws IllegalArgumentException If a setting is invalid.
      */
     public void validate() {
+        // A root setting, in no section.
+        validateSection("", "", this::getIpv6PrefixLength);
         validateSection("scanners", "", this::getScanners);
         validateSection("queue", "", this::getQueueMaxDeliverySeconds);
         validateSection("smtpConfig", "", () -> getSmtpConfig().getProxyProtocolTrusted());

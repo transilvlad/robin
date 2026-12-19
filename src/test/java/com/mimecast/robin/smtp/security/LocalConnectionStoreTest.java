@@ -83,20 +83,6 @@ class LocalConnectionStoreTest {
     }
 
     @Test
-    void testRecordCommand() {
-        store.recordCommand("10.0.0.1");
-        store.recordCommand("10.0.0.1");
-        store.recordCommand("10.0.0.1");
-
-        assertTrue(store.getCommandsPerMinute("10.0.0.1") >= 3);
-    }
-
-    @Test
-    void testGetCommandsPerMinuteNoCommands() {
-        assertEquals(0, store.getCommandsPerMinute("10.0.0.1"));
-    }
-
-    @Test
     void testRecordBytesTransferred() {
         assertDoesNotThrow(() -> {
             store.recordBytesTransferred("10.0.0.1", 1024);
@@ -121,11 +107,9 @@ class LocalConnectionStoreTest {
     void testNullIpHandling() {
         assertDoesNotThrow(() -> store.recordConnection(null));
         assertDoesNotThrow(() -> store.recordDisconnection(null));
-        assertDoesNotThrow(() -> store.recordCommand(null));
 
         assertEquals(0, store.getActiveConnections(null));
         assertEquals(0, store.getRecentConnectionCount(null, 60));
-        assertEquals(0, store.getCommandsPerMinute(null));
         assertEquals(0, store.getNodeActiveConnections());
     }
 

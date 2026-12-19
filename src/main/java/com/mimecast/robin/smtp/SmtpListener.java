@@ -325,24 +325,26 @@ public class SmtpListener {
         boolean balancer = onWorker && client.equals(sock.getInetAddress());
         // DoS protections apply unless the IP is whitelisted.
         final boolean tracked = config.isDosProtectionEnabled() && !whitelisted && !balancer;
+        // Per-IP limits count IPv6 clients per prefix; the key is computed once for the whole connection.
+        final String trackingKey = ConnectionTracker.trackingKey(remoteIp);
         // Adaptive limits read the connections of every node, so they apply on the worker.
-        if (tracked && !reserveOnNode(sock, remoteIp, maxPerIp(config, geoLimited))) {
+        if (tracked && !reserveOnNode(sock, trackingKey, maxPerIp(config, geoLimited))) {
             return;
         }
         final boolean isWhitelisted = whitelisted;
         final boolean isGeoLimited = geoLimited;
         try {
             if (onWorker) {
-                serve(sock, client, tracked, isGeoLimited, isWhitelisted);
+                serve(sock, client, trackingKey, tracked, isGeoLimited, isWhitelisted);
                 return;
             }
-            executor.execute(() -> serve(sock, client, tracked, isGeoLimited, isWhitelisted));
+            executor.execute(() -> serve(sock, client, trackingKey, tracked, isGeoLimited, isWhitelisted));
         } catch (RejectedExecutionException e) {
             log.warn("SMTP listener overloaded on port {}; closing unserved connection", port);
             SmtpMetrics.incrementDosConnectionLimitRejection();
             closeSocket(sock);
             if (tracked) {
-                releaseOnNode(remoteIp);
+                releaseOnNode(trackingKey);
             }
         }
     }
@@ -378,7 +380,7 @@ public class SmtpListener {
      * or, for a connection through a trusted load balancer, on the worker that read its PROXY header.
      *
      * @param sock     The socket, closed when rejected.
-     * @param remoteIp The remote IP address.
+     * @param remoteIp The remote IP address, or its IPv6 tracking prefix.
      * @param maxPerIp The per-IP connection limit, or 0 for none.
      * @return True if the connection is counted, and must be released when it ends.
      */
@@ -413,14 +415,16 @@ public class SmtpListener {
      *
      * @param sock        The accepted socket.
      * @param client      The client's address.
+     * @param trackingKey The connection tracking key of the client's address.
      * @param tracked     True if DoS protections apply to the connection.
      * @param geoLimited  True if the connection originates from a GeoIP-limited country.
      * @param whitelisted True if the IP is whitelisted.
      */
-    private void serve(Socket sock, InetAddress client, boolean tracked, boolean geoLimited, boolean whitelisted) {
+    private void serve(Socket sock, InetAddress client, String trackingKey, boolean tracked, boolean geoLimited,
+                       boolean whitelisted) {
         String remoteIp = client.getHostAddress();
         try {
-            if (tracked && !admitConnection(sock, remoteIp, geoLimited,
+            if (tracked && !admitConnection(sock, trackingKey, geoLimited,
                     AdaptiveRateLimiter.applyAdaptiveLimits(config, Config.getServer().getAdaptiveRateConfig()))) {
                 return;
             }
@@ -443,7 +447,7 @@ public class SmtpListener {
                 sessions.remove(sock);
                 closeSocket(sock);
                 if (tracked) {
-                    ConnectionTracker.recordDisconnection(remoteIp);
+                    ConnectionTracker.recordDisconnection(trackingKey);
                 }
             }
         } catch (RuntimeException e) {
@@ -451,7 +455,7 @@ public class SmtpListener {
             closeSocket(sock);
         } finally {
             if (tracked) {
-                releaseOnNode(remoteIp);
+                releaseOnNode(trackingKey);
             }
         }
     }
@@ -469,7 +473,7 @@ public class SmtpListener {
      * from different IPs admitted together cannot pass it either.
      *
      * @param sock       The socket, closed when rejected.
-     * @param remoteIp   The remote IP address.
+     * @param remoteIp   The remote IP address, or its IPv6 tracking prefix.
      * @param geoLimited True if the connection originates from a GeoIP-limited country.
      * @param effective  The effective listener limits.
      * @return True if the connection is admitted.
@@ -505,7 +509,7 @@ public class SmtpListener {
      * side of the limit.
      *
      * @param sock      The socket, closed when rejected.
-     * @param remoteIp  The remote IP address.
+     * @param remoteIp  The remote IP address, or its IPv6 tracking prefix.
      * @param effective The effective listener limits.
      * @param ticket    The connection's place among those being recorded.
      * @return True if the connection is within the limit.
@@ -539,7 +543,7 @@ public class SmtpListener {
      * <p>If {@code geoLimited} is true, per-IP and per-window limits are additionally halved.
      *
      * @param sock       The socket to potentially close.
-     * @param remoteIp   The remote IP address.
+     * @param remoteIp   The remote IP address, or its IPv6 tracking prefix.
      * @param geoLimited True if the connection originates from a GeoIP-limited country.
      * @param effective  The effective listener limits.
      * @param admitting  Connections from the IP being admitted, which the counts may not hold yet.

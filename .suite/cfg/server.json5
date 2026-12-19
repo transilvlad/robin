@@ -21,6 +21,8 @@
   emailSizeLimit: 20971520,
   envelopesLimit: 100,
   dnsNegativeTtl: 300,
+  // Count each IPv6 address on its own: large senders run many relays in one /64.
+  ipv6PrefixLength: 128,
   // Management APIs stay on the trusted suite network; Admin's reload client
   // currently cannot authenticate to the service API.
   service: { port: 8080, authType: "none", allowList: [], authValue: "" },

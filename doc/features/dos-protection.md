@@ -24,7 +24,7 @@ that client's socket.
    - Can be disabled globally via `dosProtectionEnabled` flag
 
 2. **ConnectionTracker Utility** (`ConnectionTracker.java`)
-   - Thread-safe connection state tracking per IP address
+   - Thread-safe connection state tracking per IPv4 address or IPv6 address or prefix
    - Automatic cleanup of stale entries every 60 seconds
    - Tracks:
      - Active connections per IP and globally
@@ -176,6 +176,39 @@ here.
 | `minDataRateBytesPerSecond` | `10240` | Minimum DATA/BDAT transfer rate in B/s (0=disable) |
 | `maxDataTimeoutSeconds` | `300` | Absolute maximum time for DATA/BDAT commands |
 | `tarpitDelayMillis` | `1000` | Base delay for progressive tarpitting (0=disable) |
+
+### IPv6 Client Grouping
+
+Per-IP limits (`maxConnectionsPerIp`, `maxConnectionsPerWindow`) count IPv6
+clients per network prefix of `ipv6PrefixLength` bits, a root setting in
+`server.json5`. The default, `128`, counts each address on its own, as IPv4
+clients are counted. IPv4 clients, including IPv4-mapped IPv6 addresses, are
+always counted per IPv4 address. Log lines keep the full client address. A
+value that is not from 1 to 128 stops startup, and a reload with one keeps the
+configuration in use.
+
+A shorter prefix stops one client from rotating through the addresses of its
+network to get a fresh budget for every connection, but it also makes large
+senders share one budget: a big mailbox provider runs many outbound relays in
+one /64, often at its lowest addresses, so even Postfix's /84 groups them. With
+the default limits of 10 connections and 30 a minute, such a provider's relays
+would be refused and its mail deferred. Use `64` only when clients rotating
+addresses are a real problem, and raise `maxConnectionsPerIp` and
+`maxConnectionsPerWindow` with it; Postfix, grouping by /84, allows 50
+connections per client. Whatever the prefix, `maxTotalConnections` still bounds
+the connections of all clients together.
+
+```json5
+{
+  ipv6PrefixLength: 64,
+  smtpConfig: { maxConnectionsPerIp: 50, maxConnectionsPerWindow: 150 /* ... */ }
+}
+```
+
+To exempt known large senders instead, list their published address ranges in
+`whitelist.json5`. Whitelisted clients bypass every per-IP and node-wide
+connection limit, the command rate limit and RBL checks; only the worker pool
+(`maximumPoolSize`) still bounds them.
 
 ### Example Configuration
 

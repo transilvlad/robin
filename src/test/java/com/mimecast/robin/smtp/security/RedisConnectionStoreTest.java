@@ -207,12 +207,10 @@ class RedisConnectionStoreTest {
         try (RedisConnectionStore store = new RedisConnectionStore(new DistributedRateConfig(map))) {
             store.recordConnection("10.0.0.1");
             store.recordConnection("10.0.0.1");
-            store.recordCommand("10.0.0.1");
             long started = System.nanoTime();
             assertEquals(2, store.getActiveConnections("10.0.0.1"));
             assertEquals(2, store.getNodeActiveConnections());
             assertEquals(2, store.getRecentConnectionCount("10.0.0.1", 60));
-            assertEquals(1, store.getCommandsPerMinute("10.0.0.1"));
             assertTrue(java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 100,
                     "Reads fail over at once");
         }
@@ -239,15 +237,6 @@ class RedisConnectionStoreTest {
             jedis.del(prefix + "history:10.0.0.2");
 
             assertEquals(3, store.getRecentConnectionCount("10.0.0.2", 60));
-        }
-    }
-
-    @Test
-    void testCommandsPerMinute() {
-        try (RedisConnectionStore store = new RedisConnectionStore(config())) {
-            store.recordCommand("10.0.0.3");
-            store.recordCommand("10.0.0.3");
-            assertEquals(2, store.getCommandsPerMinute("10.0.0.3"));
         }
     }
 

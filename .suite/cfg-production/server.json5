@@ -17,6 +17,8 @@
   emailSizeLimit: 20971520,
   envelopesLimit: 100,
   dnsNegativeTtl: 300,
+  // Count each IPv6 address on its own: large senders run many relays in one /64.
+  ipv6PrefixLength: 128,
   senderAuthorization: { enabled: true },
   recipientRouting: {
     enabled: true, allowExternalForwarding: false, maxDepth: 10, maxRecipients: 100

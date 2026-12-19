@@ -33,7 +33,6 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code {prefix}node:{node}} — STRING, the node's heartbeat, expiring after
  *   {@code leaseSeconds} unless renewed</li>
  *   <li>{@code {prefix}history:{ip}} — SORTED SET of connection timestamps</li>
- *   <li>{@code {prefix}cmd:{ip}} — SORTED SET of command timestamps</li>
  * </ul>
  *
  * <p>A node's active counts are its own exact counts, written whole and re-written with every
@@ -178,28 +177,6 @@ public class RedisConnectionStore implements ConnectionStore {
             return Math.max(window(prefix + "history:" + ipAddress, windowSeconds), own);
         } catch (DistributedRedis.Unavailable e) {
             return own;
-        }
-    }
-
-    @Override
-    public void recordCommand(String ipAddress) {
-        if (ipAddress == null) return;
-        local.recordCommand(ipAddress);
-        long now = Instant.now().getEpochSecond();
-        update("recordCommand", pipeline -> {
-            String cmdKey = prefix + "cmd:" + ipAddress;
-            pipeline.zadd(cmdKey, (double) now, now + ":" + System.nanoTime());
-            pipeline.expire(cmdKey, ttlSeconds);
-        });
-    }
-
-    @Override
-    public int getCommandsPerMinute(String ipAddress) {
-        if (ipAddress == null) return 0;
-        try {
-            return window(prefix + "cmd:" + ipAddress, 60);
-        } catch (DistributedRedis.Unavailable e) {
-            return local.getCommandsPerMinute(ipAddress);
         }
     }
 

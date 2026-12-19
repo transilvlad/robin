@@ -1,5 +1,6 @@
 package com.mimecast.robin.smtp.security;
 
+import com.mimecast.robin.main.Config;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -108,27 +109,6 @@ class ConnectionTrackerTest {
     }
 
     @Test
-    void testRecordCommand() {
-        String ip = "192.168.1.100";
-
-        ConnectionTracker.recordCommand(ip);
-        ConnectionTracker.recordCommand(ip);
-        ConnectionTracker.recordCommand(ip);
-
-        // Commands per minute should be at least 3
-        int commandsPerMinute = ConnectionTracker.getCommandsPerMinute(ip);
-        assertTrue(commandsPerMinute >= 3);
-    }
-
-    @Test
-    void testGetCommandsPerMinuteNoCommands() {
-        String ip = "192.168.1.100";
-
-        int commandsPerMinute = ConnectionTracker.getCommandsPerMinute(ip);
-        assertEquals(0, commandsPerMinute);
-    }
-
-    @Test
     void testRecordBytesTransferred() {
         String ip = "192.168.1.100";
 
@@ -146,7 +126,6 @@ class ConnectionTrackerTest {
 
         ConnectionTracker.recordConnection(ip1);
         ConnectionTracker.recordConnection(ip2);
-        ConnectionTracker.recordCommand(ip1);
 
         assertEquals(2, ConnectionTracker.getNodeActiveConnections());
 
@@ -155,7 +134,6 @@ class ConnectionTrackerTest {
         assertEquals(0, ConnectionTracker.getNodeActiveConnections());
         assertEquals(0, ConnectionTracker.getActiveConnections(ip1));
         assertEquals(0, ConnectionTracker.getActiveConnections(ip2));
-        assertEquals(0, ConnectionTracker.getCommandsPerMinute(ip1));
     }
 
     @Test
@@ -188,7 +166,6 @@ class ConnectionTrackerTest {
         // Should not throw on null IP
         assertDoesNotThrow(() -> ConnectionTracker.recordConnection(null));
         assertDoesNotThrow(() -> ConnectionTracker.recordDisconnection(null));
-        assertDoesNotThrow(() -> ConnectionTracker.recordCommand(null));
 
         assertEquals(0, ConnectionTracker.getActiveConnections(null));
     }
@@ -261,46 +238,76 @@ class ConnectionTrackerTest {
     }
 
     @Test
-    void testCommandRateCalculation() throws InterruptedException {
-        String ip = "192.168.1.100";
-
-        // Record 50 commands
-        for (int i = 0; i < 50; i++) {
-            ConnectionTracker.recordCommand(ip);
-        }
-
-        int commandsPerMinute = ConnectionTracker.getCommandsPerMinute(ip);
-
-        // Should have recorded approximately 50 commands/minute
-        assertTrue(commandsPerMinute >= 50, "Expected at least 50 commands/minute, got " + commandsPerMinute);
-    }
-
-    @Test
     void testMultipleIpIsolation() {
         String ip1 = "192.168.1.100";
         String ip2 = "192.168.1.101";
 
-        // IP1: 5 connections, 10 commands
+        // IP1: 5 connections
         for (int i = 0; i < 5; i++) {
             ConnectionTracker.recordConnection(ip1);
         }
-        for (int i = 0; i < 10; i++) {
-            ConnectionTracker.recordCommand(ip1);
-        }
 
-        // IP2: 3 connections, 5 commands
+        // IP2: 3 connections
         for (int i = 0; i < 3; i++) {
             ConnectionTracker.recordConnection(ip2);
-        }
-        for (int i = 0; i < 5; i++) {
-            ConnectionTracker.recordCommand(ip2);
         }
 
         // Verify isolation
         assertEquals(5, ConnectionTracker.getActiveConnections(ip1));
         assertEquals(3, ConnectionTracker.getActiveConnections(ip2));
-        assertTrue(ConnectionTracker.getCommandsPerMinute(ip1) >= 10);
-        assertTrue(ConnectionTracker.getCommandsPerMinute(ip2) >= 5);
+    }
+
+    @Test
+    void ipv6AddressesInTheSamePrefixShareLimits() {
+        // With a /64 prefix, one client rotating through its /64 does not get a fresh budget per address.
+        Config.getServer().getMap().put("ipv6PrefixLength", 64L);
+        try {
+            ConnectionTracker.recordConnection("2001:db8:1:2::1");
+            ConnectionTracker.recordConnection("2001:db8:1:2:abcd::99");
+
+            assertEquals(2, ConnectionTracker.getActiveConnections("2001:db8:1:2:ffff:ffff:ffff:ffff"));
+            assertEquals(2, ConnectionTracker.getRecentConnectionCount("2001:db8:1:2::7", 60));
+            assertEquals(0, ConnectionTracker.getActiveConnections("2001:db8:1:3::1"));
+
+            ConnectionTracker.recordDisconnection("2001:db8:1:2::5");
+            assertEquals(1, ConnectionTracker.getActiveConnections("2001:db8:1:2::1"));
+        } finally {
+            Config.getServer().getMap().remove("ipv6PrefixLength");
+        }
+    }
+
+    @Test
+    void ipv6AddressesAreCountedOnTheirOwnByDefault() {
+        // A large sender's relays share one /64; they must not share one budget.
+        Config.getServer().getMap().remove("ipv6PrefixLength");
+        ConnectionTracker.recordConnection("2607:f8b0:4864:20::1");
+        ConnectionTracker.recordConnection("2607:f8b0:4864:20::2");
+
+        assertEquals(1, ConnectionTracker.getActiveConnections("2607:f8b0:4864:20::1"));
+        assertEquals(1, ConnectionTracker.getRecentConnectionCount("2607:f8b0:4864:20::2", 60));
+        assertEquals("2607:f8b0:4864:20::1/128", ConnectionTracker.trackingKey("2607:f8b0:4864:20:0:0:0:1"));
+    }
+
+    @Test
+    void trackingKeyNormalizesIpv6ToPrefix() {
+        assertEquals("2001:db8:1:2::/64", ConnectionTracker.trackingKey("2001:db8:1:2:3:4:5:6", 64));
+        assertEquals("2001:db8:1::/48", ConnectionTracker.trackingKey("2001:0db8:0001:0002::1", 48));
+        assertEquals("2001:db8::1/128", ConnectionTracker.trackingKey("2001:db8::1", 128));
+        assertEquals("2001:c00::/22", ConnectionTracker.trackingKey("2001:db8::1", 22));
+
+        // Keys are returned unchanged.
+        assertEquals("2001:db8:1:2::/64", ConnectionTracker.trackingKey("2001:db8:1:2::/64"));
+        assertEquals("2001:db8::1/128", ConnectionTracker.trackingKey("2001:db8::1/128"));
+    }
+
+    @Test
+    void trackingKeyKeepsIpv4AndUnwrapsMappedAddresses() {
+        assertEquals("192.0.2.10", ConnectionTracker.trackingKey("192.0.2.10", 64));
+        assertEquals("192.0.2.10", ConnectionTracker.trackingKey("::ffff:192.0.2.10", 64));
+        assertEquals("not-an-ip", ConnectionTracker.trackingKey("not-an-ip", 64));
+        assertNull(ConnectionTracker.trackingKey(null, 64));
+
+        ConnectionTracker.recordConnection("::ffff:192.0.2.10");
+        assertEquals(1, ConnectionTracker.getActiveConnections("192.0.2.10"));
     }
 }
-

@@ -51,21 +51,6 @@ public interface ConnectionStore {
     int getRecentConnectionCount(String ipAddress, int windowSeconds);
 
     /**
-     * Records a command execution for the specified IP.
-     *
-     * @param ipAddress The IP address executing the command.
-     */
-    void recordCommand(String ipAddress);
-
-    /**
-     * Gets the number of commands executed in the last minute for an IP.
-     *
-     * @param ipAddress The IP address to check.
-     * @return Number of commands in last minute.
-     */
-    int getCommandsPerMinute(String ipAddress);
-
-    /**
      * Records bytes transferred for the specified IP.
      *
      * @param ipAddress The IP address.

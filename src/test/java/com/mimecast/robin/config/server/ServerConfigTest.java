@@ -56,6 +56,20 @@ class ServerConfigTest {
     }
 
     @Test
+    void ipv6ClientsAreCountedPerAddressByDefaultAndThePrefixLengthMustBeOneIPv6Has() {
+        assertEquals(128, new ServerConfig(new HashMap<>()).getIpv6PrefixLength());
+        assertEquals(64, new ServerConfig(new HashMap<>(Map.of("ipv6PrefixLength", 64L))).getIpv6PrefixLength());
+        for (long length : new long[]{0, -1, 129}) {
+            ServerConfig config = new ServerConfig(new HashMap<>(Map.of("ipv6PrefixLength", length)));
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, config::validate,
+                    "A prefix length of " + length + " fails at load, not every IPv6 connection");
+            assertTrue(error.getMessage().endsWith(": ipv6PrefixLength must be between 1 and 128"), error.getMessage());
+        }
+        assertThrows(IllegalArgumentException.class,
+                new ServerConfig(new HashMap<>(Map.of("ipv6PrefixLength", "half")))::validate);
+    }
+
+    @Test
     void isAuth() {
         assertTrue(Config.getServer().isAuth());
     }
@@ -122,6 +136,14 @@ class ServerConfigTest {
     @Test
     void isRenameHeaderEnabledDefaultsFalse() {
         assertFalse(new ServerConfig(new java.util.HashMap<>()).isRenameHeaderEnabled());
+    }
+
+    @Test
+    void getIpv6PrefixLength() {
+        assertEquals(128, Config.getServer().getIpv6PrefixLength());
+        assertEquals(128, new ServerConfig(new java.util.HashMap<>()).getIpv6PrefixLength());
+        assertEquals(48, new ServerConfig(new java.util.HashMap<>(java.util.Map.of("ipv6PrefixLength", 48L)))
+                .getIpv6PrefixLength());
     }
 
     

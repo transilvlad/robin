@@ -238,6 +238,11 @@ Example `server.json5` (core listeners & feature flags):
       // Keep the container's stop timeout above this plus queue.shutdownGraceSeconds.
       smtpShutdownGraceSeconds: 10,
 
+      // IPv6 prefix length used to group clients for per-IP DoS limits (default: 128, one address).
+      // Large senders run many relays in one /64, so a shorter prefix makes them share one budget.
+      // Use 64 against clients rotating addresses, raising maxConnectionsPerIp to suit.
+      ipv6PrefixLength: 128,
+
       // SMTP port configuration
       smtpConfig: {
         // Number of connections to be allowed in the backlog (default: 25).
