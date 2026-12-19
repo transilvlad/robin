@@ -52,8 +52,9 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
 
     /**
      * Stats cache TTL.
-     * <p>Stats are polled by the dispatcher and monitoring endpoints; a short cache
-     * avoids repeated aggregation queries. Invalidated on local mutations.
+     * <p>Stats are polled by monitoring endpoints; a short cache avoids repeated aggregation
+     * queries, which read the whole table. Deliveries change the queue many times a second, so
+     * they leave the cache to expire; only an administrator's deletes invalidate it.
      */
     private static final long STATS_CACHE_TTL_MILLIS = 5000;
     // MariaDB error refusing a write it cannot log, as at READ COMMITTED with binlog_format=STATEMENT.
@@ -439,7 +440,6 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
         try (connection; PreparedStatement statement = connection.prepareStatement(sql)) {
             bindItem(statement, item.readyAt(item.getNextAttemptAtEpochSeconds()).syncFromPayload());
             statement.executeUpdate();
-            cachedStats = null;
             return item;
         } catch (SQLException e) {
             log.error("Failed to enqueue item: {}", e.getMessage(), e);
@@ -492,7 +492,6 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             insertNewItems(connection, batch.itemsToEnqueue(unapplied));
 
             connection.commit();
-            cachedStats = null;
             return unapplied;
         } catch (Exception e) {
             log.error("Failed to apply queue mutations: {}", e.getMessage(), e);
@@ -542,9 +541,6 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                 }
             }
             setAsideUnreadable(connection, unreadable, nowEpochSeconds, consumerId, claimUntilEpochSeconds);
-            if (!items.isEmpty()) {
-                cachedStats = null;
-            }
             return items;
         } catch (SQLException e) {
             log.error("Failed to claim ready items: {}", e.getMessage(), e);
@@ -571,9 +567,6 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             }
             List<QueueItem<T>> items = claimed > 0 ? fetchByUIDs(connection, List.of(uid)) : List.of();
             connection.commit();
-            if (claimed > 0) {
-                cachedStats = null;
-            }
             return items.isEmpty() ? null : items.getFirst().holdClaim();
         } catch (SQLException e) {
             log.error("Failed to claim queue item {}: {}", uid, e.getMessage(), e);
@@ -595,7 +588,6 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             int affected = updateReschedules(connection,
                     List.of(QueueMutation.reschedule(item, nextAttemptAtEpochSeconds, lastError)), new LinkedHashSet<>());
             connection.commit();
-            cachedStats = null;
             return affected > 0;
         } catch (SQLException e) {
             log.error("Failed to reschedule queue item {}: {}", item.getUid(), e.getMessage(), e);
@@ -617,9 +609,6 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             statement.setLong(5, nowEpochSeconds);
             bindOwner(statement, 6);
             int released = statement.executeUpdate();
-            if (released > 0) {
-                cachedStats = null;
-            }
             return released;
         } catch (SQLException e) {
             log.error("Failed to release expired claims: {}", e.getMessage(), e);
@@ -684,9 +673,6 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
             statement.setString(index++, claimed);
             statement.setLong(index, nowEpochSeconds);
             boolean adopted = statement.executeUpdate() > 0;
-            if (adopted) {
-                cachedStats = null;
-            }
             return adopted;
         } catch (SQLException e) {
             log.error("Failed to adopt queue item {}: {}", uid, e.getMessage(), e);
@@ -1178,9 +1164,6 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                     .toList();
             setAsideUnreadable(connection, unreadable, nowEpochSeconds, consumerId, claimUntilEpochSeconds);
             connection.commit();
-            if (!items.isEmpty()) {
-                cachedStats = null;
-            }
             items.forEach(QueueItem::holdClaim);
             return items;
         }
@@ -1215,7 +1198,6 @@ public abstract class SQLQueueDatabase<T extends Serializable> implements QueueD
                 }
             }
         }
-        cachedStats = null;
     }
 
     private String insertSql() {
