@@ -474,6 +474,31 @@ class ComposeModelTest(unittest.TestCase):
                 self.assertIn(name, refused.exception.stderr)
 
 
+@unittest.skipUnless(os.environ.get("ROBIN_SUITE_DOCKER_TEST") == "1",
+                     "Opt in to isolated Compose model acceptance")
+class ProductionHardeningModelTest(unittest.TestCase):
+    """Availability and isolation properties of the rendered production model."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.models = {}
+        for backend in ("dovecot", "cyrus"):
+            with DockerFixture() as fixture:
+                cls.models[backend] = production_model(fixture, backend)["services"]
+
+    def each_backend(self):
+        for backend, services in self.models.items():
+            with self.subTest(backend=backend):
+                yield backend, services
+
+    def test_rspamd_health_probes_the_scanning_worker_not_only_its_configuration(self):
+        for _, services in self.each_backend():
+            probe = " ".join(services["suite-rspamd"]["healthcheck"]["test"])
+            self.assertNotIn("configtest", probe)
+            self.assertIn("127.0.0.1:11333", probe)
+            self.assertIn("GET /ping", probe)
+
+
 class InitSuiteTest(unittest.TestCase):
     def test_production_refuses_unknown_database_state_before_writes(self):
         with DockerFixture() as fixture:

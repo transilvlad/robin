@@ -251,8 +251,10 @@ key cache; retain the old DNS selector through the delivery/verification window,
 or configure a new selector for a planned rollover.
 
 Greylisting remains disabled as the baseline policy; Robin handles its temporary
-action, but enabling it intentionally delays mail. Rspamd's container healthcheck validates configuration only;
-use authenticated controller requests and real scans to establish live readiness.
+action, but enabling it intentionally delays mail. Rspamd's container healthcheck asks the
+scanning worker on port 11333 for `/ping`, so stalled or dead workers mark it
+unhealthy. It does not prove rule, DNS or Redis health: use authenticated
+controller requests and real scans to establish live readiness.
 
 ### Configuration ownership
 

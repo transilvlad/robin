@@ -134,8 +134,18 @@ services:
       suite:
         aliases:
           - spam-backend
+    # Ask the scanning worker Robin uses, not just the configuration: a valid
+    # configuration passes while workers are dead. The image has Perl, not curl.
     healthcheck:
-      test: ["CMD", "rspamadm", "configtest"]
+      test:
+        - CMD
+        - perl
+        - -MIO::Socket::INET
+        - -e
+        - >-
+          my $$s = IO::Socket::INET->new(PeerAddr => "127.0.0.1:11333", Timeout => 3) or exit 1;
+          print $$s "GET /ping HTTP/1.0\r\n\r\n"; local $$/; my $$r = <$$s>;
+          exit($$r =~ m{\AHTTP/1\.[01] 200 } && $$r =~ /pong/ ? 0 : 1);
       interval: 10s
       timeout: 5s
       retries: 10
