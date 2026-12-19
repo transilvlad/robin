@@ -449,11 +449,14 @@ Endpoints
 
 - **`GET /logs`** — Searches log files for lines matching a query string.
   - Query parameters:
-    - `query` or `q` - Search term to find in log files (required)
+    - `query` or `q` - Search term to find in log files (required, at least 3 characters; a shorter one is answered with 400)
   - Response: `text/plain; charset=utf-8`
   - Searches the active log and today's/yesterday's archives, including indexed gzip archives
   - The log file location is automatically determined from the log4j2 configuration
-  - Returns matching lines as plain text
+  - Returns matching lines as plain text, at most 5000 lines or 10 MiB; when cut, the last line reads
+    `... results cut at <n> lines; narrow the query`. Files are searched newest first (the live file, then today's
+    rolled files by number from highest, then yesterday's), so a cut drops the oldest matches. Lines over 65536
+    characters are cut to that length.
   - If no query parameter is provided, returns usage information
   - Example:
 

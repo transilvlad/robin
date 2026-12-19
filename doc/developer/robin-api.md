@@ -329,7 +329,11 @@ lines. Date-only and indexed `%i` rolling patterns, including gzip archives, are
 supported. Missing files are skipped; unreadable/corrupt logs fail the search.
 
 Query params:
-- `query` or `q` (required, search term)
+- `query` or `q` (required, search term of at least 3 characters)
+
+Results are cut at 5000 lines or 10 MiB; a cut result ends with
+`... results cut at <n> lines; narrow the query`. Files are searched newest first, so a cut drops the oldest
+matches; lines over 65536 characters are cut to that length.
 
 ```bash
 curl -s "http://localhost:8090/logs?query=ERROR"
@@ -338,7 +342,8 @@ curl -s "http://localhost:8090/logs?q=session"
 
 Response:
 - `200`: Plain text with matching log lines
-- `400`: Usage information if query is missing
+- `200`: Usage information if query is missing
+- `400`: `"Query must be at least 3 characters"`
 - `500`: `"Internal Server Error"`, for example when the log file location cannot be determined; the detail is in Robin's log
 
 ## 5) Health check

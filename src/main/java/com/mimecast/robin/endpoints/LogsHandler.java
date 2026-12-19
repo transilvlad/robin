@@ -7,18 +7,20 @@ import org.apache.logging.log4j.core.LoggerContext;
 import org.apache.logging.log4j.core.appender.RollingFileAppender;
 import org.apache.logging.log4j.core.config.Configuration;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
@@ -27,17 +29,45 @@ import java.util.zip.GZIPInputStream;
  *
  * <p>This class provides functionality to search log files for matching query strings.
  * It dynamically discovers log file paths and date formats from log4j2 configuration.
+ * <p>Results are capped at {@link #MAX_LINES} lines and {@link #MAX_CHARS} characters, and end with a note when cut.
+ * Files are searched newest first, so a cut drops the oldest matches: the live file, then today's rolled files and
+ * then yesterday's, each by their number from highest down, as log4j's default rollover gives the newest file the
+ * highest number. Lines are read at most {@link #MAX_LINE_CHARS} characters long.
  */
 public class LogsHandler {
     private static final Logger log = LogManager.getLogger(LogsHandler.class);
+
+    /**
+     * Most matching lines returned.
+     */
+    static final int MAX_LINES = 5000;
+
+    /**
+     * Most characters of matching lines returned.
+     */
+    static final int MAX_CHARS = 10 * 1024 * 1024;
+
+    /**
+     * Most characters of one line read; the rest of a longer line is dropped.
+     */
+    static final int MAX_LINE_CHARS = 65536;
+
     private final LoggerContext context;
+    private final int maxLines;
+    private final int maxChars;
 
     public LogsHandler() {
         this((LoggerContext) LogManager.getContext(false));
     }
 
     LogsHandler(LoggerContext context) {
+        this(context, MAX_LINES, MAX_CHARS);
+    }
+
+    LogsHandler(LoggerContext context, int maxLines, int maxChars) {
         this.context = context;
+        this.maxLines = maxLines;
+        this.maxChars = maxChars;
     }
 
     /**
@@ -62,7 +92,7 @@ public class LogsHandler {
     }
 
     String searchLogs(String query, String logFilePattern, String currentFile) throws LogsSearchException {
-        StringBuilder results = new StringBuilder();
+        Results results = new Results();
 
         if (logFilePattern == null) {
             log.error("Could not determine log file pattern from log4j2 configuration");
@@ -97,21 +127,27 @@ public class LogsHandler {
                 continue;
             }
             Pattern name = Pattern.compile(Pattern.quote(datedPattern.getFileName().toString())
-                    .replace("%i", "\\E[0-9]+\\Q"));
+                    .replace("%i", "\\E([0-9]{1,9})\\Q"));
             try (var entries = Files.list(directory)) {
                 entries.filter(Files::isRegularFile)
-                        .filter(path -> name.matcher(path.getFileName().toString()).matches())
-                        .sorted().forEach(files::add);
+                        .map(path -> Map.entry(path, name.matcher(path.getFileName().toString())))
+                        .filter(entry -> entry.getValue().matches())
+                        .sorted(Comparator.comparingInt(
+                                (Map.Entry<Path, Matcher> entry) -> Integer.parseInt(entry.getValue().group(1))).reversed())
+                        .forEach(entry -> files.add(entry.getKey()));
             } catch (IOException e) {
                 throw new LogsSearchException("Could not inspect rolled log files", e);
             }
         }
-        int matchCount = 0;
         for (Path file : files) {
-            matchCount += searchLogFile(file.toString(), query, results);
+            if (!searchLogFile(file.toString(), query, results)) {
+                log.info("Logs search cut at {} lines", results.lines);
+                return results.text.append("... results cut at ").append(results.lines)
+                        .append(" lines; narrow the query\n").toString();
+            }
         }
-        log.debug("Logs search completed: matches={}", matchCount);
-        return results.toString();
+        log.debug("Logs search completed: matches={}", results.lines);
+        return results.text.toString();
     }
 
     /**
@@ -182,24 +218,27 @@ public class LogsHandler {
      *
      * @param logFilePath Path to the log file.
      * @param query Query string to search for.
-     * @param results StringBuilder to append matching lines to.
-     * @return Number of matches found.
+     * @param results Matching lines found so far.
+     * @return False when the results are full and the search is to stop.
      */
-    private int searchLogFile(String logFilePath, String query, StringBuilder results) throws LogsSearchException {
+    private boolean searchLogFile(String logFilePath, String query, Results results) throws LogsSearchException {
         Path path = Paths.get(logFilePath);
         if (!Files.exists(path)) {
             log.debug("Log file does not exist: {}", logFilePath);
-            return 0;
+            return true;
         }
 
         int matches = 0;
         try (InputStream file = Files.newInputStream(path);
              InputStream decoded = path.toString().endsWith(".gz") ? new GZIPInputStream(file) : file;
-             BufferedReader reader = new BufferedReader(new InputStreamReader(decoded, StandardCharsets.UTF_8))) {
+             Reader reader = new InputStreamReader(decoded, StandardCharsets.UTF_8)) {
+            LineReader lines = new LineReader(reader, MAX_LINE_CHARS);
             String line;
-            while ((line = reader.readLine()) != null) {
+            while ((line = lines.next()) != null) {
                 if (line.contains(query)) {
-                    results.append(line).append("\n");
+                    if (!results.add(line)) {
+                        return false;
+                    }
                     matches++;
                 }
             }
@@ -208,7 +247,80 @@ public class LogsHandler {
             log.error("Error reading log file {}: {}", logFilePath, e.getMessage());
             throw new LogsSearchException("Could not read log file: " + logFilePath, e);
         }
-        return matches;
+        return true;
+    }
+
+    /**
+     * Reads lines of at most a number of characters, dropping the rest of a longer one.
+     */
+    static final class LineReader {
+        private final Reader reader;
+        private final int maxChars;
+        private final char[] buffer = new char[8192];
+        private final StringBuilder line = new StringBuilder();
+        private int position;
+        private int length;
+
+        LineReader(Reader reader, int maxChars) {
+            this.reader = reader;
+            this.maxChars = maxChars;
+        }
+
+        /**
+         * Reads the next line, without its line ending.
+         *
+         * @return Line, or null at the end.
+         * @throws IOException If reading fails.
+         */
+        String next() throws IOException {
+            line.setLength(0);
+            boolean any = false;
+            while (true) {
+                if (position == length) {
+                    length = reader.read(buffer);
+                    position = 0;
+                    if (length <= 0) {
+                        length = 0;
+                        return any ? line.toString() : null;
+                    }
+                }
+                any = true;
+                char c = buffer[position++];
+                if (c == '\n') {
+                    int end = line.length();
+                    if (end > 0 && line.charAt(end - 1) == '\r') {
+                        line.setLength(end - 1);
+                    }
+                    return line.toString();
+                }
+                if (line.length() < maxChars) {
+                    line.append(c);
+                }
+            }
+        }
+    }
+
+    /**
+     * Matching lines found, within the caps.
+     */
+    private final class Results {
+        private final StringBuilder text = new StringBuilder();
+        private int lines;
+
+        /**
+         * Adds a matching line.
+         *
+         * @param line Log line.
+         * @return False when the line would go over a cap, and was not added.
+         */
+        boolean add(String line) {
+            if (lines >= maxLines || text.length() + line.length() + 1 > maxChars) {
+                return false;
+            }
+            text.append(line).append('\n');
+            lines++;
+            return true;
+        }
     }
 
     /**

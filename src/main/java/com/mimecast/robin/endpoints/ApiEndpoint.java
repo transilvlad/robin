@@ -34,6 +34,11 @@ public class ApiEndpoint extends HttpEndpoint {
     private static final Logger log = LogManager.getLogger(ApiEndpoint.class);
 
     /**
+     * Shortest /logs query: shorter ones match most lines.
+     */
+    static final int MIN_LOGS_QUERY = 3;
+
+    /**
      * Starts the API endpoint with endpoint configuration.
      *
      * @param config EndpointConfig containing port and authentication settings (authType, authValue, allowList).
@@ -162,7 +167,8 @@ public class ApiEndpoint extends HttpEndpoint {
     /**
      * Handles <b>GET /logs</b> requests.
      *
-     * <p>Searches current and previous log4j2 log files for lines matching a query string.
+     * <p>Searches current and previous log4j2 log files for lines matching a query string of at least
+     * {@link #MIN_LOGS_QUERY} characters; results are capped, see {@link LogsHandler}.
      *
      * @param exchange HTTP exchange containing request and response.
      * @throws IOException If an I/O error occurs while processing the request.
@@ -193,6 +199,11 @@ public class ApiEndpoint extends HttpEndpoint {
                         "Searches the current and previous log4j2 log files for lines matching the query string.\n" +
                         "Returns matching lines as plain text.\n";
                 sendText(exchange, 200, usage);
+                return;
+            }
+
+            if (query.length() < MIN_LOGS_QUERY) {
+                sendText(exchange, 400, "Query must be at least " + MIN_LOGS_QUERY + " characters");
                 return;
             }
 

@@ -14,6 +14,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -93,6 +95,17 @@ class LogsHandlerTest {
     void testSearchLogs() throws LogsHandler.LogsSearchException {
         LogsHandler handler = new LogsHandler(context);
         assertEquals(3, handler.searchLogs("INFO").lines().count());
+    }
+
+    /**
+     * Tests that results are cut at the line cap, with a note.
+     */
+    @Test
+    void resultsAreCutAtTheCap() throws LogsHandler.LogsSearchException {
+        String result = new LogsHandler(context, 2, LogsHandler.MAX_CHARS).searchLogs("INFO");
+
+        assertEquals(3, result.lines().count());
+        assertTrue(result.endsWith("... results cut at 2 lines; narrow the query\n"), result);
     }
 
     /**
@@ -209,6 +222,42 @@ class LogsHandlerTest {
                     tempDir.resolve("robin-%d{yyyyMMdd}-%i.log.gz").toString(), todayLogFile.toString()));
         } finally {
             Files.deleteIfExists(corrupt);
+        }
+    }
+
+    @Test
+    void rolledFilesAreSearchedNewestFirstByTheirNumber() throws Exception {
+        String today = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
+        List<Path> rolled = new ArrayList<>();
+        for (int index : new int[]{1, 2, 10}) {
+            Path path = tempDir.resolve("rolled-" + today + "-" + index + ".log");
+            Files.writeString(path, "needle " + index + "\n");
+            rolled.add(path);
+        }
+        try {
+            String result = new LogsHandler(null, 2, LogsHandler.MAX_CHARS).searchLogs("needle",
+                    tempDir.resolve("rolled-%d{yyyyMMdd}-%i.log").toString(), tempDir.resolve("absent.log").toString());
+
+            assertEquals(List.of("needle 10", "needle 2"), result.lines().limit(2).toList());
+        } finally {
+            for (Path path : rolled) Files.deleteIfExists(path);
+        }
+    }
+
+    @Test
+    void aVeryLongLineIsCut() throws Exception {
+        Path live = tempDir.resolve("long.log");
+        Files.writeString(live, "needle " + "x".repeat(LogsHandler.MAX_LINE_CHARS * 3) + "\nneedle short\n");
+        try {
+            String result = new LogsHandler(null).searchLogs("needle",
+                    tempDir.resolve("long-%d{yyyyMMdd}.log").toString(), live.toString());
+
+            List<String> lines = result.lines().toList();
+            assertEquals(2, lines.size());
+            assertEquals(LogsHandler.MAX_LINE_CHARS, lines.get(0).length());
+            assertEquals("needle short", lines.get(1));
+        } finally {
+            Files.deleteIfExists(live);
         }
     }
 }

@@ -216,6 +216,26 @@ class ApiEndpointLogsTest {
     }
 
     /**
+     * Tests that a query too short to narrow the search is refused.
+     */
+    @Test
+    void testLogsEndpointShortQuery() throws Exception {
+        ApiEndpoint endpoint = new ApiEndpoint();
+        MockHttpExchange exchange = new MockHttpExchange("127.0.0.1", "GET", "/logs?q=ab");
+
+        Method method = ApiEndpoint.class.getDeclaredMethod("handleLogs", HttpExchange.class);
+        method.setAccessible(true);
+        Field authField = HttpEndpoint.class.getDeclaredField("auth");
+        authField.setAccessible(true);
+        authField.set(endpoint, new HttpAuth(new EndpointConfig(Map.of("authType", "none")), "Test"));
+
+        method.invoke(endpoint, exchange);
+
+        assertEquals(400, exchange.getResponseCode());
+        assertTrue(exchange.getResponseBodyString().contains("at least 3 characters"));
+    }
+
+    /**
      * Tests that logs endpoint rejects non-GET requests.
      */
     @Test
