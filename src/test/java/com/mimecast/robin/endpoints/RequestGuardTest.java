@@ -7,13 +7,17 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.InputStreamReader;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -24,6 +28,7 @@ class RequestGuardTest {
     private final HttpClient client = HttpClient.newHttpClient();
     private ApiEndpoint api;
     private String base;
+    private int port;
 
     @BeforeAll
     void start() throws Exception {
@@ -33,8 +38,10 @@ class RequestGuardTest {
             port = socket.getLocalPort();
         }
         api = new ApiEndpoint();
-        api.start(new EndpointConfig(Map.of("port", port, "authType", "none", "maxRequestBytes", 1024)));
+        api.start(new EndpointConfig(Map.of("port", port, "authType", "none", "maxRequestBytes", 1024,
+                "allowedHosts", List.of("listed.example.com", "listed_host.example.com"))));
         base = "http://127.0.0.1:" + port;
+        this.port = port;
     }
 
     @AfterAll
@@ -115,5 +122,55 @@ class RequestGuardTest {
 
         assertArrayEquals("Subject: x\r\n\r\nbody".getBytes(StandardCharsets.ISO_8859_1),
                 ApiEndpointUtils.extractMultipartFileBytes(body.getBytes(StandardCharsets.ISO_8859_1), "b"));
+    }
+
+    @Test
+    void anOriginAReverseProxyForwardsIsThisServer() throws Exception {
+        String delete = "/client/queue/delete";
+        assertEquals(200, status("POST", delete, "Host: robin:8090", "Origin: https://mail.example.com:8443",
+                "X-Forwarded-Host: mail.example.com", "X-Forwarded-Port: 8443"));
+        assertEquals(200, status("POST", delete, "Host: robin:8090", "Origin: https://mail.example.com",
+                "Forwarded: for=192.0.2.1;host=mail.example.com;proto=https"));
+        assertEquals(200, status("POST", delete, "Host: robin:8090", "Origin: https://listed.example.com"));
+        assertEquals(403, status("POST", delete, "Host: robin:8090", "Origin: https://mail.example.com:8443",
+                "X-Forwarded-Host: mail.example.com", "X-Forwarded-Port: 443"));
+        assertEquals(403, status("POST", delete, "Host: robin:8090", "Origin: https://mail.example.com"));
+    }
+
+    @Test
+    void anOriginNamedWithAnUnderscoreIsReadAsAnyOther() throws Exception {
+        // java.net.URI gives no host for such a name, which a container can have.
+        String delete = "/client/queue/delete";
+        assertEquals(200, status("POST", delete, "Host: robin_mta:8090", "Origin: http://robin_mta:8090"));
+        assertEquals(200, status("POST", delete, "Host: robin_mta", "Origin: http://ROBIN_MTA"));
+        assertEquals(200, status("POST", delete, "Host: robin:8090", "Origin: https://listed_host.example.com"));
+        assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: http://robin_mta:8091"));
+        assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: http://other_host:8090"));
+        assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: http://robin_mta:8090@attacker.test"));
+        assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: http://attacker.test@robin_mta:8090"));
+        assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: http://robin_mta:port"));
+        assertEquals(403, status("POST", delete, "Host: robin_mta:8090", "Origin: null"));
+    }
+
+    /**
+     * Sends a request with chosen headers, which HttpClient does not allow for Host.
+     */
+    private int status(String method, String path, String... headers) throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(10_000);
+            StringBuilder request = new StringBuilder(method + " " + path + " HTTP/1.1\r\n");
+            for (String header : headers) {
+                request.append(header).append("\r\n");
+            }
+            String body = "POST".equals(method) ? "{\"uids\":[]}" : "";
+            if (!body.isEmpty()) {
+                request.append("Content-Type: application/json\r\nContent-Length: ").append(body.length()).append("\r\n");
+            }
+            request.append("Connection: close\r\n\r\n").append(body);
+            socket.getOutputStream().write(request.toString().getBytes(StandardCharsets.US_ASCII));
+            String statusLine = new BufferedReader(new InputStreamReader(socket.getInputStream(),
+                    StandardCharsets.US_ASCII)).readLine();
+            return Integer.parseInt(statusLine.split(" ")[1]);
+        }
     }
 }

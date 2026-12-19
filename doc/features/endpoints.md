@@ -131,9 +131,13 @@ to send its request or to read the answer holds one worker rather than the whole
 Requests that change state (any method but `GET`, `HEAD` and `OPTIONS`) are refused when a browser could have been
 tricked into sending them from another site:
 
-- `403` when the request carries an `Origin` header whose host and port are not those of the `Host` header (or of
-  `X-Forwarded-Host`, set by a reverse proxy). Pages served by Robin itself, and clients that are not browsers, such
-  as Robin Admin's server or `curl`, are not affected.
+- `403` when the request carries an `Origin` header that is not this server: its host and port must be those of the
+  `Host` header, or of the host a reverse proxy forwards in `X-Forwarded-Host` (with `X-Forwarded-Port`) or
+  `Forwarded: host=`, or its host must be in `allowedHosts`. A proxy that forwards a host without a port is trusted
+  on the host alone. Pages served by Robin itself, and clients that are not browsers, such as Robin Admin's server or
+  `curl`, are not affected. Behind nginx, which sends `Host: $proxy_host` by default, either set
+  `proxy_set_header X-Forwarded-Host $host;` and `proxy_set_header X-Forwarded-Port $server_port;`, or list the
+  public name in `allowedHosts`.
 - `415` when the body is `text/plain` or `application/x-www-form-urlencoded`. Send JSON as `application/json`;
   uploads take `message/rfc822`, `application/octet-stream` or `multipart/form-data` as before.
 

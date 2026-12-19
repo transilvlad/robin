@@ -116,6 +116,25 @@ public class EndpointConfig extends BasicConfig {
     }
 
     /**
+     * Gets host names, without ports, the endpoint is reached by, such as a reverse proxy's public name:
+     * a browser's Origin may be one.
+     *
+     * @return List of host names.
+     */
+    public List<String> getAllowedHosts() {
+        Object value = map.get("allowedHosts");
+        List<String> hosts = new ArrayList<>();
+        if (value instanceof List<?> list) {
+            for (Object item : list) {
+                if (item != null) {
+                    hosts.add(String.valueOf(item));
+                }
+            }
+        }
+        return hosts;
+    }
+
+    /**
      * Checks if authentication is asked for but has nothing to check against: an authType other than none is set
      * and authValue is blank, as when a secret it names did not resolve.
      * <p>An endpoint so configured would otherwise serve everyone without authentication.

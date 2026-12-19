@@ -262,6 +262,10 @@
       // "10.0.0.0/8"
     ],
 
+    // Host names, without ports, the endpoint is reached by besides IP addresses and names without dots,
+    // such as the public name of a reverse proxy in front of it. A browser's Origin may be one of them.
+    allowedHosts: [],
+
     // Workers serving requests (default: 16) and requests that may wait for one (default: 64).
     // A client that stalls holds one worker until it is cut off; when every worker is busy and
     // the queue is full, new connections are closed.
@@ -306,6 +310,10 @@
       // "192.168.1.0/24",
       // "10.0.0.0/8"
     ],
+
+    // Host names, without ports, the endpoint is reached by besides IP addresses and names without dots,
+    // such as the public name of a reverse proxy in front of it. A browser's Origin may be one of them.
+    allowedHosts: [],
 
     // Workers serving requests (default: 16) and requests that may wait for one (default: 64).
     // A client that stalls holds one worker until it is cut off; when every worker is busy and

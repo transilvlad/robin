@@ -9,8 +9,6 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
@@ -18,7 +16,7 @@ import java.util.Locale;
  * Checks every request before its handler runs.
  *
  * <p>A request that changes state (any method but GET, HEAD and OPTIONS) is refused with 403 when it carries an
- * {@code Origin} other than the server it was sent to, and with 415 when its body is plain text or form data, which
+ * {@code Origin} other than the server it was sent to (see {@link RequestHosts#sameOrigin}), and with 415 when its body is plain text or form data, which
  * no endpoint reads. Browsers send those from any site without asking first, so a page could otherwise make a
  * visitor's browser call these endpoints. Clients that are not browsers, such as Robin Admin's server, send no
  * {@code Origin} and are not affected.
@@ -31,14 +29,17 @@ class RequestGuard extends Filter {
     private static final Logger log = LogManager.getLogger(RequestGuard.class);
 
     private final long maxRequestBytes;
+    private final RequestHosts hosts;
 
     /**
      * Constructs a new RequestGuard.
      *
      * @param maxRequestBytes Largest request body accepted, in bytes.
+     * @param hosts           Checks of the names requests are addressed to.
      */
-    RequestGuard(long maxRequestBytes) {
+    RequestGuard(long maxRequestBytes, RequestHosts hosts) {
         this.maxRequestBytes = maxRequestBytes;
+        this.hosts = hosts;
     }
 
     @Override
@@ -49,7 +50,7 @@ class RequestGuard extends Filter {
     @Override
     public void doFilter(HttpExchange exchange, Chain chain) throws IOException {
         if (changesState(exchange.getRequestMethod())) {
-            if (!sameOrigin(exchange)) {
+            if (!hosts.sameOrigin(exchange)) {
                 log.warn("Refusing {} {} from {}: Origin {} is not this server",
                         exchange.getRequestMethod(), exchange.getRequestURI().getPath(), exchange.getRemoteAddress(),
                         exchange.getRequestHeaders().getFirst("Origin"));
@@ -114,48 +115,6 @@ class RequestGuard extends Filter {
      */
     private static boolean changesState(String method) {
         return !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method) && !"OPTIONS".equalsIgnoreCase(method);
-    }
-
-    /**
-     * Tells whether the Origin a request carries, if any, is the server it was sent to.
-     * <p>The Origin's host and port must match the Host header, or the X-Forwarded-Host a reverse proxy adds;
-     * a browser cannot set either on a cross-site request without the server allowing it first.
-     *
-     * @param exchange HTTP exchange.
-     * @return True when there is no Origin or it matches.
-     */
-    static boolean sameOrigin(HttpExchange exchange) {
-        String origin = exchange.getRequestHeaders().getFirst("Origin");
-        if (origin == null) {
-            return true;
-        }
-        URI originUri;
-        try {
-            originUri = new URI(origin.trim());
-        } catch (URISyntaxException e) {
-            return false;
-        }
-        if (originUri.getHost() == null || originUri.getScheme() == null) {
-            return false;
-        }
-        int defaultPort = "https".equalsIgnoreCase(originUri.getScheme()) ? 443 : 80;
-        int originPort = originUri.getPort() == -1 ? defaultPort : originUri.getPort();
-        for (String header : new String[]{"Host", "X-Forwarded-Host"}) {
-            String host = exchange.getRequestHeaders().getFirst(header);
-            if (host == null || host.isBlank()) {
-                continue;
-            }
-            try {
-                URI hostUri = new URI("http://" + host.split(",")[0].trim());
-                int hostPort = hostUri.getPort() == -1 ? defaultPort : hostUri.getPort();
-                if (originUri.getHost().equalsIgnoreCase(hostUri.getHost()) && originPort == hostPort) {
-                    return true;
-                }
-            } catch (URISyntaxException e) {
-                // Not a host; try the next header.
-            }
-        }
-        return false;
     }
 
     /**

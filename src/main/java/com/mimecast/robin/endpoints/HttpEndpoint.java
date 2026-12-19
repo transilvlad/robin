@@ -13,6 +13,7 @@ import java.io.*;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -64,7 +65,7 @@ public abstract class HttpEndpoint {
     /**
      * Checks applied to every request before its handler.
      */
-    protected RequestGuard guard = new RequestGuard(EndpointConfig.DEFAULT_MAX_REQUEST_BYTES);
+    protected RequestGuard guard = new RequestGuard(EndpointConfig.DEFAULT_MAX_REQUEST_BYTES, new RequestHosts(List.of()));
 
     /**
      * Starts the HTTP endpoint with the given configuration.
@@ -87,7 +88,7 @@ public abstract class HttpEndpoint {
             throw new IOException(name + " authType is " + config.getAuthType() + " but authValue is blank");
         }
         this.auth = new HttpAuth(config, name);
-        this.guard = new RequestGuard(config.getMaxRequestBytes());
+        this.guard = new RequestGuard(config.getMaxRequestBytes(), new RequestHosts(config.getAllowedHosts()));
         String warning = openWarning(config, name);
         if (warning != null) {
             log.warn(warning);
