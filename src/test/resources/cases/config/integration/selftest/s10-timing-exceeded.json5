@@ -1,0 +1,23 @@
+{
+  $schema: "../../../../../../main/resources/schema/case.schema.json",
+
+  // Self-test: MUST FAIL. Expects DATA, scanned and stored, to be answered within 1 millisecond.
+  // Proves a timing assertion fails a reply that took longer than its limit.
+  route: "docker",
+  tls: true,
+  envelopes: [
+    {
+      mail: "tony@example.com",
+      rcpt: ["pepper@example.com"],
+      file: "src/test/resources/cases/sources/lipsum.eml",
+      assertions: {
+        protocol: [
+          ["DATA", "^250"]
+        ],
+        timing: [
+          ["DATA", 1]
+        ]
+      }
+    }
+  ]
+}

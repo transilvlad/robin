@@ -432,7 +432,10 @@ The assertions in each file remain the source of truth.
 | `scanning/virus-eicar-epilogue.json5` | EICAR rejection when the attachment is smuggled into a MIME epilogue |
 | `scanning/virus-eicar-zip.json5` | EICAR inside a zip attachment is found |
 | `scanning/virus-eicar-forwarded.json5` | EICAR inside a forwarded message (message/rfc822) is found |
-| `queue/chaos-lmtp-retry.json5` | Injected LMTP failure for one recipient: the other is delivered inline, the failed one is queued and then delivered from the queue |
+| `scanning/chaos-scanner-failure.json5` | A ClamAV or Rspamd scan that fails (injected) defers the message with `451 4.7.1` at once and nothing is delivered |
+| `queue/chaos-lmtp-retry.json5` | Injected LMTP failure for one recipient: the other is delivered inline, the failed one is queued and then delivered from the queue, once |
+| `queue/chaos-queue-refused.json5` | A relay queue that refuses (injected) a message relayed to two domains: the message is refused with 451 at once, and neither relay session is queued |
+| `queue/silent-destination-suspended.json5` | Mail to a destination that takes connections and never greets: submission does not wait, later attempts are suspended while one retries it (`robin_queue_delivery_suspended_total` rises), and each sender gets a DSN |
 | `queue/queue-api.json5` | `/client/queue` returns the item uid; list, retry, bounce and delete each change the queue as expected |
 | `queue/admin-bounce-dsn.json5` | A deferred message bounced through `/client/queue/bounce` reaches its sender as a DSN carrying the administrator's reason |
 | `queue/queue-raw-eml.json5` | A raw EML upload to `/client/queue` is queued, listed and deleted |

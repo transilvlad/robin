@@ -1,0 +1,14 @@
+MIME-Version: 1.0
+From: <{$MAILFROM}>
+To: <{$RCPTTO}>
+Message-ID: <{$MSGID}{$MAILFROM}>
+Date: {$DATE}
+Subject: Chaos Header Test - Queue Refused
+Content-Type: text/plain; charset=UTF-8
+X-Robin-Chaos: PersistentQueue
+
+This email contains a chaos header that makes the relay queue refuse the
+relay sessions of the message, as a queue whose database is down does.
+
+Robin must queue none of them and refuse the message with a temporary
+failure, so the sender retries it and no recipient gets a copy.

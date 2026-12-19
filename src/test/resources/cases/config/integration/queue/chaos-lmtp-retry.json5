@@ -95,6 +95,8 @@
             user: "happy@example.com",
             pass: "hogan",
             folder: "INBOX",
+            // Delivered once: the inline failure must not also have reached the mailbox.
+            count: 1,
             delete: true,
             matches: {
               headers: [

@@ -1,0 +1,115 @@
+{
+  $schema: "../../../../../../main/resources/schema/case.schema.json",
+
+  // Test: a scanner that cannot be reached defers the message rather than let it through unscanned.
+  // Uses `X-Robin-Chaos: ClamAVClient` and `X-Robin-Chaos: RspamdClient` (needs chaosHeaders: true):
+  // the scan fails before the scanner is called, as when it is down.
+  // Flow: inbound SMTP → Rspamd and ClamAV scans → the named scan fails → onFailure "defer" → 451.
+  // Validates: each scanner's failure policy, that the refusal is prompt, and that nothing is delivered.
+
+  // How many times to try and establish a connection to remote server. First counts.
+  retry: 2,
+
+  // Delay between tries.
+  delay: 5,
+
+  // Delivery route.
+  route: "docker",
+
+  // Enable TLS.
+  tls: true,
+
+  envelopes: [
+    {
+      mail: "tony@example.com",
+      rcpt: ["pepper@example.com"],
+      file: "src/test/resources/cases/sources/chaos-clamav-failed.eml",
+
+      assertions: {
+        protocol: [
+          ["MAIL", "^250"],
+          ["RCPT", "^250"],
+          ["DATA", "^451 4\\.7\\.1 Message temporarily deferred because a scanner failed"]
+        ],
+        timing: [
+          ["DATA", 10000]
+        ],
+        external: [
+          {
+            type: "request",
+            wait: 1,
+            delay: 2,
+            retry: 5,
+            request: {
+              url: "http://127.0.0.1:28090/logs?q={$transactionUid}",
+              type: "GET"
+            },
+            verify: ["Chaos header failing ClamAVClient"]
+          },
+          {
+            // Deferred, so not delivered.
+            type: "imap",
+            wait: 2,
+            delay: 2,
+            retry: 2,
+            host: "127.0.0.1",
+            port: 2143,
+            user: "pepper@example.com",
+            pass: "potts",
+            folder: "INBOX",
+            absent: true
+          }
+        ]
+      }
+    },
+    {
+      mail: "tony@example.com",
+      rcpt: ["pepper@example.com"],
+      file: "src/test/resources/cases/sources/chaos-rspamd-failed.eml",
+
+      assertions: {
+        protocol: [
+          ["MAIL", "^250"],
+          ["RCPT", "^250"],
+          ["DATA", "^451 4\\.7\\.1 Message temporarily deferred because a scanner failed"]
+        ],
+        timing: [
+          ["DATA", 10000]
+        ],
+        external: [
+          {
+            type: "request",
+            wait: 1,
+            delay: 2,
+            retry: 5,
+            request: {
+              url: "http://127.0.0.1:28090/logs?q={$transactionUid}",
+              type: "GET"
+            },
+            verify: ["Chaos header failing RspamdClient"]
+          },
+          {
+            type: "imap",
+            wait: 2,
+            delay: 2,
+            retry: 2,
+            host: "127.0.0.1",
+            port: 2143,
+            user: "pepper@example.com",
+            pass: "potts",
+            folder: "INBOX",
+            absent: true
+          }
+        ]
+      }
+    }
+  ],
+
+  assertions: {
+    protocol: [
+      ["SMTP", "^220"],
+      ["EHLO", "STARTTLS"],
+      ["QUIT", "^221"]
+    ]
+  }
+}

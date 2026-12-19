@@ -1,0 +1,159 @@
+{
+  $schema: "../../../../../../main/resources/schema/case.schema.json",
+
+  // Test: deliveries to a destination that does not answer are suspended while one tries it.
+  // silent.test's MX (mx.silent-sink.test, the http-sink) takes SMTP connections and never greets,
+  // as a provider that is down but still accepts connections does.
+  // Flow: AUTH on 587 → two messages queued for MX relay → both time out waiting for the greeting →
+  //       while one retries the destination the other is not tried, its attempt counted and
+  //       recorded as "Destination not responding" → retries spent → DSN to tony@example.com.
+  // Validates: submission does not wait on the destination; suspended attempts are counted in
+  // robin_queue_delivery_suspended_total; the sender is told why delivery failed.
+
+  mx: ["127.0.0.1"],
+  port: 2587,
+  tls: true,
+
+  auth: true,
+  user: "tony@example.com",
+  pass: "stark",
+
+  envelopes: [
+    {
+      mail: "tony@example.com",
+      rcpt: ["suspended+1@silent.test"],
+      file: "src/test/resources/cases/sources/lipsum.eml",
+
+      assertions: {
+        protocol: [
+          ["DATA", "^250"]
+        ],
+        // Queued without waiting on the destination.
+        timing: [
+          ["DATA", 10000]
+        ],
+        external: [
+          {
+            // Deliveries suspended so far. The first attempts take the 30 second greeting timeout,
+            // so nothing of this case is suspended yet.
+            type: "request",
+            wait: 0,
+            delay: 1,
+            retry: 2,
+            request: {
+              url: "http://127.0.0.1:28080/metrics/prometheus",
+              type: "GET"
+            },
+            verify: ["^robin_queue_delivery_suspended_total"],
+            magic: [
+              { name: "suspendedBefore", pattern: "^robin_queue_delivery_suspended_total(?:\\{[^}]*\\})? (\\S+)$" }
+            ]
+          },
+          {
+            // A later attempt is suspended once the first attempts have timed out.
+            type: "request",
+            wait: 30,
+            delay: 3,
+            retry: 20,
+            request: {
+              url: "http://127.0.0.1:28080/metrics/prometheus",
+              type: "GET"
+            },
+            verify: ["^robin_queue_delivery_suspended_total"],
+            compare: [
+              {
+                pattern: "^robin_queue_delivery_suspended_total(?:\\{[^}]*\\})? (\\S+)$",
+                op: ">",
+                value: "{$suspendedBefore}"
+              }
+            ]
+          },
+          {
+            // Retries spent, the sender gets a DSN, found by its In-Reply-To.
+            type: "imap",
+            wait: 0,
+            delay: 5,
+            retry: 50,
+            host: "127.0.0.1",
+            port: 2143,
+            user: "tony@example.com",
+            pass: "stark",
+            folder: "INBOX",
+            findBy: "In-Reply-To",
+            count: 1,
+            delete: true,
+            matches: {
+              headers: [
+                ["^subject: Delivery Status Notification \\(Failure\\)$"]
+              ],
+              parts: [
+                {
+                  headers: [["content-type", "message/delivery-status"]],
+                  body: [
+                    ["Final-Recipient: RFC822; suspended\\+1@silent\\.test"],
+                    ["Action: failed"],
+                    // The last attempt was either suspended or timed out itself.
+                    ["Diagnostic-Code: SMTP; (451 4\\.4\\.1 Destination not responding|101 )"]
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      mail: "tony@example.com",
+      rcpt: ["suspended+2@silent.test"],
+      file: "src/test/resources/cases/sources/lipsum.eml",
+
+      assertions: {
+        protocol: [
+          ["DATA", "^250"]
+        ],
+        timing: [
+          ["DATA", 10000]
+        ],
+        external: [
+          {
+            type: "imap",
+            wait: 0,
+            delay: 5,
+            retry: 50,
+            host: "127.0.0.1",
+            port: 2143,
+            user: "tony@example.com",
+            pass: "stark",
+            folder: "INBOX",
+            findBy: "In-Reply-To",
+            count: 1,
+            delete: true,
+            matches: {
+              headers: [
+                ["^subject: Delivery Status Notification \\(Failure\\)$"]
+              ],
+              parts: [
+                {
+                  headers: [["content-type", "message/delivery-status"]],
+                  body: [
+                    ["Final-Recipient: RFC822; suspended\\+2@silent\\.test"],
+                    ["Action: failed"],
+                    ["Diagnostic-Code: SMTP; (451 4\\.4\\.1 Destination not responding|101 )"]
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+
+  assertions: {
+    protocol: [
+      ["SMTP", "^220"],
+      ["AUTH", "^235"],
+      ["QUIT", "^221"]
+    ]
+  }
+}

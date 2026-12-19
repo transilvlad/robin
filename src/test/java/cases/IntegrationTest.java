@@ -63,16 +63,22 @@ public class IntegrationTest {
     @MethodSource("cases")
     @DisplayName("Integration case")
     void integrationCase(String name) throws Exception {
-        String path = CASES.resolve(name).toString();
         try {
-            if (new CaseConfig(path).hasProperty("request")) {
-                new RequestClient().request(path);
-            } else {
-                new Client().send(path);
-            }
+            run(CASES.resolve(name).toString());
         } catch (AssertException e) {
             // Name the case: parallel runs interleave logs and reports list invocations by index.
             throw new AssertionError(name + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Runs a case: an HTTP case when it has a request, otherwise an SMTP case.
+     */
+    private static void run(String path) throws Exception {
+        if (new CaseConfig(path).hasProperty("request")) {
+            new RequestClient().request(path);
+        } else {
+            new Client().send(path);
         }
     }
 
@@ -134,6 +140,9 @@ public class IntegrationTest {
         SELF_TESTS.put("s07-protocol-none-matched.json5", "Assert matched refused [RCPT]");
         SELF_TESTS.put("s08-wrong-http-status.json5", "did not return status 404, got 200");
         SELF_TESTS.put("s09-log-verify-none-with-data.json5", "Request data found when none expected");
+        SELF_TESTS.put("s10-timing-exceeded.json5", "Assert [DATA] #0 replied in");
+        SELF_TESTS.put("s11-imap-count-short.json5", "IMAP email verification failed: found 1 of 2 emails");
+        SELF_TESTS.put("s12-compare-false.json5", "did not compare");
     }
 
     @TestFactory
@@ -149,7 +158,7 @@ public class IntegrationTest {
                 .filter(entry -> selected(SELFTEST + "/" + entry.getKey()))
                 .map(entry -> DynamicTest.dynamicTest(entry.getKey(), () -> {
                     AssertException e = Assertions.assertThrows(AssertException.class,
-                            () -> new Client().send(folder.resolve(entry.getKey()).toString()),
+                            () -> run(folder.resolve(entry.getKey()).toString()),
                             entry.getKey() + " passed but must fail");
                     Assertions.assertTrue(e.getMessage() != null && e.getMessage().contains(entry.getValue()),
                             entry.getKey() + " failed for the wrong reason: " + e.getMessage());

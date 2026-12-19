@@ -1,0 +1,73 @@
+{
+  $schema: "../../../../../../main/resources/schema/case.schema.json",
+
+  // Test: a message the relay queue does not take is refused with a temporary failure.
+  // Uses `X-Robin-Chaos: PersistentQueue` (needs chaosHeaders: true): the queue refuses the message's
+  // relay sessions, as a queue whose database is down does.
+  // Flow: AUTH on 587 → two recipient domains, so two MX relay sessions → both are refused
+  //       together → 451 to the client.
+  // Validates: the refusal is prompt, and neither relay session is queued, so the sender's retry
+  // delivers no recipient twice.
+
+  mx: ["127.0.0.1"],
+  port: 2587,
+  tls: true,
+
+  auth: true,
+  user: "tony@example.com",
+  pass: "stark",
+
+  envelopes: [
+    {
+      mail: "tony@example.com",
+      rcpt: [
+        "queue-refused@remote.test",
+        "queue-refused@silent.test"
+      ],
+      file: "src/test/resources/cases/sources/chaos-queue-refused.eml",
+
+      assertions: {
+        protocol: [
+          ["MAIL", "^250"],
+          ["RCPT", "^250", "all"],
+          // The sender keeps the message and retries it.
+          ["DATA", "^451"]
+        ],
+
+        // Refused at once rather than after a queue timeout.
+        timing: [
+          ["DATA", 10000]
+        ],
+
+        external: [
+          {
+            // Both sessions were refused together, and neither was queued.
+            type: "request",
+            wait: 1,
+            delay: 2,
+            retry: 5,
+            request: {
+              url: "http://127.0.0.1:28090/logs?q={$transactionUid}",
+              type: "GET"
+            },
+            verify: ["Unable to queue relay for session=[\\w-]+: Unable to enqueue item: refused by chaos header"],
+            match: [
+              ["Chaos header refusing to queue relay sessions: 2"]
+            ],
+            refuse: [
+              ["Queued relay: item="]
+            ]
+          }
+        ]
+      }
+    }
+  ],
+
+  assertions: {
+    protocol: [
+      ["SMTP", "^220"],
+      ["AUTH", "^235"],
+      ["QUIT", "^221"]
+    ]
+  }
+}

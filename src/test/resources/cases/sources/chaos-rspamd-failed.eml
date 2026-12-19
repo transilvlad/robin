@@ -1,0 +1,14 @@
+MIME-Version: 1.0
+From: <{$MAILFROM}>
+To: <{$RCPTTO}>
+Message-ID: <{$MSGID}{$MAILFROM}>
+Date: {$DATE}
+Subject: Chaos Header Test - RspamdClient Failed
+Content-Type: text/plain; charset=UTF-8
+X-Robin-Chaos: RspamdClient
+
+This email contains a chaos header that fails the RspamdClient scan, as a
+scanner that cannot be reached does.
+
+Robin must defer the message with a temporary failure rather than accept
+it unscanned.
