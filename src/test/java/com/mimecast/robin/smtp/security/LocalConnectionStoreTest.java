@@ -171,4 +171,28 @@ class LocalConnectionStoreTest {
 
         assertEquals(2, store.getActiveConnections(ipv6));
     }
+
+    @Test
+    void cleanupRacingConnectionsKeepsCountsBalanced() throws InterruptedException {
+        // Every idle entry is stale far in the future, so cleanup competes with each connection.
+        long future = System.currentTimeMillis() / 1000 + 100_000;
+        Thread cleaner = new Thread(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                store.cleanup(future);
+            }
+        });
+        cleaner.start();
+        try {
+            for (int i = 0; i < 200_000; i++) {
+                store.recordConnection("10.0.0.1");
+                store.recordDisconnection("10.0.0.1");
+            }
+        } finally {
+            cleaner.interrupt();
+            cleaner.join();
+        }
+
+        assertEquals(0, store.getActiveConnections("10.0.0.1"));
+        assertEquals(0, store.getNodeActiveConnections());
+    }
 }

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -36,7 +37,7 @@ public class LocalConnectionStore implements ConnectionStore {
      */
     public LocalConnectionStore() {
         cleanupScheduler.scheduleAtFixedRate(
-                this::cleanup,
+                () -> cleanup(Instant.now().getEpochSecond()),
                 CLEANUP_INTERVAL_SECONDS,
                 CLEANUP_INTERVAL_SECONDS,
                 TimeUnit.SECONDS
@@ -49,8 +50,7 @@ public class LocalConnectionStore implements ConnectionStore {
             log.warn("Attempted to record connection with null IP address");
             return;
         }
-        IpConnectionState state = ipStates.computeIfAbsent(ipAddress, IpConnectionState::new);
-        state.recordConnection();
+        IpConnectionState state = update(ipAddress, IpConnectionState::recordConnection);
         totalConnections.incrementAndGet();
         log.debug("Connection recorded for IP: {} (active: {}, total: {})",
                 ipAddress, state.getActiveConnections(), totalConnections.get());
@@ -62,13 +62,15 @@ public class LocalConnectionStore implements ConnectionStore {
             log.warn("Attempted to record disconnection with null IP address");
             return;
         }
-        IpConnectionState state = ipStates.get(ipAddress);
-        if (state != null) {
-            state.recordDisconnection();
-            int total = totalConnections.decrementAndGet();
-            log.debug("Disconnection recorded for IP: {} (active: {}, total: {})",
-                    ipAddress, state.getActiveConnections(), total);
-        }
+        IpConnectionState state = ipStates.computeIfPresent(ipAddress, (ip, current) -> {
+            current.recordDisconnection();
+            return current;
+        });
+
+        // The total must drop even if the IP state is gone, or the node-wide count creeps up.
+        int total = totalConnections.updateAndGet(count -> Math.max(0, count - 1));
+        log.debug("Disconnection recorded for IP: {} (active: {}, total: {})",
+                ipAddress, state != null ? state.getActiveConnections() : 0, total);
     }
 
     @Override
@@ -100,8 +102,7 @@ public class LocalConnectionStore implements ConnectionStore {
             log.warn("Attempted to record command with null IP address");
             return;
         }
-        IpConnectionState state = ipStates.computeIfAbsent(ipAddress, IpConnectionState::new);
-        state.recordCommand();
+        update(ipAddress, IpConnectionState::recordCommand);
     }
 
     @Override
@@ -119,8 +120,7 @@ public class LocalConnectionStore implements ConnectionStore {
             log.warn("Attempted to record bytes transferred with null IP address");
             return;
         }
-        IpConnectionState state = ipStates.computeIfAbsent(ipAddress, IpConnectionState::new);
-        state.recordBytesTransferred(bytes);
+        update(ipAddress, state -> state.recordBytesTransferred(bytes));
     }
 
     @Override
@@ -144,18 +144,38 @@ public class LocalConnectionStore implements ConnectionStore {
     }
 
     /**
-     * Cleans up stale entries older than the configured age.
+     * Applies an update to the state of an IP, creating the state if needed.
+     * <p>The update runs inside {@link ConcurrentMap#compute} so cleanup cannot drop
+     * the state between lookup and update.
+     *
+     * @param ipAddress The IP address.
+     * @param action    The update to apply.
+     * @return The updated state.
      */
-    private void cleanup() {
+    private IpConnectionState update(String ipAddress, Consumer<IpConnectionState> action) {
+        return ipStates.compute(ipAddress, (ip, current) -> {
+            IpConnectionState state = current != null ? current : new IpConnectionState(ip);
+            action.accept(state);
+            return state;
+        });
+    }
+
+    /**
+     * Cleans up stale entries older than the configured age.
+     * <p>Staleness is checked again under the map lock before removal, so an entry
+     * that gained a connection after the scan is kept.
+     *
+     * @param now Current time in epoch seconds.
+     */
+    void cleanup(long now) {
         try {
-            long now = Instant.now().getEpochSecond();
             List<String> staleIps = ipStates.entrySet().stream()
                     .filter(entry -> entry.getValue().isStale(now, STALE_ENTRY_AGE_SECONDS))
                     .map(ConcurrentMap.Entry::getKey)
                     .collect(Collectors.toList());
 
             for (String ip : staleIps) {
-                ipStates.remove(ip);
+                ipStates.computeIfPresent(ip, (key, state) -> state.isStale(now, STALE_ENTRY_AGE_SECONDS) ? null : state);
                 log.debug("Cleaned up stale entry for IP: {}", ip);
             }
 
