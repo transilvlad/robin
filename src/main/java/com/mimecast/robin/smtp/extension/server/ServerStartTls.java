@@ -38,6 +38,12 @@ public class ServerStartTls extends ServerProcessor {
     public boolean process(Connection connection, Verb verb) throws IOException {
         super.process(connection, verb);
 
+        // TLS is not negotiated twice, nor over the implicit TLS of a secure port (RFC 3207 4.2).
+        if (connection.getSession().isStartTls()) {
+            connection.write(SmtpResponses.TLS_ALREADY_ACTIVE_503);
+            return false;
+        }
+
         boolean shakeHand = true;
         String handShake = String.format(SmtpResponses.READY_HANDSHAKE_220, connection.getSession().getUID());
 
@@ -65,6 +71,8 @@ public class ServerStartTls extends ServerProcessor {
         connection.write(handShake);
 
         if (shakeHand) {
+            // A new TLS session starts over, so an open transaction is aborted (RFC 3207 4.2).
+            connection.reset();
             connection.startTLS(false);
             connection.getSession().setStartTls(true);
             connection.buildStreams();

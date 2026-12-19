@@ -30,6 +30,10 @@ files changing again. This suits certbot, acme.sh,
 cert-manager, Caddy or any other ACME client that replaces the files in place,
 symbolic links included.
 
+STARTTLS is not advertised once TLS is active, and a STARTTLS sent anyway
+(after an earlier STARTTLS or on the implicit TLS of the secure port) is refused
+with `503 5.5.1 TLS already active` (RFC 3207 4.2).
+
 For outbound certificate validation, `truststore: ""` uses the JVM's configured
 or default CA roots. A nonempty `truststore` selects that file and must be readable
 with the configured `truststorepassword`. Keep `allowSelfSigned` disabled outside

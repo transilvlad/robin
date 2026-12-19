@@ -1,6 +1,7 @@
 package com.mimecast.robin.smtp.extension.server;
 
 import com.mimecast.robin.main.Foundation;
+import com.mimecast.robin.smtp.SmtpResponses;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
 import com.mimecast.robin.smtp.verb.Verb;
 import org.junit.jupiter.api.BeforeAll;
@@ -10,6 +11,7 @@ import javax.naming.ConfigurationException;
 import java.io.IOException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ServerStartTlsTest {
@@ -34,5 +36,15 @@ class ServerStartTlsTest {
 
         // Testing exception as the flow is covered by ClientStartTlsTest.java.
         assertThrows(IOException.class, () -> new ServerStartTls().process(connection, verb));
+    }
+
+    @Test
+    void processRefusesStartTlsWhenTlsIsActive() throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder());
+        connection.getSession().setStartTls(true);
+
+        assertFalse(new ServerStartTls().process(connection, new Verb("STARTTLS")));
+
+        assertEquals(SmtpResponses.TLS_ALREADY_ACTIVE_503 + "\r\n", connection.getOutput());
     }
 }

@@ -192,6 +192,11 @@ public final class SmtpResponses {
     public static final String NEED_MAIL_503 = "503 5.5.1 Need MAIL command [%s]";
 
     /**
+     * 503 STARTTLS once TLS is active (RFC 3207 4.2).
+     */
+    public static final String TLS_ALREADY_ACTIVE_503 = "503 5.5.1 TLS already active";
+
+    /**
      * 504 Unrecognized authentication mechanism.
      */
     public static final String UNRECOGNIZED_AUTH_504 = "504 5.7.4 Unrecognized authentication mechanism";

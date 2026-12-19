@@ -454,8 +454,8 @@ public class EmailReceipt implements Runnable {
 
     /**
      * Enforces the mail transaction order (RFC 5321 3.3, 4.1.4): MAIL only outside a transaction,
-     * RCPT, DATA and BDAT only inside one. EHLO, HELO, LHLO and STARTTLS abort an open transaction
-     * like RSET does.
+     * RCPT, DATA and BDAT only inside one. EHLO, HELO and LHLO abort an open transaction like RSET
+     * does; STARTTLS does too, once it proceeds.
      *
      * @param verb Verb instance.
      * @return True to process the command, false when it was refused.
@@ -467,7 +467,7 @@ public class EmailReceipt implements Runnable {
         MessageEnvelope last = envelopes.isEmpty() ? null : envelopes.getLast();
         boolean open = last != null && last.isTransactionOpen();
         switch (key) {
-            case "ehlo", "helo", "lhlo", "starttls" -> connection.reset();
+            case "ehlo", "helo", "lhlo" -> connection.reset();
             case "mail" -> {
                 if (open) {
                     connection.write(String.format(SmtpResponses.NESTED_MAIL_503, connection.getSession().getUID()));

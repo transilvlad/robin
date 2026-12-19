@@ -320,6 +320,20 @@ class EmailReceiptTest {
     }
 
     @Test
+    void refusedStartTlsKeepsTheOpenTransaction() throws IOException {
+        ConnectionMock connection = runSecure("EHLO example.com\r\n" +
+                "MAIL FROM:<john@example.com>\r\n" +
+                "RCPT TO:<jane@example.com>\r\n" +
+                "STARTTLS\r\n" +
+                "DATA\r\n" + MESSAGE +
+                "QUIT\r\n");
+
+        assertTrue(connection.getOutput().contains(SmtpResponses.TLS_ALREADY_ACTIVE_503), connection.getOutput());
+        assertTrue(connection.getOutput().contains("250 2.0.0 Received OK"), connection.getOutput());
+        assertEquals(1, connection.getSmtpAuditContext().getAcceptedMessages());
+    }
+
+    @Test
     void recipientsAndDataNeedMail() throws IOException {
         ConnectionMock connection = runSecure("EHLO example.com\r\n" +
                 "RCPT TO:<jane@example.com>\r\n" +
