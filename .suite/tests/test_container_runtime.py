@@ -40,6 +40,27 @@ class FixtureSecretOwnershipTest(unittest.TestCase):
                 chown.assert_not_called()
 
 
+class RobinImageHeapTest(unittest.TestCase):
+    def instruction(self, name):
+        text = (SUITE.parent / "Dockerfile").read_text(encoding="utf-8").replace("\\\n", " ")
+        return json.loads(re.search(rf"^{name}\s+(?:--\S+\s+)*(?:CMD\s+)?(\[.*\])$", text, re.M).group(1))
+
+    def test_server_heap_follows_the_container_limit_and_stays_overridable(self):
+        server = self.instruction("ENTRYPOINT")
+        self.assertFalse([flag for flag in server if flag.startswith(("-Xmx", "-Xms"))],
+                         "Fixed heap flags on the command line beat JAVA_TOOL_OPTIONS overrides")
+        self.assertIn("-XX:MaxRAMPercentage=60", server)
+        compose = (SUITE / "docker-compose.yaml").read_text(encoding="utf-8")
+        self.assertIn("${JAVA_TOOL_OPTIONS:-}", compose)
+
+    def test_health_probe_jvm_stays_small_beside_the_server(self):
+        probe = self.instruction("HEALTHCHECK")
+        # Command-line sizes win over any operator JAVA_TOOL_OPTIONS heap settings.
+        self.assertIn("-Xmx16m", probe)
+        self.assertIn("-Xms8m", probe)
+        self.assertIn("-XX:+UseSerialGC", probe)
+
+
 @unittest.skipUnless(os.environ.get("ROBIN_SUITE_DOCKER_TEST") == "1",
                      "Opt in to isolated Docker acceptance")
 class ContainerRuntimeTest(unittest.TestCase):

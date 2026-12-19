@@ -951,9 +951,12 @@ oversubscribed and do not imply that much sustained CPU is available. Override
 limits in a reviewed final Compose file when workload measurements justify it,
 and verify actual container limits with preflight.
 
-ClamAV's 4 GiB allowance accounts for database reload headroom. Robin's 1 GiB
-heap needs additional native/thread memory within its container. PostgreSQL has
-128 MiB shared memory and a two-minute shutdown grace period. Container limits
+ClamAV's 4 GiB allowance accounts for database reload headroom. Robin's heap
+is 60% of its container limit (about 920 MiB of 1.5 GiB), leaving the rest for
+native/thread memory and the small JVM its health check starts every 30
+seconds. Set explicit `-Xms`/`-Xmx` in `JAVA_TOOL_OPTIONS` to override it; an
+image run without a memory limit sizes the heap from host memory instead.
+PostgreSQL has 128 MiB shared memory and a two-minute shutdown grace period. Container limits
 do not configure PostgreSQL buffers/pools, Redis maxmemory/eviction/persistence
 or scanner queues: those still require data- and workload-specific policy.
 

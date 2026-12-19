@@ -54,7 +54,10 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=2s -
          "com.mimecast.robin.Main", "--health", "/usr/local/robin/cfg/"]
 
 # Run Robin MTA; override CMD to pass a different mode or configuration directory.
-ENTRYPOINT ["/usr/bin/java", "-server", "-Xms256m", "-Xmx1024m", \
+# The heap follows the container memory limit (60% leaves room for metaspace,
+# threads, buffers and the health check JVM). Explicit -Xms/-Xmx values in
+# JAVA_TOOL_OPTIONS override these percentages.
+ENTRYPOINT ["/usr/bin/java", "-server", "-XX:InitialRAMPercentage=15", "-XX:MaxRAMPercentage=60", \
             "-Dlog4j.configurationFile=/usr/local/robin/cfg/log4j2.xml", \
             "-cp", "/usr/local/robin/robin.jar:/usr/local/robin/lib/*", \
             "com.mimecast.robin.Main"]
