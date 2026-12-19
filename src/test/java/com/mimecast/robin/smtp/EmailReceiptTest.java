@@ -1,10 +1,17 @@
 package com.mimecast.robin.smtp;
 
+import com.mimecast.robin.config.server.ListenerConfig;
 import com.mimecast.robin.config.server.RblConfig;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.scanners.rbl.RblResult;
+import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.connection.SmtpException;
 import com.mimecast.robin.smtp.connection.SmtpFoundation;
+import com.mimecast.robin.smtp.extension.server.ServerStartTls;
+import com.mimecast.robin.smtp.security.DefaultTLSSocket;
+import com.mimecast.robin.smtp.verb.Verb;
+import com.mimecast.robin.util.Sleep;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
@@ -13,21 +20,31 @@ import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Execution(ExecutionMode.SAME_THREAD)
@@ -448,6 +465,127 @@ class EmailReceiptTest {
         assertEquals(3, connection.getOutput().split(SmtpResponses.AUTH_FAILED_535, -1).length - 1, connection.getOutput());
         assertFalse(connection.getOutput().contains("221 "), connection.getOutput());
         assertEquals("error_limit", connection.getSmtpAuditContext().getTerminationReason());
+    }
+
+    /**
+     * Client input delivered one byte at a time, each after the given delay.
+     */
+    private static InputStream trickle(String input, int delayMillis) {
+        return new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)) {
+            @Override
+            public synchronized int read(byte[] bytes, int offset, int length) {
+                Sleep.nap(delayMillis);
+                return super.read(bytes, offset, Math.min(1, length));
+            }
+        };
+    }
+
+    private ConnectionMock runTrickled(InputStream input, ListenerConfig config) {
+        ConnectionMock connection = new ConnectionMock(input);
+        connection.getSession().setRdns("example.com").setFriendRdns("example.net").setFriendAddr("127.0.0.1");
+        connection.getSession().setSecurePort(true).setStartTls(true);
+        new EmailReceipt(connection, config).run();
+        return connection;
+    }
+
+    @Test
+    void commandTrickledPastTheCommandTimeoutIsRefused() {
+        ConnectionMock connection = runTrickled(trickle("NOOP " + "x".repeat(100) + "\r\n", 20),
+                new ListenerConfig().setCommandTimeoutSeconds(1));
+
+        assertTrue(connection.getOutput().endsWith(SmtpResponses.TIMEOUT_421 + "\r\n"), connection.getOutput());
+        assertEquals("timeout", connection.getSmtpAuditContext().getTerminationReason());
+    }
+
+    @Test
+    void sessionPastTheSessionTimeoutIsClosed() {
+        ConnectionMock connection = runTrickled(trickle("RSET\r\n".repeat(50), 20),
+                new ListenerConfig().setSessionTimeoutSeconds(1));
+
+        assertTrue(connection.getOutput().contains("250 2.0.0 All clear"), connection.getOutput());
+        assertTrue(connection.getOutput().endsWith(SmtpResponses.TIMEOUT_421 + "\r\n"), connection.getOutput());
+        assertEquals("timeout", connection.getSmtpAuditContext().getTerminationReason());
+    }
+
+    @Test
+    void dataTrickledPastTheDataTimeoutIsRefused() {
+        ConnectionMock connection = runTrickled(trickle("EHLO example.com\r\n" +
+                        "MAIL FROM:<john@example.com>\r\n" +
+                        "RCPT TO:<jane@example.com>\r\n" +
+                        "DATA\r\n" +
+                        "Subject: Slow\r\n\r\n" + "x".repeat(200), 10),
+                new ListenerConfig().setMaxDataTimeoutSeconds(1).setMinDataRateBytesPerSecond(0));
+
+        assertTrue(connection.getOutput().contains(SmtpResponses.READY_WILLING_354), connection.getOutput());
+        assertTrue(connection.getOutput().endsWith(SmtpResponses.TIMEOUT_421 + "\r\n"), connection.getOutput());
+        assertEquals(0, connection.getSmtpAuditContext().getAcceptedMessages());
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void implicitTlsHandshakeEndsAtTheCommandTimeout() throws Throwable {
+        withTestKeystore(() -> {
+            try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                 Socket ignored = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
+                 Socket accepted = listener.accept()) {
+                // The client never sends its hello, so only the deadline ends the handshake.
+                long started = System.currentTimeMillis();
+                new EmailReceipt(accepted, new ListenerConfig().setCommandTimeoutSeconds(1), true, false).run();
+
+                assertHandshakeEndedAtTheDeadline(started);
+                assertTrue(accepted.isClosed());
+            }
+        });
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void startTlsHandshakeEndsAtTheReadDeadline() throws Throwable {
+        withTestKeystore(() -> {
+            try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                 Socket ignored = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
+                 Socket accepted = listener.accept()) {
+                Connection connection = new Connection(accepted);
+                long started = System.currentTimeMillis();
+                connection.setReadDeadline(started + 1000);
+
+                assertThrows(SmtpException.class, () -> new ServerStartTls().process(connection, new Verb("STARTTLS")));
+                assertHandshakeEndedAtTheDeadline(started);
+                assertTrue(connection.isClosed());
+            }
+        });
+    }
+
+    /**
+     * Asserts a handshake that started at the given time waited for its one second deadline, not the 30 second socket timeout.
+     */
+    private static void assertHandshakeEndedAtTheDeadline(long started) {
+        long elapsed = System.currentTimeMillis() - started;
+        assertTrue(elapsed >= 900 && elapsed < 10_000, "Handshake ended after " + elapsed + " ms");
+    }
+
+    /**
+     * Runs a test with the test keystore serving TLS, restoring the keystore properties after.
+     */
+    private static void withTestKeystore(Executable test) throws Throwable {
+        Map<String, String> previous = new HashMap<>();
+        for (String name : List.of("javax.net.ssl.keyStore", "javax.net.ssl.keyStorePassword", "javax.net.ssl.keyStoreType")) {
+            previous.put(name, System.getProperty(name));
+        }
+        DefaultTLSSocket.setServerKeyStore("src/test/resources/keystore.jks", "avengers", "JKS");
+        try {
+            test.execute();
+        } finally {
+            DefaultTLSSocket.setServerKeyStore(null, null, null);
+            DefaultTLSSocket.resetContextCache();
+            previous.forEach((name, value) -> {
+                if (value == null) {
+                    System.clearProperty(name);
+                } else {
+                    System.setProperty(name, value);
+                }
+            });
+        }
     }
 
     @Test

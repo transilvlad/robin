@@ -139,6 +139,11 @@ public final class SmtpResponses {
      */
     public static final String RECIPIENTS_LIMIT_EXCEEDED_452 = "452 4.5.3 Recipients limit exceeded [%s]";
 
+    /**
+     * 421 Command or session took too long.
+     */
+    public static final String TIMEOUT_421 = "421 4.4.2 Timeout";
+
     // ========== 5xx Permanent Failure Codes ==========
 
     /**

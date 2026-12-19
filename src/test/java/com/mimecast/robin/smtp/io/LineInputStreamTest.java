@@ -9,12 +9,17 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LineInputStreamTest {
 
@@ -55,6 +60,50 @@ class LineInputStreamTest {
             assertEquals("g\r\n", new String(stream.readLine(3)));
             assertEquals("hi\r\n", new String(stream.readLine(4)));
             assertNull(stream.readLine(3));
+        }
+    }
+
+    @Test
+    void readsFailOnceTheDeadlineHasPassed() throws IOException {
+        try (LineInputStream stream = new LineInputStream(
+                new ByteArrayInputStream("EHLO example.com\r\n".getBytes(StandardCharsets.US_ASCII)), 64)) {
+            stream.setDeadline(System.currentTimeMillis() + 60_000);
+            assertEquals('E', stream.read());
+
+            stream.setDeadline(System.currentTimeMillis() - 1);
+            assertThrows(SocketTimeoutException.class, stream::readLine);
+            assertThrows(SocketTimeoutException.class, () -> stream.read(new byte[8], 0, 8));
+
+            stream.setDeadline(0);
+            assertEquals("HLO example.com\r\n", new String(stream.readLine()));
+        }
+    }
+
+    @Test
+    void readsThatTimeOutAreRecorded() throws IOException {
+        InputStream silent = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new SocketTimeoutException("Read timed out");
+            }
+
+            @Override
+            public int read(byte[] bytes, int offset, int length) throws IOException {
+                throw new SocketTimeoutException("Read timed out");
+            }
+        };
+        try (LineInputStream socket = new LineInputStream(silent, 64);
+             LineInputStream deadline = new LineInputStream(
+                     new ByteArrayInputStream("EHLO example.com\r\n".getBytes(StandardCharsets.US_ASCII)), 64)) {
+            assertFalse(socket.isTimedOut());
+            assertThrows(SocketTimeoutException.class, socket::readLine);
+            assertTrue(socket.isTimedOut());
+
+            assertEquals("EHLO example.com\r\n", new String(deadline.readLine()));
+            assertFalse(deadline.isTimedOut());
+            deadline.setDeadline(System.currentTimeMillis() - 1);
+            assertThrows(SocketTimeoutException.class, deadline::readLine);
+            assertTrue(deadline.isTimedOut());
         }
     }
 }

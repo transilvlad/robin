@@ -24,8 +24,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -207,6 +209,39 @@ class ServerDataTest {
 
         assertTrue(connection.getOutput().contains("552 5.3.4"), connection.getOutput());
         assertTrue(connection.getSocket().isClosed(), "The unread message must not be read as commands");
+    }
+
+    @Test
+    void blackholedDataSentTooSlowlyIsRefusedAndTheConnectionClosed() throws IOException {
+        ConnectionMock connection = new ConnectionMock(slowLines("Subject: Slow\r\n\r\n" + "Body\r\n".repeat(8) + ".\r\n", 1100));
+        connection.setSocket(new Socket());
+        connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com").setBlackholed(true));
+        ServerData data = new ServerData().setEmailSizeLimit(10242400);
+        data.setListenerConfig(new ListenerConfig());
+
+        assertFalse(data.process(connection, new Verb("DATA")));
+
+        assertTrue(connection.getOutput().contains("Slow transfer detected"), connection.getOutput());
+        assertTrue(connection.getSocket().isClosed(), "The unread message must not be read as commands");
+    }
+
+    /**
+     * Client input whose lines each arrive after the given delay.
+     */
+    private static InputStream slowLines(String input, int delayMillis) {
+        return new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)) {
+            private boolean lineStart = true;
+
+            @Override
+            public synchronized int read(byte[] bytes, int offset, int length) {
+                if (lineStart) Sleep.nap(delayMillis);
+                int end = pos;
+                while (end < count && buf[end] != '\n') end++;
+                int read = super.read(bytes, offset, Math.min(length, end - pos + 1));
+                lineStart = read > 0 && bytes[offset + read - 1] == '\n';
+                return read;
+            }
+        };
     }
 
     @Test
@@ -637,6 +672,37 @@ class ServerDataTest {
             assertTrue(aborted.get());
             assertFalse(saved.get());
             assertTrue(connection.getSession().getEnvelopes().isEmpty(), "RSET drops the unfinished transaction");
+        } finally {
+            Factories.setStorageClient(null);
+            connection.getSession().close();
+        }
+    }
+
+    @Test
+    void slowBdatChunkIsRefusedAndTheConnectionClosed() throws IOException {
+        Factories.setStorageClient(() -> new LocalStorageClient() {
+            @Override
+            public OutputStream getStream() {
+                return new ByteArrayOutputStream() {
+                    @Override
+                    public void write(byte[] bytes, int offset, int length) {
+                        // The Received header is written first; the chunk arrives slowly.
+                        if (size() > 0) Sleep.nap(2100);
+                        super.write(bytes, offset, length);
+                    }
+                };
+            }
+        });
+        String chunk = "Subject: Slow\r\n\r\nBody\r\n";
+        ConnectionMock connection = bdatConnection(chunk);
+        try {
+            ServerData data = new ServerData();
+            data.setListenerConfig(new ListenerConfig(Map.of("maxDataTimeoutSeconds", 1)));
+
+            assertFalse(data.process(connection, new Verb("BDAT " + chunk.length() + " LAST")));
+
+            assertTrue(connection.getOutput().contains("Slow transfer detected"), connection.getOutput());
+            assertTrue(connection.getSocket().isClosed());
         } finally {
             Factories.setStorageClient(null);
             connection.getSession().close();

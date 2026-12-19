@@ -313,6 +313,10 @@ Example `server.json5` (core listeners & feature flags):
         // Number of SMTP errors to allow before terminating connection (default: 3).
         // Invalid or unknown commands and failed AUTH count as errors; refused RCPT does not.
         errorLimit: 3
+
+        // DoS limits (dosProtectionEnabled, per-IP and total connections, command rate,
+        // data rate, commandTimeoutSeconds, sessionTimeoutSeconds, tarpitting) are set here too;
+        // see doc/features/dos-protection.md.
       },
 
       // Secure SMTP port configuration

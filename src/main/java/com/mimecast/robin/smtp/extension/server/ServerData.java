@@ -376,7 +376,7 @@ public class ServerData extends ServerProcessor {
         SlowTransferOutputStream dosStream = null;
 
         try (CountingOutputStream cos = new CountingOutputStream(openReceiptStream(storageClient))) {
-            connection.setTimeout(connection.getSession().getExtendedTimeout());
+            startDataTimeouts();
 
             // Apply DoS protections if enabled.
             dosStream = slowTransferStream(cos);
@@ -392,14 +392,10 @@ public class ServerData extends ServerProcessor {
             }
             if (e instanceof SubmissionLimits.QuotaException) throw e;
             if (e instanceof SmtpProtocolException) throw e;
+            if (connection.isReadTimeout(e)) throw e;
+            if (dosStream != null && dosStream.isSlowTransferDetected()) throw slowTransfer();
 
             // The rest of the message is unread, so the connection is closed after the reply.
-            if (dosStream != null && dosStream.isSlowTransferDetected()) {
-                SmtpMetrics.incrementDosSlowTransferRejection();
-                refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID())
-                        + " Slow transfer detected");
-                return false;
-            }
             log.error("Failed receiving SMTP DATA into durable storage: {}", e.getMessage());
             refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
             return false;
@@ -454,13 +450,18 @@ public class ServerData extends ServerProcessor {
      */
     protected boolean asciiReadBlackhole(String extension) throws IOException, LimitExceededException {
         connection.write(SmtpResponses.READY_WILLING_354);
+        SlowTransferOutputStream dosStream = null;
 
-        // Use a NullOutputStream to discard the data.
+        // Use a NullOutputStream to discard the data; it must still arrive as fast as a stored message.
         try (CountingOutputStream cos = new CountingOutputStream(
                 receivingStream(java.io.OutputStream.nullOutputStream()))) {
-            connection.setTimeout(connection.getSession().getExtendedTimeout());
-            connection.readMultiline(cos, emailSizeLimit, headerFraming());
+            startDataTimeouts();
+            dosStream = slowTransferStream(cos);
+            connection.readMultiline(dosStream != null ? dosStream : cos, emailSizeLimit, headerFraming());
             bytesReceived = cos.getByteCount();
+        } catch (IOException e) {
+            if (dosStream != null && dosStream.isSlowTransferDetected()) throw slowTransfer();
+            throw e;
         } finally {
             connection.setTimeout(connection.getSession().getTimeout());
         }
@@ -562,6 +563,8 @@ public class ServerData extends ServerProcessor {
                     receipt.abort();
                     if (e instanceof HeaderFraming.InvalidHeaderException) throw e;
                     if (e instanceof SubmissionLimits.QuotaException) throw e;
+                    if (e instanceof SmtpProtocolException) throw e;
+                    if (connection.isReadTimeout(e)) throw e;
                     log.error("Failed receiving SMTP BDAT into durable storage: {}", e.getMessage());
                     // The rest of the chunk may be unread, so the connection is closed after the reply.
                     refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
@@ -629,6 +632,29 @@ public class ServerData extends ServerProcessor {
         );
     }
 
+    /**
+     * Refusal for a message or chunk that arrived too slowly.
+     *
+     * @return SmtpProtocolException instance.
+     */
+    private SmtpProtocolException slowTransfer() {
+        SmtpMetrics.incrementDosSlowTransferRejection();
+        return new SmtpProtocolException(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID())
+                + " Slow transfer detected");
+    }
+
+    /**
+     * Applies the extended socket timeout and, with DoS protection, a maxDataTimeoutSeconds read deadline.
+     * <p>The deadline also bounds a client that trickles data without ever ending a line.
+     *
+     * @throws IOException Unable to communicate.
+     */
+    private void startDataTimeouts() throws IOException {
+        connection.setTimeout(connection.getSession().getExtendedTimeout());
+        ListenerConfig config = getListenerConfig();
+        connection.setReadDeadline(config != null ? config.getReadDeadline(config.getMaxDataTimeoutSeconds()) : 0);
+    }
+
     private HeaderFraming headerFraming() {
         return connection.getSession().getEnvelopes().getLast().getHeaderFraming();
     }
@@ -661,16 +687,22 @@ public class ServerData extends ServerProcessor {
 
     /**
      * Binary read with extended timeout.
+     * <p>With DoS protection, each chunk must arrive within the slow transfer limits.
      *
      * @param verb Verb instance.
      * @param cos  CountingOutputStream instance.
      * @throws IOException Unable to communicate.
      */
     protected void binaryRead(BdatVerb verb, CountingOutputStream cos) throws IOException {
+        // Not closed: the receipt stream stays open across chunks.
+        SlowTransferOutputStream dosStream = slowTransferStream(cos);
         try {
-            connection.setTimeout(connection.getSession().getExtendedTimeout());
-            connection.readBytes(verb.getSize(), cos);
+            startDataTimeouts();
+            connection.readBytes(verb.getSize(), dosStream != null ? dosStream : cos);
 
+        } catch (IOException e) {
+            if (dosStream != null && dosStream.isSlowTransferDetected()) throw slowTransfer();
+            throw e;
         } finally {
             connection.setTimeout(connection.getSession().getTimeout());
             log.info("<< BYTES {}", cos.getByteCount());

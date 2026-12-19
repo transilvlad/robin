@@ -79,6 +79,12 @@ public class EmailReceipt implements Runnable {
     private boolean whitelisted = false;
 
     /**
+     * Connection age deadline in epoch milliseconds, 0 for none.
+     * <p>It starts when the connection is set up, so an implicit TLS handshake counts towards it.
+     */
+    private long sessionDeadline;
+
+    /**
      * Constructs a new EmailReceipt instance with given Connection instance.
      * <p>For testing purposes only.
      *
@@ -89,6 +95,20 @@ public class EmailReceipt implements Runnable {
         connection.enableSmtpAudit(listenerName(
                 connection.getSession().isSecurePort(),
                 connection.getSession().isOutbound()));
+    }
+
+    /**
+     * Constructs a new EmailReceipt instance with given Connection and listener configuration.
+     * <p>For testing purposes only.
+     *
+     * @param connection Connection instance.
+     * @param config     Listener configuration instance.
+     */
+    EmailReceipt(Connection connection, ListenerConfig config) {
+        this(connection);
+        this.config = config;
+        this.errorLimit = config.getErrorLimit();
+        this.sessionDeadline = config.getReadDeadline(config.getSessionTimeoutSeconds());
     }
 
     /**
@@ -141,12 +161,15 @@ public class EmailReceipt implements Runnable {
             Session.pinLogContext(connection.getSession());
             this.config = config;
             errorLimit = config.getErrorLimit();
+            sessionDeadline = config.getReadDeadline(config.getSessionTimeoutSeconds());
             boolean authenticatedSubmission = submission || config.isAuthenticationRequired();
             connection.getSession().setDirection(authenticatedSubmission ? EmailDirection.OUTBOUND : EmailDirection.INBOUND);
             connection.enableSmtpAudit(listenerName(secure, authenticatedSubmission));
 
             // Enable TLS handling if secure listener.
             if (secure) {
+                // The handshake is held to the time a command may take.
+                connection.setReadDeadline(commandDeadline());
                 connection.startTLS(false);
                 connection.getSession().setStartTls(true);
                 connection.buildStreams();
@@ -220,6 +243,9 @@ public class EmailReceipt implements Runnable {
 
             Verb verb;
             for (int i = 0; i < config.getTransactionsLimit(); i++) {
+                // A client trickling bytes resets the socket timeout on every read, so commands
+                // and the whole session are bounded too.
+                connection.setReadDeadline(commandDeadline());
                 String read = connection.readCommand().trim();
                 if (read.isEmpty()) {
                     log.debug("Read empty, breaking.");
@@ -284,8 +310,15 @@ public class EmailReceipt implements Runnable {
             refuse(e);
         } catch (Exception e) {
             SmtpMetrics.incrementEmailReceiptException(e.getClass().getSimpleName());
-            connection.getSmtpAuditContext().setException(e);
-            log.info("Error reading/writing: {}", e.getMessage());
+            // A timeout talking to storage, a scanner or a proxy is not the client's.
+            if (connection.isReadTimeout(e)) {
+                log.info("Timeout reading: {}", e.getMessage());
+                connection.getSmtpAuditContext().setTerminationReason("timeout");
+                reply(SmtpResponses.TIMEOUT_421);
+            } else {
+                connection.getSmtpAuditContext().setException(e);
+                log.info("Error reading/writing: {}", e.getMessage());
+            }
         } finally {
             com.mimecast.robin.smtp.security.SubmissionLimits.releaseConnection(connection);
             connection.getSmtpAuditContext().recordConnection(connection.getSession());
@@ -307,11 +340,31 @@ public class EmailReceipt implements Runnable {
     private void refuse(SmtpProtocolException e) {
         log.warn("Closing connection: {}", e.getMessage());
         connection.getSmtpAuditContext().setTerminationReason("protocol_error");
+        reply(e.getResponse());
+    }
+
+    /**
+     * Writes a last reply before the connection is closed; a failure to write is only logged.
+     *
+     * @param response SMTP reply string.
+     */
+    private void reply(String response) {
         try {
-            connection.write(e.getResponse());
+            connection.write(response);
         } catch (IOException writeFailure) {
             // Already logged by the write.
         }
+    }
+
+    /**
+     * Gets the deadline of a command started now: the command timeout, or the session deadline if earlier.
+     *
+     * @return Deadline in epoch milliseconds, 0 for none.
+     */
+    private long commandDeadline() {
+        long commandDeadline = config.getReadDeadline(config.getCommandTimeoutSeconds());
+        return commandDeadline == 0 ? sessionDeadline
+                : sessionDeadline == 0 ? commandDeadline : Math.min(commandDeadline, sessionDeadline);
     }
 
     private static String listenerName(boolean secure, boolean submission) {

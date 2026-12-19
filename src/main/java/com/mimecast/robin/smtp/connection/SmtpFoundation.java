@@ -19,11 +19,18 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * SMTP foundation for socket reads and writes.
@@ -124,6 +131,12 @@ public abstract class SmtpFoundation {
     private static final byte[] DOT_CRLF = {'.', '\r', '\n'};
 
     /**
+     * Closes the connections of work past its deadline.
+     */
+    private static final ScheduledExecutorService DEADLINES = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().name("robin-connection-deadline").daemon().factory());
+
+    /**
      * @param timeout Time in milliseconds.
      * @throws IOException Unable to communicate.
      */
@@ -132,6 +145,27 @@ public abstract class SmtpFoundation {
         if (socket != null && !socket.isClosed()) {
             socket.setSoTimeout(timeout);
         }
+    }
+
+    /**
+     * Sets a deadline for reads from the socket, on top of the per-read socket timeout.
+     *
+     * @param deadline Deadline in epoch milliseconds, 0 for none.
+     */
+    public void setReadDeadline(long deadline) {
+        if (inc != null) {
+            inc.setDeadline(deadline);
+        }
+    }
+
+    /**
+     * Tells if a failure is a read from the peer timing out, not a timeout talking to storage, a scanner or a proxy.
+     *
+     * @param e Failure.
+     * @return True if the peer was too slow to send.
+     */
+    public boolean isReadTimeout(Exception e) {
+        return e instanceof SocketTimeoutException && inc != null && inc.isTimedOut();
     }
 
     /**
@@ -627,6 +661,10 @@ public abstract class SmtpFoundation {
      * @throws SmtpException SMTP delivery exception.
      */
     public void startTLS(boolean client) throws SmtpException {
+        // The handshake reads the socket past the line reader, so the read deadline is kept by closing it.
+        long deadline = inc != null ? inc.getDeadline() : 0;
+        ScheduledFuture<?> watchdog = deadline > 0
+                ? closeAt(deadline, () -> "TLS handshake reached its read deadline, closing its connection") : null;
         try {
             socket = Factories.getTLSSocket()
                     .setSocket(socket)
@@ -638,7 +676,37 @@ public abstract class SmtpFoundation {
             log.info("Error in {} TLS negociation: {}", (client ? "client" : "server"), e.getMessage());
             close();
             throw new SmtpException(e.getMessage());
+        } finally {
+            if (watchdog != null) {
+                watchdog.cancel(false);
+            }
         }
+    }
+
+    /**
+     * Closes the connection at the deadline, and again each second until the returned future is
+     * cancelled, as a socket read or write does not end otherwise: a peer sending a byte at a time
+     * renews each read's timeout, and writes have none. Each close runs on a thread of its own, as
+     * closing a TLS socket another thread writes to may wait on that write.
+     *
+     * @param deadline Deadline in epoch milliseconds.
+     * @param reason   Logged when the connection is closed.
+     * @return Future to cancel once the work ends.
+     */
+    public ScheduledFuture<?> closeAt(long deadline, Supplier<String> reason) {
+        AtomicBoolean closing = new AtomicBoolean();
+        return DEADLINES.scheduleWithFixedDelay(() -> {
+            if (closing.compareAndSet(false, true)) {
+                log.warn(reason.get());
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        close();
+                    } finally {
+                        closing.set(false);
+                    }
+                });
+            }
+        }, Math.max(0, deadline - System.currentTimeMillis()), 1000, TimeUnit.MILLISECONDS);
     }
 
     /**

@@ -18,6 +18,17 @@ class ListenerConfigDosTest {
     }
 
     @Test
+    void readDeadlineIsSetOnlyWithDosProtectionAndATimeout() {
+        long before = System.currentTimeMillis();
+        long deadline = config.getReadDeadline(2);
+        assertTrue(deadline >= before + 2000 && deadline <= System.currentTimeMillis() + 2000, String.valueOf(deadline));
+        assertEquals(0, config.getReadDeadline(0));
+
+        config.setDosProtectionEnabled(false);
+        assertEquals(0, config.getReadDeadline(2));
+    }
+
+    @Test
     void testDefaultDosProtectionEnabled() {
         assertTrue(config.isDosProtectionEnabled(),
             "DoS protection should be enabled by default");
@@ -30,6 +41,16 @@ class ListenerConfigDosTest {
 
         config.setDosProtectionEnabled(true);
         assertTrue(config.isDosProtectionEnabled());
+    }
+
+    @Test
+    void testDefaultCommandAndSessionTimeouts() {
+        assertEquals(300, config.getCommandTimeoutSeconds());
+        assertEquals(1800, config.getSessionTimeoutSeconds());
+
+        config.setCommandTimeoutSeconds(0).setSessionTimeoutSeconds(60);
+        assertEquals(0, config.getCommandTimeoutSeconds());
+        assertEquals(60, config.getSessionTimeoutSeconds());
     }
 
     @Test

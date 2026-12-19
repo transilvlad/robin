@@ -12,6 +12,9 @@ import org.junit.jupiter.api.parallel.Resources;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -117,6 +120,44 @@ class SuiteConfigurationTest {
                     // A few client IPs at their per-IP limit must not occupy every worker.
                     assertTrue(listener.getMaximumPoolSize() >= listener.getMaxTotalConnections(), path);
                     assertTrue(listener.getMaximumPoolSize() >= 5 * listener.getMaxConnectionsPerIp(), path);
+                }
+            }
+        } finally {
+            if (previous == null) {
+                System.clearProperty("secrets.file");
+            } else {
+                System.setProperty("secrets.file", previous);
+            }
+        }
+    }
+
+    @Test
+    void suiteListenersSetEveryShippedListenerKey() throws Exception {
+        Path secrets = dir.resolve("properties");
+        Files.writeString(secrets, "MAIL_HOSTNAME=mail.example.test\nMTA_DB_PASSWORD=test-only\nMAILBOX_DB_PASSWORD=test-only\nROBIN_API_AUTH=fixture:synthetic\n");
+        String previous = System.getProperty("secrets.file");
+        System.setProperty("secrets.file", secrets.toString());
+        try {
+            // The suite lists its listener limits in full, so a limit added to the shipped
+            // configuration must be added there too; these two are left to their defaults.
+            Set<String> optional = Set.of("requireAuthentication", "skipFromValidation");
+            ServerConfig shipped = new ServerConfig("cfg/server.json5");
+            for (String path : List.of(".suite/cfg/server.json5", ".suite/cfg-production/server.json5")) {
+                ServerConfig suite = new ServerConfig(path);
+                assertTrue(suite.getMap().containsKey("ipv6PrefixLength"), path + " ipv6PrefixLength");
+                Map<String, ListenerConfig> listeners = Map.of(
+                        "smtpConfig", suite.getSmtpConfig(),
+                        "secureConfig", suite.getSecureConfig(),
+                        "submissionConfig", suite.getSubmissionConfig());
+                Map<String, ListenerConfig> reference = Map.of(
+                        "smtpConfig", shipped.getSmtpConfig(),
+                        "secureConfig", shipped.getSecureConfig(),
+                        "submissionConfig", shipped.getSubmissionConfig());
+                for (String name : listeners.keySet()) {
+                    Set<String> missing = new TreeSet<>(reference.get(name).getMap().keySet());
+                    missing.removeAll(listeners.get(name).getMap().keySet());
+                    missing.removeAll(optional);
+                    assertEquals(Set.of(), missing, path + " " + name);
                 }
             }
         } finally {

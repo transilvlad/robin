@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PushbackInputStream;
+import java.net.SocketTimeoutException;
 
 /**
  * Input stream with binary line reading capability.
@@ -75,6 +76,17 @@ public class LineInputStream extends PushbackInputStream {
     private boolean inUnreadOperation = false;
 
     /**
+     * Read deadline in epoch milliseconds, 0 for none.
+     * <p>A socket timeout bounds each read, not a peer that sends a byte just before every timeout.
+     */
+    private long deadline = 0;
+
+    /**
+     * Set once a read timed out.
+     */
+    private boolean timedOut = false;
+
+    /**
      * Constructs a new LineInputStream instance.
      * Uses default pushback buffer size (1 byte from PushbackInputStream).
      * For optimal performance, use constructor with explicit size.
@@ -116,6 +128,64 @@ public class LineInputStream extends PushbackInputStream {
     }
 
     /**
+     * Sets read deadline.
+     * <p>Reads that start after it, and line reads that end after it, fail with a SocketTimeoutException.
+     *
+     * @param deadline Deadline in epoch milliseconds, 0 for none.
+     */
+    public void setDeadline(long deadline) {
+        this.deadline = deadline;
+    }
+
+    /**
+     * Gets read deadline.
+     *
+     * @return Deadline in epoch milliseconds, 0 for none.
+     */
+    public long getDeadline() {
+        return deadline;
+    }
+
+    /**
+     * Tells if a read timed out, by its socket timeout or the deadline.
+     *
+     * @return True once a read timed out.
+     */
+    public boolean isTimedOut() {
+        return timedOut;
+    }
+
+    /**
+     * Checks read deadline.
+     *
+     * @throws SocketTimeoutException Deadline passed.
+     */
+    private void checkDeadline() throws SocketTimeoutException {
+        if (deadline > 0 && System.currentTimeMillis() > deadline) {
+            timedOut = true;
+            throw new SocketTimeoutException("Read deadline exceeded");
+        }
+    }
+
+    /**
+     * Reads from the pushback buffer and the underlying stream, recording a read that timed out.
+     *
+     * @param b   Destination byte array.
+     * @param off Offset.
+     * @param len Length.
+     * @return Number of bytes read or -1 if end of stream.
+     * @throws IOException Unable to read.
+     */
+    private int readStream(byte[] b, int off, int len) throws IOException {
+        try {
+            return super.read(b, off, len);
+        } catch (SocketTimeoutException e) {
+            timedOut = true;
+            throw e;
+        }
+    }
+
+    /**
      * Read line as byte array.
      *
      * <p>Optimized implementation uses internal buffering to reduce overhead.
@@ -140,6 +210,8 @@ public class LineInputStream extends PushbackInputStream {
      */
     @SuppressWarnings({"squid:S1168", "squid:S135"})
     public byte[] readLine(int maxLength) throws IOException {
+        checkDeadline();
+
         // Reset reusable line buffer.
         lineBuffer.reset();
 
@@ -150,8 +222,9 @@ public class LineInputStream extends PushbackInputStream {
         while (true) {
             // Refill internal buffer if needed.
             if (bufferPos >= bufferLimit) {
-                bufferLimit = super.read(readBuffer, 0, readBuffer.length);
+                bufferLimit = readStream(readBuffer, 0, readBuffer.length);
                 bufferPos = 0;
+                checkDeadline();
 
                 // End of stream.
                 if (bufferLimit == -1) {
@@ -211,13 +284,15 @@ public class LineInputStream extends PushbackInputStream {
      */
     @Override
     public int read() throws IOException {
+        checkDeadline();
+
         // Use internal buffer if available.
         if (bufferPos < bufferLimit) {
             return readBuffer[bufferPos++] & 0xFF;
         }
 
         // Refill buffer.
-        bufferLimit = super.read(readBuffer, 0, readBuffer.length);
+        bufferLimit = readStream(readBuffer, 0, readBuffer.length);
         bufferPos = 0;
 
         if (bufferLimit == -1) {
@@ -245,6 +320,7 @@ public class LineInputStream extends PushbackInputStream {
         if (len == 0) {
             return 0;
         }
+        checkDeadline();
 
         // Serve from internal buffer if available.
         if (bufferPos < bufferLimit) {
@@ -256,7 +332,7 @@ public class LineInputStream extends PushbackInputStream {
         }
 
         // Internal buffer empty - delegate to PushbackInputStream (pushback buffer + underlying stream).
-        return super.read(b, off, len);
+        return readStream(b, off, len);
     }
 
     /**

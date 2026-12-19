@@ -11,6 +11,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.Socket;
 import java.util.Collections;
 import java.util.HashMap;
@@ -23,8 +24,12 @@ public class ConnectionMock extends Connection {
     private final Map<Integer, String> lines = new HashMap<>();
 
     public ConnectionMock(StringBuilder string) {
+        this(new ByteArrayInputStream(string.toString().getBytes()));
+    }
+
+    public ConnectionMock(InputStream input) {
         this();
-        inc = new LineInputStream(new ByteArrayInputStream(string.toString().getBytes()));
+        inc = new LineInputStream(input);
         out = new DataOutputStream(output);
     }
 

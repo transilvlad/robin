@@ -174,7 +174,9 @@ here.
 | `maxConnectionsPerWindow` | `30` | Maximum new connections per IP within window (0=disable) |
 | `maxCommandsPerMinute` | `100` | Maximum SMTP commands per connection per minute (0=disable) |
 | `minDataRateBytesPerSecond` | `10240` | Minimum DATA/BDAT transfer rate in B/s (0=disable) |
-| `maxDataTimeoutSeconds` | `300` | Absolute maximum time for DATA/BDAT commands |
+| `maxDataTimeoutSeconds` | `300` | Absolute maximum time for DATA and for each BDAT chunk |
+| `commandTimeoutSeconds` | `300` | Maximum time to receive one command line (0=disable) |
+| `sessionTimeoutSeconds` | `1800` | Connection age after which no further command is read (0=disable) |
 | `tarpitDelayMillis` | `1000` | Base delay for progressive tarpitting (0=disable) |
 
 ### Worker Pool Sizing
@@ -244,6 +246,8 @@ smtpConfig: {
   maxCommandsPerMinute: 100,
   minDataRateBytesPerSecond: 10240,
   maxDataTimeoutSeconds: 300,
+  commandTimeoutSeconds: 300,
+  sessionTimeoutSeconds: 1800,
   tarpitDelayMillis: 1000
 }
 ```
@@ -434,13 +438,23 @@ one address cannot hold every worker.
 
 ### 4. Slowloris Protection
 
-**Threat**: Attacker sends DATA/BDAT payload extremely slowly to hold connections open.
+**Threat**: Attacker sends commands or DATA/BDAT payload extremely slowly to hold connections open.
+The socket timeout restarts on every read, so one byte sent before each timeout would hold a worker forever.
 
 **Defense**:
-- SlowTransferOutputStream wrapper monitors transfer rate during DATA/BDAT
+- SlowTransferOutputStream wrapper monitors transfer rate during DATA, blackholed DATA included, and each BDAT chunk
 - Minimum bytes/second enforced (default 10 KB/s)
-- Absolute maximum timeout prevents indefinite hangs (default 300s)
+- Absolute maximum timeout prevents indefinite hangs (default 300s); it is also a read deadline,
+  so data trickled without ever ending a line is cut off too
 - Rate checked every 5 seconds after 5-second grace period
+- Each command line must arrive within `commandTimeoutSeconds` (default 300s) and no command is read
+  once the connection is `sessionTimeoutSeconds` old (default 1800s)
+- A TLS handshake, on the secure port or after STARTTLS, must end within the same deadline as a command
+  line; it reads the socket directly, so the connection is closed at that deadline. The secure port's
+  handshake counts towards `sessionTimeoutSeconds`
+- A read deadline is checked between socket reads, so it may be overrun by up to one socket timeout
+- Deadline breaches reply `421 4.4.2 Timeout` and close the connection. Only reads from the client
+  count: a timeout talking to storage, a scanner or a proxy is handled as that failure, not as a client timeout
 - Integrated with ConnectionTracker to record metrics
 
 **Example Scenario**:

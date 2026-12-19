@@ -242,6 +242,26 @@ public class ListenerConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets command timeout in seconds.
+     * <p>This bounds the time to receive one command line, however slowly it trickles in.
+     *
+     * @return Command timeout in seconds (default: 300, 0 to disable).
+     */
+    public int getCommandTimeoutSeconds() {
+        return Math.toIntExact(getLongProperty("commandTimeoutSeconds", 300L));
+    }
+
+    /**
+     * Gets session timeout in seconds.
+     * <p>No command is read once a connection is this old.
+     *
+     * @return Session timeout in seconds (default: 1800, 0 to disable).
+     */
+    public int getSessionTimeoutSeconds() {
+        return Math.toIntExact(getLongProperty("sessionTimeoutSeconds", 1800L));
+    }
+
+    /**
      * Gets tarpit delay in milliseconds for suspicious behavior.
      * <p>Progressive delays are applied when abuse patterns are detected.
      *
@@ -259,6 +279,16 @@ public class ListenerConfig extends ConfigFoundation {
      */
     public boolean isDosProtectionEnabled() {
         return getBooleanProperty("dosProtectionEnabled", true);
+    }
+
+    /**
+     * Gets a read deadline the given number of seconds from now, when DoS protection is enabled.
+     *
+     * @param seconds Timeout in seconds, 0 for none.
+     * @return Deadline in epoch milliseconds, 0 for none.
+     */
+    public long getReadDeadline(int seconds) {
+        return isDosProtectionEnabled() && seconds > 0 ? System.currentTimeMillis() + seconds * 1000L : 0;
     }
 
     // Setter methods for DoS protection configuration
@@ -300,6 +330,16 @@ public class ListenerConfig extends ConfigFoundation {
 
     public ListenerConfig setMaxDataTimeoutSeconds(int seconds) {
         map.put("maxDataTimeoutSeconds", (long) seconds);
+        return this;
+    }
+
+    public ListenerConfig setCommandTimeoutSeconds(int seconds) {
+        map.put("commandTimeoutSeconds", (long) seconds);
+        return this;
+    }
+
+    public ListenerConfig setSessionTimeoutSeconds(int seconds) {
+        map.put("sessionTimeoutSeconds", (long) seconds);
         return this;
     }
 
