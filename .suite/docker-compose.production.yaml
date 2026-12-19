@@ -147,6 +147,12 @@ services:
     cpus: 2
     pids_limit: 256
     stop_grace_period: 60s
+    # ClamAV's production health includes signature age. A blocked FreshClam
+    # must raise that alert, not stop Robin from starting: unavailable or
+    # failing scans already return temporary failures.
+    depends_on:
+      suite-clamav:
+        condition: service_started
     volumes: !override
       - robin-config:/usr/local/robin/cfg
       - ./cfg/config.json5:/usr/local/robin/cfg/config.json5:ro

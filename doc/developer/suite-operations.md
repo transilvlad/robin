@@ -1030,8 +1030,10 @@ FreshClam checks hourly. Health requires the running daemon to report loaded
 signature metadata no older than 48 hours, rejects missing/invalid/future
 timestamps, and assumes the image's UTC clock. An unhealthy result raises an
 operational condition; it does not automatically restart the container or
-itself block every scan. Monitor that condition and stop intake if signatures
-cannot be refreshed within policy. Clamd and FreshClam file logs rotate at
+itself block every scan. Robin waits only for ClamAV to start, not for this
+check, so stale signatures never stop Robin from starting or restarting.
+Monitor that condition and stop intake if signatures cannot be refreshed
+within policy. Clamd and FreshClam file logs rotate at
 10 MiB; retain exported logs through the host's log policy.
 
 The bounded Docker regression uses a tiny synthetic signature database and

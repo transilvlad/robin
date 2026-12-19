@@ -498,6 +498,15 @@ class ProductionHardeningModelTest(unittest.TestCase):
             self.assertIn("127.0.0.1:11333", probe)
             self.assertIn("GET /ping", probe)
 
+    def test_robin_start_does_not_wait_for_clamav_signature_freshness(self):
+        for _, services in self.each_backend():
+            depends = services["suite-robin"]["depends_on"]
+            self.assertEqual("service_started", depends["suite-clamav"]["condition"])
+            self.assertEqual("service_healthy", depends["suite-postgres"]["condition"])
+            # Signature age stays visible on ClamAV's own health.
+            self.assertIn("/usr/local/bin/suite-clamav-healthcheck.sh",
+                          services["suite-clamav"]["healthcheck"]["test"])
+
 
 class InitSuiteTest(unittest.TestCase):
     def test_production_refuses_unknown_database_state_before_writes(self):
