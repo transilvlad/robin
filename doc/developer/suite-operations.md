@@ -957,6 +957,26 @@ heap needs additional native/thread memory within its container. PostgreSQL has
 do not configure PostgreSQL buffers/pools, Redis maxmemory/eviction/persistence
 or scanner queues: those still require data- and workload-specific policy.
 
+Production PostgreSQL accepts 200 connections and keeps 40 of them
+(`reserved_connections`) for `robin_mta` and `robin_mailbox`, whose pools need
+32. `.suite/db-init/04-connection-limits.sql` caps `robin_roundcube` at 40
+connections, `robin_admin` at 60 (its pools need 45) and `robin_monitor` at
+10, so a webmail login flood fails webmail requests instead of Robin's
+authentication and queue claims. Transactions left idle for five minutes are
+ended. New databases apply the caps at initialization; an existing database
+needs them applied once, which is safe to repeat:
+
+```bash
+docker compose --project-directory .suite exec -T suite-postgres \
+  psql -v ON_ERROR_STOP=1 -U postgres -d robin < .suite/db-init/04-connection-limits.sql
+```
+
+Raise a role's cap with `ALTER ROLE ... CONNECTION LIMIT` when measurements
+justify it, keeping the capped total below the unreserved slots. The
+[standby](#postgresql-standby-and-point-in-time-recovery) runs with the same
+connection settings: a hot standby that allows fewer connections than its
+primary stops replaying WAL, so raise both together.
+
 Dovecot explicitly retains one isolated login process per connection, with
 100 IMAP login processes and 100 IMAP workers. TLS proxies remain alive after
 authentication; `client_limit=500` does not multiply the connection ceiling in

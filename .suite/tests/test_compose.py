@@ -2,6 +2,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -537,6 +538,43 @@ class ProductionHardeningModelTest(unittest.TestCase):
                 for name in ("suite-roundcube", "suite-admin", "suite-postgres"):
                     self.assertNotIn("suite-mailbox", services[name].get("networks", {}), name)
 
+    def test_postgres_reserves_connections_for_robin_and_caps_webmail_and_admin(self):
+        limits = (SUITE / "db-init" / "04-connection-limits.sql").read_text(encoding="utf-8")
+        caps = {role: int(value) for role, value in
+                re.findall(r"ALTER ROLE (\w+) CONNECTION LIMIT (\d+);", limits)}
+        self.assertEqual({"robin_roundcube", "robin_admin", "robin_monitor"}, set(caps))
+        self.assertIn("GRANT pg_use_reserved_connections TO robin_mta, robin_mailbox", limits)
+        # Robin Admin's default pools: API 30, sessions 10, PostgreSQL administration 4, leader lock 1.
+        self.assertGreaterEqual(caps["robin_admin"], 45)
+        for _, services in self.each_backend():
+            service = services["suite-postgres"]
+            settings = dict(value.split("=", 1) for flag, value in
+                            zip(service["command"], service["command"][1:]) if flag == "-c")
+            self.assertEqual("5min", settings["idle_in_transaction_session_timeout"])
+            total, reserved = int(settings["max_connections"]), int(settings["reserved_connections"])
+            # Robin's pools: queue 16, config store 4, security records 4, SQL auth 8.
+            self.assertGreaterEqual(reserved, 32)
+            # Capped roles cannot take the slots left for unreserved clients.
+            self.assertLess(sum(caps.values()), total - reserved - 3)
+            self.assertTrue(any(mount["source"].replace("\\", "/").endswith("/db-init")
+                                and mount["target"] == "/docker-entrypoint-initdb.d"
+                                for mount in service["volumes"]))
+
+
+    def test_standby_takes_at_least_the_primary_connection_budget(self):
+        # A hot standby with fewer max_connections than its primary stops replaying WAL.
+        standby = (SUITE / "etc" / "postgres" / "standby.sh").read_text(encoding="utf-8")
+        match = re.search(r"-c max_connections=(\d+)", standby)
+        self.assertIsNotNone(match, "standby.sh keeps PostgreSQL's default of 100 connections")
+        with DockerFixture() as fixture:
+            model = production_model(fixture, overrides={"POSTGRES_BACKUP_DIR": str(fixture.root / "backup")},
+                                     postgres_replica=True)
+        command = model["services"]["suite-postgres"]["command"]
+        settings = dict(value.split("=", 1) for flag, value in zip(command, command[1:]) if flag == "-c")
+        self.assertGreaterEqual(int(match.group(1)), int(settings["max_connections"]))
+        for setting in ("reserved_connections", "idle_in_transaction_session_timeout"):
+            # A promoted standby keeps the primary's budget until it is restarted as suite-postgres.
+            self.assertIn(f"-c {setting}={settings[setting]}", standby)
 
 class InitSuiteTest(unittest.TestCase):
     def test_production_refuses_unknown_database_state_before_writes(self):

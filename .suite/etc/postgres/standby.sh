@@ -65,6 +65,10 @@ elif [ ! -f "$PGDATA/standby.signal" ]; then
     exit 1
 fi
 
+# The production primary's connection budget (docker-compose.production.yaml): a hot
+# standby with fewer connections than its primary stops replaying WAL, and a
+# promoted standby keeps Robin's reserved connections.
+#
 # A standby archives nothing, but with archive_mode on, promoting it marks the new
 # timeline's history and WAL for archiving, so suite-postgres archives them later
 # on this data; the repository is read-only here.
@@ -74,5 +78,6 @@ set -- postgres -c hba_file=/etc/postgresql/suite-hba.conf \
     -c "restore_command=pgbackrest archive-get %f \"%p\"" \
     -c archive_mode=on -c "archive_command=pgbackrest archive-push %p" \
     -c logging_collector=on -c log_directory=/var/log -c log_filename=postgresql-standby.log \
-    -c log_rotation_age=0 -c log_rotation_size=0
+    -c log_rotation_age=0 -c log_rotation_size=0 \
+    -c max_connections=200 -c reserved_connections=40 -c idle_in_transaction_session_timeout=5min
 exec /usr/local/bin/docker-entrypoint.sh "$@"

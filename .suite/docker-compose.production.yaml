@@ -30,6 +30,15 @@ services:
       - log_rotation_age=0
       - -c
       - log_rotation_size=0
+      # Connection budget (db-init/04-connection-limits.sql caps webmail, Admin
+      # and monitoring roles): 40 of these slots stay available to Robin's
+      # roles, which need 32 for their pools, whatever other clients hold.
+      - -c
+      - max_connections=200
+      - -c
+      - reserved_connections=40
+      - -c
+      - idle_in_transaction_session_timeout=5min
     mem_limit: 1g
     memswap_limit: 1g
     cpus: 2
