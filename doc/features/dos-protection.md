@@ -59,8 +59,8 @@ that client's socket.
 5. **EmailReceipt Command Rate Limiting** (`EmailReceipt.java`)
    - Per-connection sliding one-minute window (`CommandRateCounter.java`)
    - Connections sharing an IP, such as a provider's outbound relays, do not share a command budget
-   - Progressive tarpit delays (1x, 2x, 3x base delay)
-   - Three-strikes disconnection policy
+   - Commands over the limit wait the tarpit delay, so a connection sending flat out runs at about the limit
+   - Connections over the limit are closed with 421 while the listener is under stress, or with no tarpit delay
    - Commands are tracked before processing to catch floods early
 
 6. **Configuration Files** (`server.json5`)
@@ -184,7 +184,7 @@ here.
 | `sessionTimeoutSeconds` | `1800` | Connection age after which no further command is read (0=disable) |
 | `stressCommandTimeoutSeconds` | `10` | Maximum time to receive one command or DATA line while the listener is under stress (0=disable) |
 | `stressThresholdPercent` | `80` | Share of `maxTotalConnections`, or of the listener's `maximumPoolSize`, at which the listener is under stress (0=disable) |
-| `tarpitDelayMillis` | `1000` | Base delay for progressive tarpitting (0=disable) |
+| `tarpitDelayMillis` | `1000` | Delay before serving each command over `maxCommandsPerMinute` (0=close the connection instead) |
 
 ### Worker Pool Sizing
 
@@ -422,19 +422,18 @@ one address cannot hold every worker.
 
 **Defense**:
 - Commands tracked per connection per minute
-- Progressive tarpit delays slow down attackers:
-  - 1st violation: 1000ms delay
-  - 2nd violation: 2000ms delay  
-  - 3rd violation: Disconnect
-- Legitimate clients rarely hit command limits
+- Each command over the limit waits `tarpitDelayMillis` before it is served, so a connection sending
+  flat out, attacker or bulk sender, runs at about `maxCommandsPerMinute` and is not cut off
+- While the listener is under stress (see Slowloris), a connection over the limit is closed with
+  `421 4.7.0` instead, so it does not hold a worker; a legitimate sender tries again later
+- With `tarpitDelayMillis: 0` a connection over the limit is always closed with `421 4.7.0`
 
 **Example Scenario**:
 ```
 - Connection sends 120 commands in 60 seconds (maxCommandsPerMinute=100)
 - First 100 commands processed normally
-- Commands 101-110 trigger 1000ms tarpit delay
-- Commands 111-120 trigger 2000ms tarpit delay
-- After 3 tarpit violations, connection disconnected with a 421 response, so the client tries again later
+- Commands 101-120 each wait 1000ms, then are processed
+- Under stress, command 101 is answered with 421 and the connection closed; the client tries again later
 ```
 
 ### Per-Connection Error Limit
@@ -549,9 +548,7 @@ DoS protections generate structured log messages:
 ```
 WARN  - Rejecting connection from 192.168.1.100: per-IP connection limit reached (10/10 connections)
 WARN  - Rejecting connection from 203.0.113.50: rate limit exceeded (35 connections in 60s window)
-WARN  - Command rate limit exceeded for 198.51.100.25: 120 commands/min (limit: 100), violation #1
-INFO  - Applying tarpit delay of 1000ms to 198.51.100.25
-WARN  - Disconnecting 198.51.100.25 after 3 tarpit violations
+WARN  - Disconnecting 198.51.100.25: 101 commands/min (limit: 100) while the server is under stress
 ```
 
 ## Tuning Guidelines
@@ -566,7 +563,7 @@ smtpConfig: {
   maxTotalConnections: 500,          // Scale with available memory
   maxConnectionsPerWindow: 100,      // Allow bursts
   maxCommandsPerMinute: 200,         // Bulk mail senders need more
-  tarpitDelayMillis: 500             // Shorter delays
+  tarpitDelayMillis: 500             // Slow less over the limit
 }
 ```
 
@@ -580,7 +577,7 @@ smtpConfig: {
   maxTotalConnections: 50,           // Limit total exposure
   maxConnectionsPerWindow: 10,       // Slow down attackers
   maxCommandsPerMinute: 50,          // Lower threshold
-  tarpitDelayMillis: 5000            // Aggressive tarpitting
+  tarpitDelayMillis: 5000            // Slow hard over the limit
 }
 ```
 
@@ -610,9 +607,10 @@ smtpConfig: {
 
 ### False Positive Tarpitting
 
-**Symptom**: Legitimate bulk mailers getting tarpitted
+**Symptom**: Legitimate bulk mailers slowed down (`robin_dos_tarpit_total` rising), or closed with 421 while the
+listener is under stress
 
-**Solution**: Increase `maxCommandsPerMinute` or reduce `tarpitDelayMillis`
+**Solution**: Increase `maxCommandsPerMinute`, or add listener capacity so it is less often under stress
 
 ## References
 

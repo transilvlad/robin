@@ -318,10 +318,11 @@ public class ListenerConfig extends ConfigFoundation {
     }
 
     /**
-     * Gets tarpit delay in milliseconds for suspicious behavior.
-     * <p>Progressive delays are applied when abuse patterns are detected.
+     * Gets the delay in milliseconds before serving each command over {@link #getMaxCommandsPerMinute()}.
+     * <p>A connection sending flat out is slowed to about the limit rather than cut off. With no delay, or
+     * while the listener is under stress, a connection over the limit is closed instead.
      *
-     * @return Tarpit delay in milliseconds (default: 1000, 0 to disable).
+     * @return Tarpit delay in milliseconds (default: 1000, 0 to close connections over the limit).
      */
     public int getTarpitDelayMillis() {
         return Math.toIntExact(getLongProperty("tarpitDelayMillis", 1000L));

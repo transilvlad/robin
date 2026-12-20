@@ -66,12 +66,6 @@ public class EmailReceipt implements Runnable {
     private int errorLimit = 3;
 
     /**
-     * Tarpit violation counter.
-     * <p>Tracks how many times this connection has violated rate limits for progressive delays.
-     */
-    private int tarpitViolations = 0;
-
-    /**
      * Command rate counter for this connection.
      */
     private final CommandRateCounter commandRate = new CommandRateCounter();
@@ -288,7 +282,7 @@ public class EmailReceipt implements Runnable {
 
                 // Apply DoS protections before processing command.
                 if (config.isDosProtectionEnabled()) {
-                    if (!checkCommandRateLimits()) {
+                    if (!checkCommandRateLimits(stressed)) {
                         transactionLimitReached = false;
                         break; // Disconnect due to rate limit violation.
                     }
@@ -700,50 +694,45 @@ public class EmailReceipt implements Runnable {
 
     /**
      * Checks command rate limits for DoS protection.
-     * <p>Implements progressive tarpit delays for repeated violations.
+     * <p>A command over the limit waits tarpitDelayMillis before it is served, so a connection sending flat out
+     * runs at about the limit instead of being cut off. While the listener is under stress, or with no tarpit
+     * delay, the connection is closed instead, so it does not hold a worker; the client tries again later.
      * <p>Whitelisted IPs are exempt from command rate limiting.
      *
+     * @param stressed Tells if the listener is under stress.
      * @return True if command should be processed, false to disconnect.
      * @throws IOException Unable to communicate.
      */
-    private boolean checkCommandRateLimits() throws IOException {
+    private boolean checkCommandRateLimits(BooleanSupplier stressed) throws IOException {
         // Whitelisted IPs bypass command rate limiting entirely.
         if (whitelisted) {
             return true;
         }
 
-        String clientIp = connection.getSession().getFriendAddr();
-
-        // Check if this connection's command rate limit is exceeded.
         int maxCommandsPerMinute = config.getMaxCommandsPerMinute();
-        if (maxCommandsPerMinute > 0) {
-            int commandsPerMinute = commandRate.record();
-
-            if (commandsPerMinute > maxCommandsPerMinute) {
-                tarpitViolations++;
-                log.warn("Command rate limit exceeded for {}: {} commands/min (limit: {}), violation #{}",
-                        clientIp, commandsPerMinute, maxCommandsPerMinute, tarpitViolations);
-
-                // Apply progressive tarpit delay.
-                int baseDelay = config.getTarpitDelayMillis();
-                if (baseDelay > 0) {
-                    int delay = baseDelay * tarpitViolations; // Progressive delay.
-                    log.info("Applying tarpit delay of {}ms to {}", delay, clientIp);
-                    SmtpMetrics.incrementDosTarpit();
-                    Sleep.nap(delay);
-                }
-
-                // Disconnect after multiple violations (3 strikes).
-                if (tarpitViolations >= 3) {
-                    log.warn("Disconnecting {} after {} tarpit violations", clientIp, tarpitViolations);
-                    SmtpMetrics.incrementDosCommandFloodRejection();
-                    connection.getSmtpAuditContext().setTerminationReason("rate_limit");
-                    connection.write(SmtpResponses.TOO_MANY_COMMANDS_421 + " [" + connection.getSession().getUID() + "]");
-                    return false;
-                }
-            }
+        if (maxCommandsPerMinute <= 0) {
+            return true;
+        }
+        int commandsPerMinute = commandRate.record();
+        if (commandsPerMinute <= maxCommandsPerMinute) {
+            return true;
         }
 
+        String clientIp = connection.getSession().getFriendAddr();
+        int delay = config.getTarpitDelayMillis();
+        if (delay <= 0 || stressed.getAsBoolean()) {
+            log.warn("Disconnecting {}: {} commands/min (limit: {}){}", clientIp, commandsPerMinute,
+                    maxCommandsPerMinute, delay > 0 ? " while the server is under stress" : "");
+            SmtpMetrics.incrementDosCommandFloodRejection();
+            connection.getSmtpAuditContext().setTerminationReason("rate_limit");
+            connection.write(SmtpResponses.TOO_MANY_COMMANDS_421 + " [" + connection.getSession().getUID() + "]");
+            return false;
+        }
+
+        log.debug("Command rate limit exceeded for {}: {} commands/min (limit: {}), delaying {}ms",
+                clientIp, commandsPerMinute, maxCommandsPerMinute, delay);
+        SmtpMetrics.incrementDosTarpit();
+        Sleep.nap(delay);
         return true;
     }
 }

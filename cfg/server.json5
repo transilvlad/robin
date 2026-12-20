@@ -103,7 +103,8 @@
     // Share of maxTotalConnections or maximumPoolSize in percent at which this listener is under stress (default: 80, 0 to disable).
     stressThresholdPercent: 80,
 
-    // Tarpit delay in milliseconds for suspicious behavior (default: 1000, 0 to disable).
+    // Delay in milliseconds before serving each command over maxCommandsPerMinute (default: 1000).
+    // 0 closes a connection over the limit instead, as does a listener under stress.
     tarpitDelayMillis: 1000
   },
 
