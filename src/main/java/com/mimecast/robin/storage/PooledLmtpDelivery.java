@@ -193,7 +193,10 @@ public class PooledLmtpDelivery {
                 .anyMatch(reply -> !reply.isError() && reply.getResponseCode().startsWith("2"));
         boolean lastChunk = !copied.getBdat().isEmpty() && copied.getBdat().getLast().getPayload() != null
                 && copied.getBdat().getLast().getPayload().toUpperCase(java.util.Locale.ROOT).contains(" LAST");
-        if (copied.getTransactions().isEmpty() || admitted && copied.getData() == null && !lastChunk
+        // An envelope that ends with no final reply and no refusal, as when a reply never comes after
+        // MAIL was accepted, has an unknown outcome: without an error the queue takes it as delivered.
+        if (copied.getTransactions().isEmpty() || (admitted || copied.getErrors().isEmpty())
+                && copied.getData() == null && !lastChunk
                 && copied.getBdat().stream().noneMatch(Transaction::isError)) {
             copied.addTransaction("DATA", "DATA", "", true);
         }

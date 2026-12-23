@@ -151,6 +151,20 @@ class PooledLmtpDeliveryTest {
         assertEquals(List.of("pepper@example.com"), tx.getUndeliveredLmtpRecipients(source.getEnvelopes().getFirst().getRcpts()));
     }
 
+    @Test
+    void aReplyThatNeverComesAfterMailWasAcceptedIsUnknownNotSuccessfulDelivery() {
+        Session source = sessionWithEnvelope("first-rcpt-timeout");
+        TestPooledLmtpDelivery delivery = new TestPooledLmtpDelivery();
+        delivery.acceptedMailThrowAttempts = 1;
+
+        assertFalse(delivery.deliver(source, 1, 0));
+
+        var tx = source.getSessionTransactionList().getEnvelopes().getFirst();
+        assertFalse(tx.getErrors().isEmpty(), "The queue takes an envelope without errors as delivered");
+        assertTrue(tx.getData().isError());
+        assertEquals("", tx.getData().getResponse());
+    }
+
     private static Session sessionWithEnvelope(String uid) {
         Session session = new Session().setUID(uid);
         session.addEnvelope(new MessageEnvelope()
@@ -174,6 +188,7 @@ class PooledLmtpDeliveryTest {
         private int missingFinalAttempts;
         private int noTransactionAttempts;
         private int missingBdatLastAttempts;
+        private int acceptedMailThrowAttempts;
 
         private TestPooledLmtpDelivery withPool(LmtpConnectionPool pool) {
             this.pool = pool;
@@ -212,7 +227,12 @@ class PooledLmtpDeliveryTest {
                 return;
             }
             EnvelopeTransactionList envelopeTransactionList = new EnvelopeTransactionList();
-            if (partialThrowAttempts > 0) {
+            if (acceptedMailThrowAttempts > 0) {
+                acceptedMailThrowAttempts--;
+                envelopeTransactionList.addTransaction("MAIL", "MAIL FROM:<tony@example.com>", "250 Sender OK");
+                connection.getSession().getSessionTransactionList().addEnvelope(envelopeTransactionList);
+                throw new IOException("Read timed out");
+            } else if (partialThrowAttempts > 0) {
                 partialThrowAttempts--;
                 envelopeTransactionList.addTransaction("LMTP", "RCPT TO:<pepper@example.com>", "250 Delivered");
                 envelopeTransactionList.addTransaction("LMTP", "RCPT TO:<unknown@example.com>", "", true);
