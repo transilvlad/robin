@@ -7,6 +7,7 @@ import org.apache.commons.lang3.tuple.Pair;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,6 +36,27 @@ class DovecotLdaClientTest {
 
         assertEquals(1, relaySession.getSession().getSessionTransactionList().getEnvelopes().getLast().getRecipients().size());
         assertEquals(1, relaySession.getSession().getSessionTransactionList().getEnvelopes().getLast().getFailedRecipients().size());
+    }
+
+    @Test
+    void aRecipientWhoseDeliveryCannotBeStartedDoesNotTakeThePreviousRecipientsResult() {
+        RelaySession relaySession = new RelaySession(new Session());
+        relaySession.getSession().addEnvelope(new MessageEnvelope());
+        relaySession.getSession().getEnvelopes().getLast().addRcpt("tony@example.com");
+        relaySession.getSession().getEnvelopes().getLast().addRcpt("pepper@example.com");
+
+        new DovecotLdaClientMock(relaySession, Pair.of(0, "")) {
+            @Override
+            protected Pair<Integer, String> callDovecotLda(String recipient) throws IOException, InterruptedException {
+                if (recipient.equals("pepper@example.com")) {
+                    throw new IOException("Cannot run program");
+                }
+                return super.callDovecotLda(recipient);
+            }
+        }.send();
+
+        assertEquals(List.of("pepper@example.com"),
+                relaySession.getSession().getSessionTransactionList().getEnvelopes().getLast().getFailedRecipients());
     }
 
     @Test

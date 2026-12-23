@@ -128,6 +128,8 @@ public class DovecotLdaClient {
             if (relaySession.getSession().isInbound()) {
                 // Attempt per-recipient deliveries with retries.
                 for (String recipient : relaySession.getSession().getEnvelopes().getLast().getRcpts()) {
+                    // Each recipient has its own result: one whose delivery cannot be started has none.
+                    result = null;
                     for (int attempt = 1; attempt <= maxAttempts; attempt++) {
                         try {
                             if (attempt > 1 && retryDelay > 0) {
