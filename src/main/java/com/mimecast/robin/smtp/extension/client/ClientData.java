@@ -16,6 +16,7 @@ import java.io.*;
 import java.net.SocketException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.*;
 
 /**
@@ -85,7 +86,7 @@ public class ClientData extends ClientProcessor {
             log.debug("Sending email from MIME.");
 
             Path path = Files.createTempFile("robin-", ".eml");
-            try (Closeable ignored = () -> Files.delete(path)) {
+            try {
                 Magic.putTransactionMagic(messageID, connection.getSession()); // Put magic early for EmailBuilder use.
                 try (BufferedOutputStream outputStream = new BufferedOutputStream(new FileOutputStream(path.toFile()), FILE_BUFFER_SIZE)) {
                     new EmailBuilder(connection.getSession(), envelope)
@@ -95,7 +96,12 @@ public class ClientData extends ClientProcessor {
                             .writeTo(outputStream);
                 }
 
-                inputStream = new BufferedInputStream(new FileInputStream(path.toFile()), FILE_BUFFER_SIZE);
+                // The file goes when its stream closes; an open file cannot be deleted on every platform.
+                inputStream = new BufferedInputStream(Files.newInputStream(path, StandardOpenOption.DELETE_ON_CLOSE), FILE_BUFFER_SIZE);
+            } finally {
+                if (inputStream == null) {
+                    Files.deleteIfExists(path);
+                }
             }
 
         } else if (envelope.hasMaterializedFile()) {

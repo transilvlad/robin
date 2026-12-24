@@ -1,5 +1,6 @@
 package com.mimecast.robin.smtp.extension.client;
 
+import com.mimecast.robin.config.assertion.MimeConfig;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
@@ -17,6 +18,13 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.SocketException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -272,6 +280,55 @@ class ClientDataTest {
         assertEquals("<title>Lorem Ipsum</title>\r\n", connection.getLine(40));
         assertEquals("<br>Integer at finibus orci.\r\n", connection.getLine(51));
         assertEquals("--MCBoundary11505141140170031--\r\n", connection.getLine(66));    }
+
+    @Test
+    void processDataWithMime() throws IOException {
+        StringBuilder stringBuilder = new StringBuilder();
+        stringBuilder.append("354 Go\r\n");
+        stringBuilder.append("250 OK\r\n");
+        ConnectionMock connection = new ConnectionMock(stringBuilder);
+
+        String subject = "Robin wrote " + UUID.randomUUID();
+        MessageEnvelope envelope = new MessageEnvelope();
+        envelope.setMail("tony@example.com");
+        envelope.setRcpt("pepper@example.com");
+        envelope.setMime(new MimeConfig(Map.of(
+                "headers", List.of(List.of("Subject", subject)),
+                "parts", List.of(Map.of(
+                        "headers", List.of(List.of("Content-Type", "text/plain; charset=\"UTF-8\"")),
+                        "message", "Read this article!"
+                ))
+        )));
+        connection.getSession().addEnvelope(envelope);
+
+        EnvelopeTransactionList transactionList = new EnvelopeTransactionList();
+        transactionList.addTransaction("MAIL", "MAIL FROM:<tony@example.com>", "250 OK", false);
+        connection.getSession().getSessionTransactionList().addEnvelope(transactionList);
+
+        ClientData data = new ClientData();
+        boolean process = data.process(connection);
+
+        assertTrue(process);
+        assertTrue(connection.getOutput().contains("Subject: " + subject + "\r\n"));
+        assertTrue(connection.getOutput().contains("Read this article!\r\n"));
+        assertFalse(temporaryFileHolds(subject), "The file the message was built in should go once it is sent");
+    }
+
+    /**
+     * Whether a message file the client built still holds the given text.
+     */
+    private static boolean temporaryFileHolds(String text) throws IOException {
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(Path.of(System.getProperty("java.io.tmpdir")), "robin-[0-9]*.eml")) {
+            for (Path file : files) {
+                try {
+                    if (Files.readString(file, StandardCharsets.ISO_8859_1).contains(text)) return true;
+                } catch (IOException ignored) {
+                    // Another test's file, removed while this one looked.
+                }
+            }
+        }
+        return false;
+    }
 
     @Test
     void processBdat() throws IOException {
