@@ -189,6 +189,25 @@ class QueuePayloadCodecTest {
     }
 
     @Test
+    void aPayloadWrittenBeforeOwedRecipientsWereKeptOwesNone() throws Exception {
+        MessageEnvelope envelope = new MessageEnvelope().addRcpt("a@example.com");
+        RelaySession relaySession = new RelaySession(new Session().setUID("session-1").addEnvelope(envelope));
+        var owedRecipients = RelaySession.class.getDeclaredField("owedRecipients");
+        owedRecipients.setAccessible(true);
+        owedRecipients.set(relaySession, null); // As Java deserialization leaves a field its stream lacks.
+        var bytes = new ByteArrayOutputStream();
+        bytes.write(0);
+        try (var output = new ObjectOutputStream(bytes)) {
+            output.writeObject(relaySession);
+        }
+
+        RelaySession legacy = QueuePayloadCodec.deserialize(bytes.toByteArray());
+
+        assertEquals(List.of(), legacy.getOwedRecipients());
+        legacy.getRejection(legacy.getSession().getEnvelopes().getFirst(), "a@example.com");
+    }
+
+    @Test
     void owedNotificationsAreKeptOnlyWhenOwed() {
         RelaySession delivering = QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(
                 new RelaySession(new Session().setUID("delivering"))));

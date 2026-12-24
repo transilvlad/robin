@@ -141,6 +141,10 @@ final class QueuePayloadCodec {
         try (ObjectInputStream objectInput = new ObjectInputStream(input)) {
             objectInput.setObjectInputFilter(PAYLOAD_FILTER);
             Object payload = objectInput.readObject();
+            if (payload instanceof RelaySession relaySession && relaySession.getOwedRecipients() == null) {
+                // Written before owed recipients were kept, so the field has no value at all.
+                relaySession.owesNoNotifications();
+            }
             if (payload instanceof RelaySession relaySession && relaySession.getSession() != null) {
                 Session session = relaySession.getSession();
                 session.setAuth(false).setUsername("").setPassword("").setStartTls(false);
