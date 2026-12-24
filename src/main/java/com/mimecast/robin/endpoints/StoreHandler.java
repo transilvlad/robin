@@ -15,6 +15,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -522,7 +523,7 @@ public class StoreHandler implements ApiHandler {
     /**
      * Builds the store items of a JSON listing from the entries shown.
      */
-    private List<Map<String, Object>> buildStoreItems(List<Path> children, String relativePath) throws IOException {
+    static List<Map<String, Object>> buildStoreItems(List<Path> children, String relativePath) throws IOException {
         List<Map<String, Object>> items = new ArrayList<>();
         if (!relativePath.isEmpty()) {
             Path parent = Paths.get(relativePath).getParent();
@@ -547,7 +548,12 @@ public class StoreHandler implements ApiHandler {
                 item.put("type", "file");
                 item.put("name", name);
                 item.put("path", "/store/" + (relativePath.isEmpty() ? name : relativePath + "/" + name));
-                item.put("size", Files.size(child));
+                try {
+                    item.put("size", Files.size(child));
+                } catch (NoSuchFileException e) {
+                    // Moved or deleted since the folder was read, as a mail server does with a new message.
+                    continue;
+                }
                 items.add(item);
             }
         }

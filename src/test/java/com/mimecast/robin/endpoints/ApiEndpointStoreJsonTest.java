@@ -121,6 +121,20 @@ class ApiEndpointStoreJsonTest {
     }
 
     @Test
+    void aFileThatWentWhileTheFolderWasListedIsLeftOut() throws Exception {
+        Path kept = Files.createTempFile("store-listing", ".eml");
+        try {
+            var items = StoreHandler.buildStoreItems(
+                    List.of(kept, kept.resolveSibling("moved-to-cur.eml")), "");
+
+            assertEquals(1, items.size());
+            assertEquals(kept.getFileName().toString(), items.getFirst().get("name"));
+        } finally {
+            Files.deleteIfExists(kept);
+        }
+    }
+
+    @Test
     void testStoreEmlJson() throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/store/api-store-json-test/inbox/test.eml"))
