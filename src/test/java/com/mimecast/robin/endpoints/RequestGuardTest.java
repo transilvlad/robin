@@ -27,6 +27,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RequestGuardTest {
@@ -144,7 +145,9 @@ class RequestGuardTest {
 
     @Test
     void aHostHeaderOfOnlyACommaIsARequestWithoutAHost() throws Exception {
-        assertEquals(200, status("GET", "/client/queue/list", "Host: ,"));
+        // Later Java versions refuse such a header themselves, before the request is handled.
+        int status = status("GET", "/client/queue/list", "Host: ,");
+        assertTrue(status == 200 || status == 400, "status " + status);
     }
 
     @Test
