@@ -5,6 +5,7 @@ import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.function.LongSupplier;
 
 /**
  * Output stream wrapper that detects slow data transfer (slowloris attacks).
@@ -20,7 +21,8 @@ import java.io.OutputStream;
  *   <li>Absolute maximum timeout (total transfer duration)</li>
  * </ul>
  *
- * <p>Transfer rate is checked every 5 seconds after an initial 5-second grace period.
+ * <p>Transfer rate is checked every 5 seconds after an initial 5-second grace period, both
+ * counted from the first byte.
  *
  * @see ConnectionTracker
  */
@@ -31,7 +33,10 @@ public class SlowTransferOutputStream extends OutputStream {
     private final int minBytesPerSecond;
     private final int maxTimeoutSeconds;
     private final String clientIp;
+    private final LongSupplier clock;
     private final long startTime;
+    // When the first byte arrived, 0 before it.
+    private long firstByteTime = 0;
     private long bytesWritten = 0;
     private long lastCheckTime;
     private boolean slowTransferDetected = false;
@@ -45,11 +50,26 @@ public class SlowTransferOutputStream extends OutputStream {
      * @param clientIp          Client IP address for logging.
      */
     public SlowTransferOutputStream(OutputStream delegate, int minBytesPerSecond, int maxTimeoutSeconds, String clientIp) {
+        this(delegate, minBytesPerSecond, maxTimeoutSeconds, clientIp, System::currentTimeMillis);
+    }
+
+    /**
+     * Constructs a new SlowTransferOutputStream that reads the time from the given clock.
+     *
+     * @param delegate          The underlying output stream to wrap.
+     * @param minBytesPerSecond Minimum transfer rate in bytes per second (0 to disable).
+     * @param maxTimeoutSeconds Maximum total transfer time in seconds (0 to disable).
+     * @param clientIp          Client IP address for logging.
+     * @param clock             Gives the time in epoch milliseconds.
+     */
+    SlowTransferOutputStream(OutputStream delegate, int minBytesPerSecond, int maxTimeoutSeconds, String clientIp,
+                             LongSupplier clock) {
         this.delegate = delegate;
         this.minBytesPerSecond = minBytesPerSecond;
         this.maxTimeoutSeconds = maxTimeoutSeconds;
         this.clientIp = clientIp;
-        this.startTime = System.currentTimeMillis();
+        this.clock = clock;
+        this.startTime = clock.getAsLong();
         this.lastCheckTime = startTime;
     }
 
@@ -101,7 +121,7 @@ public class SlowTransferOutputStream extends OutputStream {
      * @throws IOException If slow transfer or timeout is detected.
      */
     private void checkTransferRate() throws IOException {
-        long currentTime = System.currentTimeMillis();
+        long currentTime = clock.getAsLong();
         long elapsedSeconds = (currentTime - startTime) / 1000;
 
         // Check absolute timeout.
@@ -112,14 +132,22 @@ public class SlowTransferOutputStream extends OutputStream {
             throw new IOException("Data transfer timeout exceeded");
         }
 
+        // The rate is measured from the first byte, so the time a client takes to start sending,
+        // which the read timeouts bound, is not held against it.
+        if (firstByteTime == 0) {
+            firstByteTime = currentTime;
+            lastCheckTime = currentTime;
+        }
+        long transferSeconds = (currentTime - firstByteTime) / 1000;
+
         // Check transfer rate every 5 seconds after initial grace period.
-        if (minBytesPerSecond > 0 && (currentTime - lastCheckTime) >= 5000 && elapsedSeconds >= 5) {
-            long expectedBytes = elapsedSeconds * minBytesPerSecond;
+        if (minBytesPerSecond > 0 && (currentTime - lastCheckTime) >= 5000 && transferSeconds >= 5) {
+            long expectedBytes = transferSeconds * minBytesPerSecond;
             if (bytesWritten < expectedBytes) {
                 slowTransferDetected = true;
-                double actualRate = (double) bytesWritten / elapsedSeconds;
+                double actualRate = (double) bytesWritten / transferSeconds;
                 log.warn("Slow transfer detected for {}: {} bytes in {}s ({} B/s, minimum: {} B/s)",
-                        clientIp, bytesWritten, elapsedSeconds, (int) actualRate, minBytesPerSecond);
+                        clientIp, bytesWritten, transferSeconds, (int) actualRate, minBytesPerSecond);
                 ConnectionTracker.recordBytesTransferred(clientIp, bytesWritten);
                 throw new IOException("Transfer rate too slow");
             }
@@ -151,7 +179,7 @@ public class SlowTransferOutputStream extends OutputStream {
      * @return Elapsed seconds.
      */
     public long getElapsedSeconds() {
-        return (System.currentTimeMillis() - startTime) / 1000;
+        return (clock.getAsLong() - startTime) / 1000;
     }
 }
 

@@ -459,7 +459,8 @@ The socket timeout restarts on every read, so one byte sent before each timeout 
 - Minimum bytes/second enforced (default 10 KB/s)
 - Absolute maximum timeout prevents indefinite hangs (default 300s); it is also a read deadline,
   so data trickled without ever ending a line is cut off too
-- Rate checked every 5 seconds after 5-second grace period
+- Rate checked every 5 seconds after 5-second grace period, both counted from the first byte of the
+  message or chunk: the time a client takes to start sending is bounded by the timeouts, not the rate
 - Each command line must arrive within `commandTimeoutSeconds` (default 300s) and no command is read
   once the connection is `sessionTimeoutSeconds` old (default 1800s)
 - A TLS handshake, on the secure port or after STARTTLS, must end within the same deadline as a command

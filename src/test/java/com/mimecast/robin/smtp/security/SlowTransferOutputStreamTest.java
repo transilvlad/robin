@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -376,6 +377,32 @@ class SlowTransferOutputStreamTest {
         stream.write("test".getBytes());
 
         assertEquals("test", new String(delegate.toByteArray()));
+    }
+
+    @Test
+    void theTimeAClientTakesToStartSendingIsNotHeldAgainstItsRate() throws IOException {
+        AtomicLong clock = new AtomicLong(1_000_000);
+        SlowTransferOutputStream stream = new SlowTransferOutputStream(delegate, 1000, 300, testIp, clock::get);
+
+        clock.addAndGet(60_000);
+        stream.write(new byte[100]);
+        clock.addAndGet(4_000);
+        stream.write(new byte[100]);
+
+        assertFalse(stream.isSlowTransferDetected());
+        clock.addAndGet(2_000);
+        assertThrows(IOException.class, () -> stream.write(new byte[100]), "300 bytes in the 6 seconds since the first");
+        assertTrue(stream.isSlowTransferDetected());
+    }
+
+    @Test
+    void theAbsoluteTimeoutCountsTheTimeBeforeTheFirstByte() {
+        AtomicLong clock = new AtomicLong(1_000_000);
+        SlowTransferOutputStream stream = new SlowTransferOutputStream(delegate, 1000, 300, testIp, clock::get);
+
+        clock.addAndGet(301_000);
+
+        assertThrows(IOException.class, () -> stream.write(new byte[100]));
     }
 }
 
