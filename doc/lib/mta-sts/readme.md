@@ -1,38 +1,21 @@
-MTA-STS
-=======
+# SMTP MTA Strict Transport Security (MTA-STS)
 
-Overview
---------
-<img align="right" width="200" height="200" src="../img/mta-sts.png">
-SMTP MTA Strict Transport Security
+<img align="right" width="200" height="200" src="../../img/mta-sts.png" alt="MTA-STS">
 
-This is a Java implementation of MTA-STS with support for TLSRPT record fetching.
+The Java library retrieves MTA-STS policies and TLS reporting (TLSRPT) records. Use it through the Robin CLI or integrate it into a Java application.
 
-The library does not provide a production ready trust manager or policy cache.
-A X509TrustManager implementation needs to be provided and should enable revocation checks.
-An abstract PolicyCache is provided to aid in integrating with your cloud cache. 
+## Best practices
 
-This project can be compiled into a runnable JAR.
-A CLI interface is implemented.
+For production, supply an `X509TrustManager` with revocation checks and a persistent policy cache. The abstract `PolicyCache` provides an integration point for your cache implementation.
 
-Best practices
---------------
-The following validations are off by default:
-- `Require HTTPS response Content-Type as text/plain.`
+Two strict checks are disabled by default for interoperability. Some policy servers omit the `text/plain` content type or return another value. The policy grammar also allows both LF and CRLF line endings.
 
-In practice, we see policies that will not have it or have a different value.
+## Usage
 
-- `Require policy line endings as CRLF.`
-
-While the policy states: `This resource contains the following CRLF-separated key/value pairs`
-but in the ABNF you see: `sts-policy-term          = LF / CRLF`
-
-Usage
------
 - [Library usage](lib.md)
 - [CLI usage](../../user/cli.md)
 
-- RFC Excerpts
-------------
+## RFC excerpts
+
 - [MTA-STS](mta-sts.md)
 - [TLSRPT](tlsrpt.md)

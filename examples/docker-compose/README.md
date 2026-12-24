@@ -1,5 +1,7 @@
 # Production-oriented Compose deployment
 
+For a new production installation, Robin Suite recommends Cyrus IMAP. Set `MAILBOX_BACKEND=cyrus` before initialisation. For existing mailboxes, review the [backend migration guide](../../doc/developer/suite-mailbox-backends.md) first.
+
 This example reuses `.suite/`, including its public Robin Admin release, external
 secrets, TLS, private management network, scanners and real mailbox delivery.
 It does not copy mail configuration or enable test features.

@@ -1,5 +1,7 @@
 # Ansible: new suite host
 
+For a new production installation, Robin Suite recommends Cyrus IMAP. Set `robin_suite_mailbox_backend: cyrus` before initialisation. For existing mailboxes, review the [backend migration guide](../../doc/developer/suite-mailbox-backends.md) first.
+
 An initial-install example for a dedicated Debian/Ubuntu x86-64 Linux Docker
 host. It reuses `.suite/` rather than maintaining a second set of mail templates.
 It deliberately refuses existing PostgreSQL data or suite containers; it is not

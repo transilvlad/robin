@@ -4,7 +4,7 @@ Monitoring Endpoints
 This document outlines the monitoring and service endpoints provided by the application.
 These endpoints are served by a lightweight HTTP server and provide insights into the application's performance and state.
 
-<img src="img/endpoint-service.jpg" alt="Service Endpoints Diagram" style="max-width: 1200px;"/>
+<img src="../img/endpoint-service.jpg" alt="Service Endpoints Diagram" style="max-width: 1200px;"/>
 
 Authentication
 --------------
@@ -341,7 +341,7 @@ When using Robin's `RobinMetricsEndpoint`, endpoints are reorganized into logica
 API Endpoint
 -------------
 
-<img src="img/endpoint-client.jpg" alt="API Endpoints Diagram" style="max-width: 1200px;"/>
+<img src="../img/endpoint-client.jpg" alt="API Endpoints Diagram" style="max-width: 1200px;"/>
 
 All API endpoints are available under the port configured in `server.json5` - `api` object.
 

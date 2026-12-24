@@ -1,107 +1,97 @@
-![Robin MTA Server and Tester](doc/img/robin.jpg)
+# Robin MTA
 
-By **Vlad Marian** *<transilvlad@gmail.com>*
+![Robin MTA — Mail server and SMTP tester](doc/splash.svg)
 
+Robin MTA receives, queues and delivers mail. Its test client lets you reproduce a delivery problem, check what reached the mailbox and turn the scenario into a repeatable test. Run the Java application on its own or use it as the mail transport in a self-hosted Robin Suite installation.
 
-Overview
---------
-Robin MTA Server and Tester is a development, debug and testing tool for MTA architects.
+## Choose a starting point
 
-However, as the name suggests it can also be used as a lightweight MTA server with Dovecot SASL AUTH and mailbox integration.
+| Goal | Start here |
+| --- | --- |
+| Host mail for your domains | Pair Robin MTA with Cyrus IMAP for a new production installation. Use Robin Admin to manage accounts, inspect queues and investigate delivery problems. |
+| Test a mail flow | Describe an SMTP, ESMTP or LMTP exchange in a [JSON5 case](doc/testing/case-smtp.md). Add [IMAP checks](doc/lib/imap.md) or [HTTP assertions](doc/testing/case-http.md) and run repeatable cases in CI. |
+| Connect an application | Configure [webhooks](doc/features/webhooks.md) for message processing or use the [server API](doc/features/endpoints.md) to integrate with existing services. |
 
-It is powered by a highly customizable SMTP client designed to emulate the behaviour of popular email clients.
+## Run the standalone application
 
-The lightweight server is ideal for a simple configurable catch server for testing or a fully fledged MTA using Dovecot mailboxes or web hooks.
-Provides Prometheus and Graphite metrics with Prometheus remote write built in plus a multitude or other handy endpoints.
-
-The testing support is done via JSON files called test cases.
-Cases are client configuration files ran as Junit tests leveraging CI/CD integrations.
-
-This project can be compiled into a runnable JAR or built into a Docker container as a stand alone MTA or combined with Dovecot.
-
-A CLI interface is implemented with support for client, server and MTA-STS client execution.
-Robin makes use of the single responsibility principle whenever possible providing stand-alone tools and libraries most notably an MTA-STS implementation.
-
-Use this to run end-to-end tests manually or in automation.
-This helps identify bugs early before leaving the development and staging environments.
-
-Or set up the MTA server and configure it with for your mailbox hosting, API infrastructure or bespoke needs.
-Best do both since Robin is both an MTA and MTA tester :)
-
-Contributions
--------------
-Contributions of any kind (bug fixes, new features...) are welcome!
-This is a development tool and as such it may not be perfect and may be lacking in some areas.
-
-Certain future functionalities are marked with TODO comments throughout the code.
-This however does not mean they will be given priority or ever be done.
-
-Any merge request made should align to existing coding style and naming convention.
-Before submitting a merge request please run a comprehensive code quality analysis (IntelliJ, SonarQube).
-
-Read more [here](contributing.md).
-
-
-Full Suite
-----------
-Complete email infrastructure with Dovecot, PostgreSQL, Redis, ClamAV, Rspamd, Roundcube, and Robin Admin:
+From the repository root, build with JDK 21 and Maven 3.9 or later. Running the JAR without arguments lists the available modes.
 
 ```bash
-cp .suite/.env.example .suite/.env   # replace demo secrets before use
-docker compose --project-directory .suite up -d
+mvn -B package
+java -jar target/robin-jar-with-dependencies.jar
 ```
 
-- **[Robin Full Suite](doc/developer/robin-suite.md)** - Architecture and deployment guide
-- **[Full Suite Testing](doc/testing/full-suite.md)** - Integration testing procedures
+Review the [server configuration](doc/user/server.md) before opening listeners. For a client test, substitute a [case file](doc/user/client.md) that targets your own test environment. Run each command separately.
 
+```bash
+java -jar target/robin-jar-with-dependencies.jar --server cfg/
+java -jar target/robin-jar-with-dependencies.jar --client --json path/to/test.json5
+```
 
-Disclosure
-----------
-This project makes use of sample password as needed for testing and demonstration purposes.
+## Run the full suite
 
-- notMyPassword - It's not my password. It can't be as password length and complexity not met.
-- 1234 - Sample used in some unit tests.
-- stark/potts/hogan - Another sample used in unit tests and documentation. (Tony Stark / Pepper Potts Easter egg)
-- avengers - Test keystore password that contains a single entry issued to Tony Stark. (Another Easter egg)
+The [suite guide](doc/developer/robin-suite.md) covers host requirements, DNS, TLS and service configuration. The stack includes Robin Admin, a mailbox backend, Roundcube, PostgreSQL, Redis, ClamAV and Rspamd. To add a scanning service, configure an [external scanner stage](doc/features/external-scanners.md) and choose how the MTA handles its results.
 
-**These passwords are not in use within production environments.**
+For an isolated demo on a fresh Linux host, copy the template once.
 
+```bash
+cp .suite/.env.example .suite/.env
+```
 
-Documentation
--------------
+Review all required values and set unique secrets and absolute host log paths in `.suite/.env`. Choose `MAILBOX_BACKEND=cyrus` before initialisation to try the recommended production backend. The template defaults to Dovecot. Existing mailboxes require a [planned migration](doc/developer/suite-mailbox-backends.md).
+
+```bash
+bash .suite/init-secrets.sh
+sudo bash .suite/init-suite.sh --demo
+docker compose --project-directory .suite up -d --build
+docker compose --project-directory .suite ps
+```
+
+Once the services are healthy, open [Robin Admin](https://localhost:3443) and [Roundcube](http://localhost:8888) on the host. Check the domain, mailbox and sender permissions for the primary address and any aliases, then [test delivery](doc/testing/full-suite.md). Keep demo credentials and certificates isolated. Restrict access to Robin Agent because the Docker socket gives it control of the host.
+
+For production, start with the [Compose](examples/docker-compose/README.md) or [Ansible](examples/ansible/README.md) deployment guide. Review [backup, recovery and upgrades](doc/developer/suite-operations.md) and complete the [local mail release checks](doc/testing/local-mail-release.md).
+
+## Documentation
+
 - [Documentation Index](doc/readme.md)
-- [Getting Started Guide](doc/user/getting-started.md) - Installation and quick start
+- [Getting Started Guide](doc/user/getting-started.md) - Client and server configuration
 - [CLI Reference](doc/user/cli.md)
 
-### Java SMTP/ESMTP/LMTP Client
+### Java SMTP, ESMTP and LMTP client
+
 - [Client usage](doc/user/client.md)
 
 ### Server
+
 - [Server configuration](doc/user/server.md)
 - [DoS Protection](doc/features/dos-protection.md) - Multi-layered defense against SMTP attacks (connection floods, slowloris, command floods).
 - [Queue Persistence](doc/features/queue.md) - Configurable queue backends (MapDB, MariaDB, PostgreSQL).
 - [HashiCorp Vault](doc/features/vault.md)
 - [SMTP webhooks](doc/features/webhooks.md)
-- [Endpoints](doc/features/endpoints.md) - JVM metrics implementation.
-- [Prometheus Remote Write](doc/features/prometheus.md) - Prometheus Remote Write implementation.
+- [Endpoints](doc/features/endpoints.md) - HTTP API and JVM metrics.
+- [Prometheus Remote Write](doc/features/prometheus.md) - Export metrics to a compatible backend.
 - [ClamAV Integration](doc/features/clamav.md) - ClamAV virus scanning integration.
 - [Rspamd Integration](doc/features/rspamd.md) - Rspamd spam/phishing detection integration.
 - [Email Analysis Bots](doc/features/bots.md) - Email and infrastructure analysis bots.
 
 ### Secrets
+
 - [Secrets, magic and Local Secrets File](doc/features/secrets.md)
 
-### Testing cases
+### Test cases
+
 - [E/SMTP Cases](doc/testing/case-smtp.md)
 - [HTTP/S Cases](doc/testing/case-http.md)
 - [Magic](doc/features/magic.md)
 - [MIME](doc/testing/mime.md)
 
-### Server Library
+### Server extensions
+
 - [Plugins](doc/developer/plugin-development.md)
 - [Flowchart](doc/developer/flowchart.md)
 
 ### Libraries
+
 - [MTA-STS](doc/lib/mta-sts/readme.md) - MTA-STS compliant MX resolver implementation (former MTA-STS library).
 - [Dovecot SASL](doc/lib/dovecot-sasl.md) - Dovecot SASL authentication implementation.
 - [IMAP helper](doc/lib/imap.md) - Lightweight Jakarta Mail IMAP client.
@@ -110,8 +100,10 @@ Documentation
 - [Received Header Builder](doc/lib/received-header.md) - RFC-compliant Received header builder for email tracing.
 - [HTTP Request Client](doc/lib/request.md) - Lightweight HTTP request client.
 
-### Miscellaneous
-- [Contributing](contributing.md)
-- [Code of conduct](code_of_conduct.md)
+## License
 
-_Robin is designed with single responsibility principle in mind and thus can provide reusable components for various tasks._
+Apache 2.0. See [LICENSE](LICENSE).
+
+## Contributing
+
+Robin MTA was created by **Vlad Marian**. See the [contribution guide](contributing.md) and [code of conduct](code_of_conduct.md) before submitting changes. Include a reproducible test case for mail flow issues and redact credentials and message content.
