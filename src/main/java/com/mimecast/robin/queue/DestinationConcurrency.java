@@ -426,19 +426,28 @@ final class DestinationConcurrency {
                             outcome.lastError());
                 }
             } else if (reply == Reply.ANSWERED) {
-                lastReply.put(key, now);
-                if (provider != null) {
-                    lastReply.put(provider, now);
-                }
-                if (failing.remove(key) != null) {
-                    log.info("Queue destination {} is responding again", key);
-                }
-                if (provider != null) {
-                    silent.remove(provider);
-                    if (failing.remove(provider) != null) {
-                        log.info("Mail provider {} is responding again", provider);
-                    }
-                }
+                answered(key, provider, now);
+            }
+        }
+    }
+
+    /**
+     * Records a reply from a destination, which ends its being tried by one delivery at a time.
+     *
+     * @param provider The destination's provider, or null when it has none or it is not known.
+     */
+    private void answered(String key, String provider, long now) {
+        lastReply.put(key, now);
+        if (provider != null) {
+            lastReply.put(provider, now);
+        }
+        if (failing.remove(key) != null) {
+            log.info("Queue destination {} is responding again", key);
+        }
+        if (provider != null) {
+            silent.remove(provider);
+            if (failing.remove(provider) != null) {
+                log.info("Mail provider {} is responding again", provider);
             }
         }
     }
@@ -492,10 +501,10 @@ final class DestinationConcurrency {
         if (answeredBy == null && outcome.type() == QueueMutationType.ACK) {
             answeredBy = new Server(relay.getSession().getFriendRdns(), relay.getSession().getFriendAddr());
         }
-        if (answeredBy == null || answeredBy.host() == null || answeredBy.host().isBlank()) {
+        String provider = providerOf(answeredBy);
+        if (provider == null) {
             return;
         }
-        String provider = "mx-provider:" + provider(answeredBy.host());
         if (answeredBy.address() != null && !answeredBy.address().isBlank()) {
             answering.put(answeredBy.address(), provider);
         }
@@ -504,6 +513,14 @@ final class DestinationConcurrency {
                 providers.put(destination, provider);
             }
         }
+    }
+
+    /**
+     * @return The provider a server that answered belongs to, or null when its host name is not known.
+     */
+    private static String providerOf(Server answeredBy) {
+        return answeredBy == null || answeredBy.host() == null || answeredBy.host().isBlank() ? null
+                : "mx-provider:" + provider(answeredBy.host());
     }
 
     /**
@@ -715,6 +732,8 @@ final class DestinationConcurrency {
         /**
          * Records that the delivery's server replied while the delivery runs, and which one, as
          * the session it listens to names the server it is trying.
+         * <p>A destination that was failing, or the provider of the server that replied, is tried by
+         * other deliveries again from now, not once this one has sent its message.
          */
         void replied(long now) {
             synchronized (DestinationConcurrency.this) {
@@ -723,6 +742,10 @@ final class DestinationConcurrency {
                         : new Server(null, null);
                 for (String group : groups) {
                     lastReply.merge(group, now, Math::max);
+                }
+                String provider = providerOf(answeredBy);
+                for (String destination : destinations) {
+                    answered(destination, destination.startsWith("mx-domain:") ? provider : null, now);
                 }
             }
         }

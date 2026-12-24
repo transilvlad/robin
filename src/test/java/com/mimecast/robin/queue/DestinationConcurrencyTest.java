@@ -227,6 +227,41 @@ class DestinationConcurrencyTest {
     }
 
     @Test
+    void aGreetingToTheDeliveryTryingAFailingDestinationEndsItsSuspensionBeforeTheDeliveryDoes() {
+        var limits = new DestinationConcurrency(0, 5);
+        var dead = item("mx", "dead.example");
+        deliver(limits, dead, "101 Connect timed out", 1000);
+        try (var probe = limits.tryAcquire(dead, 1001, 0).orElseThrow()) {
+            assertTrue(limits.suspension(dead, 1001, 0).isPresent(), "One delivery at a time tries it");
+            probe.listen(dead);
+
+            probe.replied(1002);
+
+            assertTrue(limits.suspension(dead, 1002, 0).isEmpty(), "Its server answers, however long the message takes");
+        }
+    }
+
+    @Test
+    void aGreetingFromAFailingProviderEndsTheSuspensionOfItsDomainsBeforeTheDeliveryDoes() {
+        var limits = new DestinationConcurrency(0, 5);
+        var a = hosted("a.example", "a-example.mail.protection.outlook.com");
+        var b = hosted("b.example", "b-example.mail.protection.outlook.com");
+        var c = hosted("c.example", "c-example.mail.protection.outlook.com");
+        deliver(limits, c, null, 1000);
+        deliver(limits, a, "101 Connection timed out", 1001);
+        deliver(limits, b, "101 Connection timed out", 1002);
+        try (var probe = limits.tryAcquire(a, 1003, 0).orElseThrow()) {
+            assertTrue(limits.suspension(c, 1003, 0).isPresent());
+            probe.listen(a);
+
+            probe.replied(1004);
+
+            assertFalse(limits.isFailing("mx-provider:outlook.com"));
+            assertTrue(limits.suspension(c, 1004, 0).isEmpty());
+        }
+    }
+
+    @Test
     void aSingleDeadServerAtAProviderFailsOnlyItsOwnDomain() {
         var limits = new DestinationConcurrency(0, 5);
         var dead = hosted("dead.example", "mail.dead-example.hosting.example.net", "203.0.113.1");
