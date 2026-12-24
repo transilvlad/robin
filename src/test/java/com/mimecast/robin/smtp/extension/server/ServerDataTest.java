@@ -196,7 +196,7 @@ class ServerDataTest {
 
             assertFalse(new ServerData().process(connection, new Verb("DATA")));
             // Refused before 354, so the client sends no message and the session goes on.
-            assertFalse(connection.getOutput().contains("354"), connection.getOutput());
+            assertFalse(connection.getOutput().contains(SmtpResponses.READY_WILLING_354), connection.getOutput());
             assertTrue(connection.getOutput().contains("451 4.3.2 Internal server error"));
             assertTrue(closed.get());
             assertFalse(saved.get());

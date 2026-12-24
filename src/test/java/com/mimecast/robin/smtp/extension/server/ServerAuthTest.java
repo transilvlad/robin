@@ -360,7 +360,7 @@ class ServerAuthTest {
                 new Verb("AUTH PLAIN " + plainPayload("tony@example.com", "stark"))));
 
         assertTrue(connection.getOutput().contains("454 4.7.0"), connection.getOutput());
-        assertFalse(connection.getOutput().contains("504"), connection.getOutput());
+        assertFalse(connection.getOutput().contains(SmtpResponses.UNRECOGNIZED_AUTH_504), connection.getOutput());
         assertEquals(454, connection.getLastSmtpStatus());
     }
 
