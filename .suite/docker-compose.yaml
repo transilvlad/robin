@@ -31,7 +31,8 @@ services:
   # PostgreSQL database for Robin, mailbox and Roundcube storage.
   suite-postgres:
     restart: unless-stopped
-    image: postgres:latest
+    # A fixed major version: a later one keeps its data in another directory of the volume.
+    image: ${POSTGRES_IMAGE:-postgres:18}
     container_name: suite-postgres
     command:
       - "postgres"

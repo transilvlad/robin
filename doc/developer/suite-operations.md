@@ -723,6 +723,12 @@ connections per IP of its own nodes only, so an IP may hold up to
 the nodes of a cluster without a long pause between them. `maxTotalConnections`
 now limits each node, no longer the cluster.
 
+The demo profile's PostgreSQL now runs `postgres:18` unless `POSTGRES_IMAGE`
+names another image, where it ran `postgres:latest`. A later major version keeps
+its data in another directory of the volume, so a pull across a major release
+started the suite on an empty database. A demo whose database a later major
+version already created must set `POSTGRES_IMAGE` to that version in `.env`.
+
 Rollback is not just changing an image tag after schema migrations. If the new
 release mutated state, stop it and recover the coherent pre-upgrade snapshot
 onto a fresh target. Account for mail accepted since that snapshot: restoring

@@ -125,6 +125,12 @@ class ComposeModelTest(unittest.TestCase):
                     production_model(fixture, overrides=values, postgres_tls=True)
                 self.assertIn(name, refused.exception.stderr)
 
+    def test_demo_postgres_runs_the_major_version_the_replica_overlay_builds_on(self):
+        # A later major version keeps its data elsewhere in the volume, and would start empty.
+        with DockerFixture() as fixture:
+            model = production_model(fixture, production=False, overrides={"POSTGRES_IMAGE": ""})
+            self.assertEqual("postgres:18", model["services"]["suite-postgres"]["image"])
+
     def test_postgres_replica_overlay_supports_demo_and_production_with_both_backends(self):
         for production in (False, True):
             for backend in ("dovecot", "cyrus"):
