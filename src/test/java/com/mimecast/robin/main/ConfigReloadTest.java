@@ -3,6 +3,8 @@ package com.mimecast.robin.main;
 import com.mimecast.robin.config.ConfigLoader;
 import com.mimecast.robin.config.ConfigSourceFingerprint;
 import com.mimecast.robin.config.store.ConfigStoreSyncManager;
+import com.mimecast.robin.smtp.security.BlocklistMatcher;
+import com.mimecast.robin.smtp.security.WhitelistMatcher;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -198,6 +200,24 @@ class ConfigReloadTest {
                 "The entries of a list not used are not checked");
         Files.writeString(directory.resolve(list + ".json5"), "{enabled:true,entries:[' 10.0.0.0/24 ','2001:db8::1']}");
         assertDoesNotThrow(() -> Config.initServer(directory.resolve("server.json5").toString()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"blocklist", "whitelist"})
+    void aListOfAddressesEndingInACommaIsReadWithoutAnEmptyEntry(String list) throws Exception {
+        Files.writeString(directory.resolve(list + ".json5"), "{enabled:true,entries:['10.0.0.0/24', ' ',]}");
+        Files.writeString(directory.resolve("server.json5"),
+                "{hostname:'lists.test',submissionConfig:{proxyProtocolTrusted:['192.0.2.0/24',]}}");
+
+        assertDoesNotThrow(() -> Config.initServer(directory.resolve("server.json5").toString()));
+
+        assertEquals(1, Config.getServer().getSubmissionConfig().getProxyProtocolTrusted().size());
+        assertTrue(list.equals("blocklist")
+                ? BlocklistMatcher.isBlocked("10.0.0.9", Config.getServer().getBlocklistConfig())
+                : WhitelistMatcher.isWhitelisted("10.0.0.9", Config.getServer().getWhitelistConfig()));
+        assertFalse(list.equals("blocklist")
+                ? BlocklistMatcher.isBlocked("192.0.2.9", Config.getServer().getBlocklistConfig())
+                : WhitelistMatcher.isWhitelisted("192.0.2.9", Config.getServer().getWhitelistConfig()));
     }
 
     @Test

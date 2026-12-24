@@ -6,6 +6,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.net.InetAddress;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -92,6 +93,31 @@ public class WhitelistMatcher {
                 throw new IllegalArgumentException("CIDR prefix length out of range: " + entry);
             }
             return new Block(network, prefixLength);
+        }
+
+        /**
+         * Parses the entries of a configured list.
+         *
+         * @param entries The configured entries.
+         * @return The blocks of the entries that are not empty.
+         * @throws IllegalArgumentException If an entry is not an IP address or CIDR block.
+         */
+        public static List<Block> parseAll(List<?> entries) {
+            List<Block> blocks = new ArrayList<>(entries.size());
+            for (Object entry : entries) {
+                if (!isEmpty(entry)) {
+                    blocks.add(parse(String.valueOf(entry)));
+                }
+            }
+            return blocks;
+        }
+
+        /**
+         * @param entry A configured entry.
+         * @return True if the entry holds nothing, as a comma after the last entry of a list leaves.
+         */
+        static boolean isEmpty(Object entry) {
+            return entry == null || String.valueOf(entry).isBlank();
         }
 
         /**

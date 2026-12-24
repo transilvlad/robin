@@ -77,6 +77,9 @@ public final class IpBlockList {
         if (current.source() != entries) {
             List<Entry> blocks = new ArrayList<>(entries.size());
             for (Object entry : entries) {
+                if (WhitelistMatcher.Block.isEmpty(entry)) {
+                    continue;
+                }
                 String value = String.valueOf(entry).trim();
                 try {
                     blocks.add(new Entry(value, WhitelistMatcher.Block.parse(value)));

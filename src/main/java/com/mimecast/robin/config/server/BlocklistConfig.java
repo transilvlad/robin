@@ -54,12 +54,10 @@ public class BlocklistConfig {
      */
     public void validate() {
         if (!isEnabled()) return;
-        for (Object entry : getEntries()) {
-            try {
-                WhitelistMatcher.Block.parse(String.valueOf(entry));
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("entries: " + e.getMessage(), e);
-            }
+        try {
+            WhitelistMatcher.Block.parseAll(getEntries());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("entries: " + e.getMessage(), e);
         }
     }
 }

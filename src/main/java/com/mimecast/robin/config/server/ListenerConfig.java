@@ -4,7 +4,6 @@ import com.mimecast.robin.config.ConfigFoundation;
 import com.mimecast.robin.smtp.security.WhitelistMatcher;
 import org.apache.commons.lang3.StringUtils;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -53,16 +52,11 @@ public class ListenerConfig extends ConfigFoundation {
      * @throws IllegalArgumentException If an entry is not an IP address or CIDR block.
      */
     public List<WhitelistMatcher.Block> getProxyProtocolTrusted() {
-        List<?> entries = getListProperty("proxyProtocolTrusted", List.of());
-        List<WhitelistMatcher.Block> trusted = new ArrayList<>();
-        for (Object entry : entries) {
-            try {
-                trusted.add(WhitelistMatcher.Block.parse(String.valueOf(entry)));
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("proxyProtocolTrusted: " + e.getMessage(), e);
-            }
+        try {
+            return WhitelistMatcher.Block.parseAll(getListProperty("proxyProtocolTrusted", List.of()));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("proxyProtocolTrusted: " + e.getMessage(), e);
         }
-        return trusted;
     }
 
     /**
