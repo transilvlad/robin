@@ -83,11 +83,14 @@ public class WhitelistMatcher {
             if (parts.length == 1) {
                 return new Block(network, network.length * 8);
             }
-            int prefixLength;
-            try {
-                prefixLength = Integer.parseInt(parts[1]);
-            } catch (NumberFormatException e) {
-                throw new IllegalArgumentException("Not an IP address or CIDR block: " + entry, e);
+            // Digits only: a sign is a typing mistake, not to be read as a wider block.
+            if (!parts[1].matches("\\d{1,3}")) {
+                throw new IllegalArgumentException("Not an IP address or CIDR block: " + entry);
+            }
+            int prefixLength = Integer.parseInt(parts[1]);
+            if (parts[0].contains(":") && network.length == 4) {
+                // An IPv4-mapped address is matched as the IPv4 address it maps, its prefix counted from there.
+                prefixLength -= 96;
             }
             if (prefixLength < 0 || prefixLength > network.length * 8) {
                 throw new IllegalArgumentException("CIDR prefix length out of range: " + entry);

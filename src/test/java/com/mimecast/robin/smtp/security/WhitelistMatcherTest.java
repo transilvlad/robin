@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -114,6 +115,16 @@ class WhitelistMatcherTest {
 
         WhitelistConfig config = new WhitelistConfig(map);
         assertFalse(WhitelistMatcher.isWhitelisted("invalid-ip", config), "Invalid IP should not be whitelisted");
+    }
+
+    @Test
+    void aPrefixLengthIsDigitsAndThatOfAMappedAddressCountsFromItsIPv4Part() throws Exception {
+        for (String entry : List.of("10.0.0.0/-0", "10.0.0.0/+8", "::ffff:10.1.2.3/8", "::ffff:10.1.2.3/95")) {
+            assertThrows(IllegalArgumentException.class, () -> WhitelistMatcher.Block.parse(entry), entry);
+        }
+        WhitelistMatcher.Block mapped = WhitelistMatcher.Block.parse("::ffff:10.1.2.3/104");
+        assertTrue(mapped.contains(java.net.InetAddress.getByName("10.200.0.1")));
+        assertFalse(mapped.contains(java.net.InetAddress.getByName("11.0.0.1")));
     }
 
     @Test
