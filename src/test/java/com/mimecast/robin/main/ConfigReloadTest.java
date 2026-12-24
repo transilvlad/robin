@@ -220,6 +220,28 @@ class ConfigReloadTest {
                 : WhitelistMatcher.isWhitelisted("192.0.2.9", Config.getServer().getWhitelistConfig()));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "blocklist | {enabled:true,entries:'10.0.0.0/24'} | entries must be a list: 10.0.0.0/24",
+            "whitelist | {enabled:true,entries:'10.0.0.0/24'} | entries must be a list: 10.0.0.0/24",
+            "blocklist | {enabled:'yes',entries:[]} | enabled must be true or false: yes",
+            "whitelist | {enabled:'yes',entries:[]} | enabled must be true or false: yes"})
+    void aBlocklistOrWhitelistSettingOfTheWrongTypeRefusesStartupAndTheReload(String list, String content, String message)
+            throws Exception {
+        var originalServer = Config.getServer();
+        Files.writeString(directory.resolve(list + ".json5"), content);
+
+        assertThrows(IllegalStateException.class, Config::triggerReload);
+        assertSame(originalServer, Config.getServer());
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> Config.initServer(directory.resolve("server.json5").toString()));
+        assertEquals(list + ".json5: " + message, error.getMessage());
+
+        Files.writeString(directory.resolve(list + ".json5"), "{enabled:null,entries:null}");
+        assertDoesNotThrow(() -> Config.initServer(directory.resolve("server.json5").toString()),
+                "A setting left without a value is one left out");
+    }
+
     @Test
     void aQueueRedisSettingOutOfBoundsRefusesStartup() throws Exception {
         Files.writeString(directory.resolve("queue.json5"), "{queueRedis:{enabled:true,timeoutMillis:10}}");

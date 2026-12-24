@@ -27,9 +27,14 @@ public class BlocklistConfig {
      * Check if connection blocking is enabled.
      *
      * @return true if connection blocking is enabled, false otherwise.
+     * @throws IllegalArgumentException Enabled flag is not a boolean.
      */
     public boolean isEnabled() {
-        return map.containsKey("enabled") && (Boolean) map.get("enabled");
+        Object enabled = map.get("enabled");
+        if (enabled != null && !(enabled instanceof Boolean)) {
+            throw new IllegalArgumentException("enabled must be true or false: " + enabled);
+        }
+        return Boolean.TRUE.equals(enabled);
     }
 
     /**
@@ -37,25 +42,28 @@ public class BlocklistConfig {
      * Supports both IPv4 and IPv6 addresses and CIDR notation.
      *
      * @return List of IP addresses/CIDR blocks to block.
+     * @throws IllegalArgumentException Entries are not a list.
      */
     @SuppressWarnings("unchecked")
     public List<String> getEntries() {
-        if (map.containsKey("entries")) {
-            return (List<String>) map.get("entries");
+        Object entries = map.get("entries");
+        if (entries != null && !(entries instanceof List)) {
+            throw new IllegalArgumentException("entries must be a list: " + entries);
         }
-        return Collections.emptyList();
+        return entries != null ? (List<String>) entries : Collections.emptyList();
     }
 
     /**
      * Validates the entries of an enabled list, so that one that would match no client stops
      * startup or a reload instead of being left out.
      *
-     * @throws IllegalArgumentException If an entry is not an IP address or CIDR block.
+     * @throws IllegalArgumentException If an entry is not an IP address or CIDR block, or a setting is of the wrong type.
      */
     public void validate() {
         if (!isEnabled()) return;
+        List<String> entries = getEntries();
         try {
-            WhitelistMatcher.Block.parseAll(getEntries());
+            WhitelistMatcher.Block.parseAll(entries);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("entries: " + e.getMessage(), e);
         }
