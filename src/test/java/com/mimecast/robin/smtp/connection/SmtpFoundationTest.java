@@ -15,11 +15,13 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.concurrent.ScheduledFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SmtpFoundationTest {
@@ -189,6 +191,29 @@ class SmtpFoundationTest {
             sender.join();
             refuser.join();
             assertTrue(connection.isRefused());
+        }
+    }
+
+    @Test
+    void aWriteThePeerDoesNotTakeIsCutOffAtTheSocketTimeout() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             Socket client = new Socket()) {
+            // Small buffers, so the replies the peer does not read soon fill them.
+            client.setReceiveBufferSize(1024);
+            client.connect(listener.getLocalSocketAddress());
+            try (Socket accepted = listener.accept()) {
+                accepted.setSendBufferSize(1024);
+                Connection connection = new Connection(accepted);
+                connection.setTimeout(1000);
+                String reply = "250 " + "x".repeat(8192);
+
+                assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(IOException.class, () -> {
+                    for (int i = 0; i < 10_000; i++) {
+                        connection.write(reply);
+                    }
+                }));
+                assertTrue(connection.isClosed());
+            }
         }
     }
 

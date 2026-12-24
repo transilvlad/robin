@@ -476,6 +476,8 @@ The socket timeout restarts on every read, so one byte sent before each timeout 
   `timeout`, logged as a line not read while the server is under stress, and counted in `robin.dos.stresstimeout`
 - A read still waiting a second past its deadline or stress timeout has its connection closed without a reply,
   so a client that sends nothing, or a TLS record a byte at a time, is cut off as well
+- A reply the client does not take within the socket timeout closes the connection, so a client that sends
+  commands and reads nothing does not hold a worker
 - Deadline breaches reply `421 4.4.2 Timeout` and close the connection at once. Only reads from the client
   count: a timeout talking to storage, a scanner or a proxy is handled as that failure, not as a client timeout
 - A slow transfer is refused with `451` and closed after reading and dropping what the client still

@@ -654,14 +654,31 @@ public abstract class SmtpFoundation {
      */
     @SuppressWarnings("java:S2629") // Info should always be enabled.
     protected void write(byte[] bytes, boolean secret) throws IOException {
+        ScheduledFuture<?> watchdog = null;
         try {
+            watchdog = watchWrite();
             out.write(bytes);
             out.flush();
             log.info(LOG_WRITE, secret ? MASK : mask(new String(bytes).trim()));
         } catch (IOException e) {
             log.info("Error writing: {}", e.getMessage());
             throw e;
+        } finally {
+            cancel(watchdog);
         }
+    }
+
+    /**
+     * Closes the connection if the peer does not take the command or reply about to be written
+     * within the socket timeout, as a write has no timeout and waits on a peer that reads nothing.
+     *
+     * @return Future to cancel once the write ends, null if the socket has no timeout.
+     * @throws IOException Unable to read the socket timeout.
+     */
+    private ScheduledFuture<?> watchWrite() throws IOException {
+        int timeout = socket != null && !socket.isClosed() ? socket.getSoTimeout() : 0;
+        return timeout > 0 ? closeAt(System.currentTimeMillis() + timeout,
+                () -> "Peer did not take a write within " + timeout + " ms, closing its connection") : null;
     }
 
     /**
