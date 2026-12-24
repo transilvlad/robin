@@ -36,6 +36,8 @@ Magic eml
 
 Email (.eml) files may contain these magic variables.
 Use these to program your emails to autocomplete information.
+They are replaced only in the messages of a case as the client sends them.
+A message the server received is relayed and delivered as it is, whatever it contains.
 
 - `{$DATE}` - RFC compliant current date.
 - `{$YYMD}` - YYYYMMDD date.

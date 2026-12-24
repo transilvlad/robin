@@ -156,6 +156,7 @@ public class ConfigMapper {
     private void addEnvelope(Session session, EnvelopeConfig envelopeConfig, CaseConfig caseConfig) {
         // Message object.
         MessageEnvelope envelope = new MessageEnvelope()
+                .setMagicContent(true)
                 .setAssertions(envelopeConfig.getAssertions());
 
         // Set MAIL FROM and RCPT TO.

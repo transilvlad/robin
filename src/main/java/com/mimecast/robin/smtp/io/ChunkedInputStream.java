@@ -12,7 +12,7 @@ import java.util.Arrays;
  * Input stream with data chunking capabilities for SMTP CHUNKING extension.
  *
  * <p>This wraps an input stream and provides chunked writes.
- * <p>By extending MagicInputStream it also provides magic variable replacement.
+ * <p>By extending MagicInputStream it also provides magic variable replacement, for an envelope with magic content.
  * <p>The chunking is configured by provided MessageEnvelope.
  */
 @SuppressWarnings("squid:MaximumInheritanceDepth")
@@ -47,7 +47,7 @@ public class ChunkedInputStream extends MagicInputStream {
      */
     public ChunkedInputStream(InputStream in, MessageEnvelope envelope) {
         this(in);
-        this.envelope = envelope;
+        this.envelope = envelope.isMagicContent() ? envelope : null;
         if (envelope.getChunkSize() > 128) {
             chunkSize = envelope.getChunkSize();
         }

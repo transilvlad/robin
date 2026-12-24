@@ -48,6 +48,7 @@ class ConfigMapperTest {
         assertEquals("tony@example.com", envelopes.get(0).getMail());
         assertEquals("pepper@example.com", envelopes.get(0).getRcpts().get(0));
         assertEquals("happy@example.com", envelopes.get(0).getRcpts().get(1));
+        assertTrue(envelopes.get(0).isMagicContent());
 
         assertEquals("tony@example.com", envelopes.get(1).getMail());
         assertEquals("pepper@example.com", envelopes.get(1).getRcpts().get(0));

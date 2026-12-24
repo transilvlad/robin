@@ -281,6 +281,31 @@ class ClientDataTest {
         assertEquals("<br>Integer at finibus orci.\r\n", connection.getLine(51));
         assertEquals("--MCBoundary11505141140170031--\r\n", connection.getLine(66));    }
 
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void magicInAMessageIsReplacedOnlyForAnEnvelopeWithMagicContent(boolean bdat, boolean magicContent) throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder(bdat ? "250 OK\r\n" : "354 Go\r\n250 OK\r\n"));
+        connection.getSession().setEhloBdat(bdat);
+
+        String line = "From {$mailfrom} with {$randch5}\r\n";
+        MessageEnvelope envelope = new MessageEnvelope()
+                .setMail("tony@example.com")
+                .setMagicContent(magicContent)
+                .setStream(new ByteArrayInputStream(("Subject: Received\r\n\r\n" + line).getBytes()));
+        if (bdat) {
+            envelope.setChunkSize(512);
+        }
+        connection.getSession().addEnvelope(envelope);
+
+        EnvelopeTransactionList transactionList = new EnvelopeTransactionList();
+        transactionList.addTransaction("MAIL", "MAIL FROM:<tony@example.com>", "250 OK", false);
+        connection.getSession().getSessionTransactionList().addEnvelope(transactionList);
+
+        assertTrue(new ClientData().process(connection));
+        assertEquals(!magicContent, connection.getOutput().contains(line));
+        assertEquals(magicContent, connection.getOutput().contains("From tony@example.com with "));
+    }
+
     @Test
     void processDataWithMime() throws IOException {
         StringBuilder stringBuilder = new StringBuilder();
@@ -417,7 +442,7 @@ class ClientDataTest {
         ConnectionMock connection = new ConnectionMock(stringBuilder);
         connection.getSession().setEhloBdat(true);
 
-        MessageEnvelope envelope = new MessageEnvelope();
+        MessageEnvelope envelope = new MessageEnvelope().setMagicContent(true);
         if (stream) {
             envelope.setFile("src/test/resources/mime/lipsum.eml");
         } else {

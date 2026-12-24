@@ -100,7 +100,7 @@ class ChunkedInputStreamTest {
     }
 
     private MessageEnvelope getEnvelope() {
-        MessageEnvelope envelope = new MessageEnvelope();
+        MessageEnvelope envelope = new MessageEnvelope().setMagicContent(true);
         envelope.setFile("src/test/resources/mime/lipsum.eml");
         envelope.setChunkBdat(true);
         return envelope;

@@ -41,6 +41,7 @@ public class MessageEnvelope implements Serializable, Cloneable {
     private Map<String, List<String>> params = new HashMap<>();
     private Map<String, String> headers = new HashMap<>();
     private boolean prependHeaders = false;
+    private boolean magicContent = false;
 
     // Blackholed status - true if email should be accepted but not saved.
     private boolean blackholed = false;
@@ -435,6 +436,28 @@ public class MessageEnvelope implements Serializable, Cloneable {
      */
     public MessageEnvelope setPrependHeaders(boolean prependHeaders) {
         this.prependHeaders = prependHeaders;
+        return this;
+    }
+
+    /**
+     * Is magic content.
+     * <p>Magic variables in the message are replaced as it is sent, as for the message of a case.
+     * A received message is sent as it is.
+     *
+     * @return Boolean.
+     */
+    public boolean isMagicContent() {
+        return magicContent;
+    }
+
+    /**
+     * Sets magic content.
+     *
+     * @param magicContent Boolean.
+     * @return Self.
+     */
+    public MessageEnvelope setMagicContent(boolean magicContent) {
+        this.magicContent = magicContent;
         return this;
     }
 

@@ -6,6 +6,7 @@ import com.mimecast.robin.mime.EmailBuilder;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.io.ChunkedInputStream;
+import com.mimecast.robin.smtp.io.LineInputStream;
 import com.mimecast.robin.smtp.io.MagicInputStream;
 import com.mimecast.robin.smtp.transaction.EnvelopeTransactionList;
 import com.mimecast.robin.util.Magic;
@@ -167,7 +168,8 @@ public class ClientData extends ClientProcessor {
 
             try {
                 connection.stream(
-                        new MagicInputStream(inputStream, envelope),
+                        envelope.isMagicContent() ? new MagicInputStream(inputStream, envelope)
+                                : new LineInputStream(inputStream, FILE_BUFFER_SIZE),
                         envelope.getSlowBytes(),
                         envelope.getSlowWait()
                 );
