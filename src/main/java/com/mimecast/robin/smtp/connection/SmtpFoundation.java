@@ -911,7 +911,9 @@ public abstract class SmtpFoundation {
         AtomicBoolean closing = new AtomicBoolean();
         return DEADLINES.scheduleWithFixedDelay(() -> {
             if (due.getAsBoolean() && closing.compareAndSet(false, true)) {
-                log.warn(reason.get());
+                // This thread has none of the log context that names the session and its peer.
+                log.warn("{} (peer={} session={})", reason.get(),
+                        socket != null ? socket.getRemoteSocketAddress() : null, getUid());
                 Thread.ofVirtual().start(() -> {
                     try {
                         closeTransport();

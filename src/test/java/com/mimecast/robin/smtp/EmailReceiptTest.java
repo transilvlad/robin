@@ -735,8 +735,9 @@ class EmailReceiptTest {
     void startTlsHandshakeEndsAtTheReadDeadline() throws Throwable {
         withTestKeystore(() -> {
             try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
-                 Socket ignored = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
-                 Socket accepted = listener.accept()) {
+                 Socket silent = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
+                 Socket accepted = listener.accept();
+                 LogCapture logs = new LogCapture(SmtpFoundation.class).anyThread()) {
                 Connection connection = new Connection(accepted);
                 long started = System.currentTimeMillis();
                 connection.setReadDeadline(started + 1000);
@@ -744,6 +745,10 @@ class EmailReceiptTest {
                 assertThrows(SmtpException.class, () -> new ServerStartTls().process(connection, new Verb("STARTTLS")));
                 assertHandshakeEndedAtTheDeadline(started);
                 assertTrue(connection.isClosed());
+                // Logged on the deadline thread, which has none of the session's log context.
+                assertTrue(logs.getLog().contains("TLS handshake reached its read deadline, closing its connection"
+                        + " (peer=" + silent.getLocalSocketAddress() + " session=" + connection.getSession().getUID() + ")"),
+                        logs.getLog());
             }
         });
     }
