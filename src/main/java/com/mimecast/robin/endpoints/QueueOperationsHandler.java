@@ -131,7 +131,8 @@ public class QueueOperationsHandler {
      * Handles <b>POST /client/queue/delete</b> requests.
      *
      * <p>Deletes queue items by UID or UIDs, with the message files this node holds for them.
-     * Items a worker is delivering are listed under "notReady" and left alone.
+     * Items a worker is delivering are listed under "notReady" and left alone, as are, under
+     * "unreadable", items the queue cannot delete without reading their payload, which it cannot.
      * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings), see
      * {@link #readTargetUIDs}.
      */
@@ -150,36 +151,39 @@ public class QueueOperationsHandler {
 
             int deletedCount = 0;
             List<String> notReady = new ArrayList<>();
+            List<String> unreadable = new ArrayList<>();
             long now = Instant.now().getEpochSecond();
             for (String uid : targetUIDs) {
                 QueueItem<RelaySession> item;
                 try {
                     item = queue.getByUID(uid);
-                    if (item == null) {
-                        continue;
-                    }
                 } catch (QueuePayloadException e) {
                     item = null; // Deleted all the same, without knowing its files.
                 }
-                if (queue.deleteUnlessClaimed(uid, now)) {
-                    deletedCount++;
-                    if (item != null) {
-                        // The files this node holds; rows other nodes own keep their files on those nodes.
-                        QueueFiles.deletePersistedFiles(item.getPayload());
-                    } else {
-                        log.warn("Deleted queue item {} whose payload cannot be read, so its message files are not known; "
-                                + "the queue file sweep, when enabled, removes them", uid);
+                try {
+                    if (queue.deleteUnlessClaimed(uid, now)) {
+                        deletedCount++;
+                        if (item != null) {
+                            // The files this node holds; rows other nodes own keep their files on those nodes.
+                            QueueFiles.deletePersistedFiles(item.getPayload());
+                        } else {
+                            log.warn("Deleted queue item {} whose payload cannot be read, so its message files are not known; "
+                                    + "the queue file sweep, when enabled, removes them", uid);
+                        }
+                    } else if (!queue.existingUIDs(List.of(uid)).isEmpty()) {
+                        notReady.add(uid);
                     }
-                } else if (!queue.existingUIDs(List.of(uid)).isEmpty()) {
-                    notReady.add(uid);
+                } catch (QueuePayloadException e) {
+                    unreadable.add(uid);
                 }
             }
-            log.info("Deleted {} queue items, notReady={}", deletedCount, notReady);
+            log.info("Deleted {} queue items, notReady={}, unreadable={}", deletedCount, notReady, unreadable);
 
             Map<String, Object> response = new HashMap<>();
             response.put("status", "OK");
             response.put("deletedCount", deletedCount);
             response.put("notReady", notReady);
+            response.put("unreadable", unreadable);
             response.put("queueSize", queue.size());
 
             String json = gson.toJson(response);
@@ -193,7 +197,8 @@ public class QueueOperationsHandler {
      * Handles <b>POST /client/queue/retry</b> requests.
      *
      * <p>Retries queue items by UID or UIDs by making them immediately ready again. Dead items are
-     * revived. Items a worker is delivering, and missing items, are listed under "notReady".
+     * revived. Items a worker is delivering, and missing items, are listed under "notReady"; items
+     * whose payload cannot be read under "unreadable".
      * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings), see
      * {@link #readTargetUIDs}.
      */
@@ -212,20 +217,26 @@ public class QueueOperationsHandler {
 
             int retriedCount = 0;
             List<String> notReady = new ArrayList<>();
+            List<String> unreadable = new ArrayList<>();
             for (String uid : targetUIDs) {
-                if (queue.retryNow(uid)) {
-                    retriedCount++;
-                } else {
-                    notReady.add(uid);
+                try {
+                    if (queue.retryNow(uid)) {
+                        retriedCount++;
+                    } else {
+                        notReady.add(uid);
+                    }
+                } catch (QueuePayloadException e) {
+                    unreadable.add(uid);
                 }
             }
 
-            log.info("Retried {} queue items, notReady={}", retriedCount, notReady);
+            log.info("Retried {} queue items, notReady={}, unreadable={}", retriedCount, notReady, unreadable);
 
             Map<String, Object> response = new HashMap<>();
             response.put("status", "OK");
             response.put("retriedCount", retriedCount);
             response.put("notReady", notReady);
+            response.put("unreadable", unreadable);
             response.put("queueSize", queue.size());
 
             String json = gson.toJson(response);
@@ -243,6 +254,7 @@ public class QueueOperationsHandler {
      * dead or missing items are listed under "notReady" and left alone; items whose notification
      * could not be prepared are listed under "notNotified" and stay queued. Items another node
      * owns are listed under "otherNode" with that node's ID, to be bounced through that node.
+     * Items whose payload cannot be read are listed under "unreadable".
      * <p>Accepts JSON body with either "uid" (single string) or "uids" (array of strings), see
      * {@link #readTargetUIDs}.
      */
@@ -264,23 +276,28 @@ public class QueueOperationsHandler {
             List<String> notReady = new ArrayList<>();
             List<String> notNotified = new ArrayList<>();
             Map<String, String> otherNode = new LinkedHashMap<>();
+            List<String> unreadable = new ArrayList<>();
             for (String uid : targetUIDs) {
-                switch (dequeue.bounceByAdmin(uid, SmtpResponses.QUEUE_ADMIN_BOUNCE_554)) {
-                    case BOUNCED -> bouncedCount++;
-                    case NOT_READY -> notReady.add(uid);
-                    case NOT_NOTIFIED -> notNotified.add(uid);
-                    case OTHER_NODE -> {
-                        QueueItem<RelaySession> item = queue.getByUID(uid);
-                        if (item != null && item.getOwnerNode() != null) {
-                            otherNode.put(uid, item.getOwnerNode());
-                        } else {
-                            notReady.add(uid);
+                try {
+                    switch (dequeue.bounceByAdmin(uid, SmtpResponses.QUEUE_ADMIN_BOUNCE_554)) {
+                        case BOUNCED -> bouncedCount++;
+                        case NOT_READY -> notReady.add(uid);
+                        case NOT_NOTIFIED -> notNotified.add(uid);
+                        case OTHER_NODE -> {
+                            QueueItem<RelaySession> item = queue.getByUID(uid);
+                            if (item != null && item.getOwnerNode() != null) {
+                                otherNode.put(uid, item.getOwnerNode());
+                            } else {
+                                notReady.add(uid);
+                            }
                         }
                     }
+                } catch (QueuePayloadException e) {
+                    unreadable.add(uid);
                 }
             }
-            log.info("Bounced {} queue items, notReady={}, notNotified={}, otherNode={}",
-                    bouncedCount, notReady, notNotified, otherNode);
+            log.info("Bounced {} queue items, notReady={}, notNotified={}, otherNode={}, unreadable={}",
+                    bouncedCount, notReady, notNotified, otherNode, unreadable);
 
             Map<String, Object> response = new HashMap<>();
             response.put("status", "OK");
@@ -288,6 +305,7 @@ public class QueueOperationsHandler {
             response.put("notReady", notReady);
             response.put("notNotified", notNotified);
             response.put("otherNode", otherNode);
+            response.put("unreadable", unreadable);
             response.put("queueSize", queue.size());
 
             String json = gson.toJson(response);

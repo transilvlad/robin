@@ -24,6 +24,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import javax.naming.ConfigurationException;
 import java.io.IOException;
@@ -267,6 +269,48 @@ class ApiEndpointQueueControlsTest {
             assertEquals(2.0, result.get("deletedCount"), "Deleted without knowing its files");
             assertEquals(List.of(), result.get("notReady"));
             assertEquals(0, queue.size());
+        } finally {
+            PersistentQueue.getInstance().close();
+            Factories.setQueueDatabase(null);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"delete, deletedCount", "retry, retriedCount", "bounce, bouncedCount"})
+    void testQueueActionsListItemsWhosePayloadCannotBeReadAndGoOn(String action, String count) throws Exception {
+        Set<String> unreadable = new HashSet<>();
+        PersistentQueue.getInstance().close();
+        // Reads the payload to check or take a claim, as a queue file does.
+        Factories.setQueueDatabase(() -> new InMemoryQueueDatabase<RelaySession>() {
+            @Override
+            public synchronized QueueItem<RelaySession> getByUID(String uid) {
+                if (unreadable.contains(uid)) {
+                    throw new QueuePayloadException("Unsupported queue payload format: 9");
+                }
+                return super.getByUID(uid);
+            }
+
+            @Override
+            public synchronized QueueItem<RelaySession> claimByUID(String uid, String consumerId, long claimUntil) {
+                return getByUID(uid) == null ? null : super.claimByUID(uid, consumerId, claimUntil);
+            }
+        });
+        try {
+            PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+            RelaySession corrupt = new RelaySession(new Session().setUID("corrupt"));
+            RelaySession readable = new RelaySession(new Session().setUID("readable"));
+            queue.enqueue(corrupt);
+            queue.enqueue(readable);
+            unreadable.add(corrupt.getUID());
+
+            HttpResponse<String> response = post(action, Map.of("uids", List.of(corrupt.getUID(), readable.getUID())));
+
+            assertEquals(200, response.statusCode());
+            @SuppressWarnings("unchecked")
+            Map<String, Object> result = gson.fromJson(response.body(), Map.class);
+            assertEquals(List.of(corrupt.getUID()), result.get("unreadable"));
+            assertEquals(1.0, result.get(count), "The items after it are not left out");
+            assertEquals(List.of(), result.get("notReady"));
         } finally {
             PersistentQueue.getInstance().close();
             Factories.setQueueDatabase(null);
@@ -586,8 +630,12 @@ class ApiEndpointQueueControlsTest {
     }
 
     private HttpResponse<String> postDelete(Map<String, Object> payload) throws Exception {
+        return post("delete", payload);
+    }
+
+    private HttpResponse<String> post(String action, Map<String, Object> payload) throws Exception {
         return httpClient.send(HttpRequest.newBuilder()
-                .uri(URI.create(BASE_URL + "/client/queue/delete"))
+                .uri(URI.create(BASE_URL + "/client/queue/" + action))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(payload))).build(), HttpResponse.BodyHandlers.ofString());
     }

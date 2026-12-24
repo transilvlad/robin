@@ -271,6 +271,19 @@ class RedisQueueDatabaseTest {
     }
 
     @Test
+    void aClaimByUidLeavesAnItemThatCannotBeReadUnclaimed() {
+        QueueItem<RelaySession> corrupt = database.enqueue(QueueItem.ready(relaySession("session-corrupt")));
+        try (var admin = new redis.clients.jedis.Jedis("localhost", 6379)) {
+            admin.set(("robin:queue:" + corrupt.getUid() + ":payload").getBytes(), new byte[]{9});
+        }
+        long now = Instant.now().getEpochSecond();
+
+        assertThrows(QueuePayloadException.class, () -> database.claimByUID(corrupt.getUid(), "redis-test", now + 300));
+
+        assertTrue(database.deleteUnlessClaimed(corrupt.getUid(), now), "No claim keeps it from being deleted");
+    }
+
+    @Test
     void aPurgeThatFailsPartWayReturnsTheItemsItRemoved() {
         AtomicInteger read = new AtomicInteger();
         RedisQueueDatabase<RelaySession> failing = new RedisQueueDatabase<>() {

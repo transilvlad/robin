@@ -325,6 +325,10 @@ public class RedisQueueDatabase<T extends Serializable> implements QueueDatabase
 
     @Override
     public QueueItem<T> claimByUID(String uid, String consumerId, long claimUntilEpochSeconds) {
+        // Read before it is claimed, so an item that cannot be read fails here and is not left claimed.
+        if (getByUID(uid) == null) {
+            return null;
+        }
         // Membership of the ready set is the READY state; moving it in one script makes the claim atomic.
         String script = """
                 if not redis.call('ZSCORE', KEYS[1], ARGV[1]) then

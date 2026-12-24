@@ -204,7 +204,8 @@ enabled, removes them.
 An item a worker is delivering, under a claim that has not expired, is left alone and listed
 under `notReady`; delete it again once its delivery ends. A missing UID is ignored. An item
 whose stored payload cannot be read is deleted too, but its files are not known, so they are
-left to the queue file sweep, when enabled.
+left to the queue file sweep, when enabled. A queue kept in a file, which cannot remove such an
+item, lists it under `unreadable` instead.
 
 Body (JSON):
 - `uid` (string, single UID to delete), or
@@ -218,7 +219,7 @@ curl -s -X POST \
 ```
 
 Response:
-- `200`: `{"status":"OK","deletedCount":1,"notReady":[],"queueSize":11}`
+- `200`: `{"status":"OK","deletedCount":1,"notReady":[],"unreadable":[],"queueSize":11}`
 - `400`: `"Missing 'uid' or 'uids' parameter"`
 
 ### 3.3 Retry queue items
@@ -227,7 +228,8 @@ Response:
 
 Re-queues items for immediate retry with bumped retry count. A ready item is claimed
 first, so an item a worker is delivering is left alone and listed under `notReady`, as
-is a missing UID. Dead items are revived.
+is a missing UID. Dead items are revived. An item whose stored payload cannot be read is
+left alone and listed under `unreadable`.
 
 Body (JSON):
 - `uid` (string, single UID to retry), or
@@ -241,7 +243,7 @@ curl -s -X POST \
 ```
 
 Response:
-- `200`: `{"status":"OK","retriedCount":2,"notReady":[],"queueSize":12}`
+- `200`: `{"status":"OK","retriedCount":2,"notReady":[],"unreadable":[],"queueSize":12}`
 - `400`: `"Missing 'uid' or 'uids' parameter"`
 
 ### 3.4 Bounce queue items
@@ -260,13 +262,14 @@ The item is claimed first, so a bounce never races a delivery:
   sent, the item stays queued unchanged and it is listed under `notNotified`.
 - An item another node owns is left alone and listed under `otherNode` with that node's
   ID, because only that node holds the message. Send the bounce to that node.
+- An item whose stored payload cannot be read is left alone and listed under `unreadable`.
 
 Body (JSON):
 - `uid` (string, single UID to bounce), or
 - `uids` (array of strings, multiple UIDs to bounce)
 
 Response:
-- `200`: `{"status":"OK","bouncedCount":1,"notReady":[],"notNotified":[],"otherNode":{},"queueSize":11}`
+- `200`: `{"status":"OK","bouncedCount":1,"notReady":[],"notNotified":[],"otherNode":{},"unreadable":[],"queueSize":11}`
 - `400`: `"Missing 'uid' or 'uids' parameter"`
 
 ### 3.5 Queue node information
