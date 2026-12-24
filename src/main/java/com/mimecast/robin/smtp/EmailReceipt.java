@@ -537,6 +537,7 @@ public class EmailReceipt implements Runnable {
                 if ("bdat".equalsIgnoreCase(verb.getKey())) {
                     connection.closeRefused();
                 }
+                countRefusedAuth(opt.get().getServer());
                 return;
             }
 
@@ -562,12 +563,22 @@ public class EmailReceipt implements Runnable {
             boolean processed = server.process(connection, verb);
             endTransaction(verb, processed);
 
-            // Refused AUTH counts as an error, so password guessing is bounded per connection.
-            // Temporary refusals do not count. Refused RCPT does not either: a legitimate message to a
-            // few departed users would lose its connection before DATA on every retry.
-            if (!processed && server instanceof ServerAuth && connection.getLastSmtpStatus() >= 500) {
-                errorLimit--;
+            if (!processed) {
+                countRefusedAuth(server);
             }
+        }
+    }
+
+    /**
+     * Counts a refused AUTH as an error, so password guessing is bounded per connection.
+     * <p>Temporary refusals do not count. Refused RCPT does not either: a legitimate message to a
+     * few departed users would lose its connection before DATA on every retry.
+     *
+     * @param server Processor of the command that was refused, by itself or by its webhook.
+     */
+    private void countRefusedAuth(ServerProcessor server) {
+        if (server instanceof ServerAuth && connection.getLastSmtpStatus() >= 500) {
+            errorLimit--;
         }
     }
 

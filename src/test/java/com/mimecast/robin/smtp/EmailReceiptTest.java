@@ -459,14 +459,40 @@ class EmailReceiptTest {
     }
 
     @Test
-    void aBdatChunkRefusedByItsWebhookIsNotReadAsCommands() throws IOException {
+    void aBdatChunkRefusedByItsWebhookIsNotReadAsCommands() throws Throwable {
+        withWebhook("bdat", "451 4.7.1 Try again later", () -> {
+            ConnectionMock connection = runWithARefusedChunk();
+
+            String[] replies = connection.getOutput().split("\r\n");
+            assertTrue(replies[replies.length - 1].startsWith("451 4.7.1 Try again later"), connection.getOutput());
+            assertTrue(connection.getSocket().isClosed(), "The chunk is not read, so no command can follow it");
+        });
+    }
+
+    @Test
+    void authenticationsRefusedByAWebhookCountTowardsTheErrorLimit() throws Throwable {
+        withWebhook("auth", "535 5.7.8 Refused", () -> {
+            ConnectionMock connection = runSecure("EHLO example.com\r\n" +
+                    "AUTH PLAIN AHRvbnlAZXhhbXBsZS5jb20Ac3Rhcms=\r\n".repeat(4) +
+                    "QUIT\r\n");
+
+            assertEquals(3, connection.getOutput().split("535 5.7.8 Refused", -1).length - 1, connection.getOutput());
+            assertFalse(connection.getOutput().contains("221 "), connection.getOutput());
+            assertEquals("error_limit", connection.getSmtpAuditContext().getTerminationReason());
+        });
+    }
+
+    /**
+     * Runs code while the webhook of one verb answers every call with the given SMTP reply.
+     */
+    private static void withWebhook(String verb, String reply, Executable code) throws Throwable {
         Map<String, Object> server = Config.getServer().getMap();
         Object originalWebhooks = server.get("webhooks");
-        server.put("webhooks", Map.of("bdat", Map.of("enabled", true, "url", "http://webhook.test/bdat")));
+        server.put("webhooks", Map.of(verb, Map.of("enabled", true, "url", "http://webhook.test/" + verb)));
         Factories.setWebhookCaller(() -> new WebhookCallerInterface() {
             @Override
             public WebhookResponse call(WebhookConfig config, Connection connection, Verb verb) {
-                return new WebhookResponse(200, "451 4.7.1 Try again later", true);
+                return new WebhookResponse(200, reply, true);
             }
 
             @Override
@@ -480,11 +506,7 @@ class EmailReceiptTest {
             }
         });
         try {
-            ConnectionMock connection = runWithARefusedChunk();
-
-            String[] replies = connection.getOutput().split("\r\n");
-            assertTrue(replies[replies.length - 1].startsWith("451 4.7.1 Try again later"), connection.getOutput());
-            assertTrue(connection.getSocket().isClosed(), "The chunk is not read, so no command can follow it");
+            code.execute();
         } finally {
             Factories.setWebhookCaller(null);
             if (originalWebhooks == null) {
