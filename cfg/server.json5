@@ -115,7 +115,7 @@
     requireAuthentication: false,
     backlog: 25,
     minimumPoolSize: 1,
-    maximumPoolSize: 100,
+    maximumPoolSize: 130,
     threadKeepAliveTime: 60,
     transactionsLimit: 305,
     recipientsLimit: 100,
@@ -125,7 +125,9 @@
     errorLimit: 3,
     dosProtectionEnabled: true,
     maxConnectionsPerIp: 10,
-    maxTotalConnections: 100,
+    // Above smtpConfig's: the limit counts the sessions of every listener of the node, so mail
+    // arriving on port 25 reaches its own limit first and leaves room for submission.
+    maxTotalConnections: 130,
     rateLimitWindowSeconds: 60,
     maxConnectionsPerWindow: 30,
     maxCommandsPerMinute: 100,
@@ -143,7 +145,7 @@
     requireAuthentication: false,
     backlog: 25,
     minimumPoolSize: 1,
-    maximumPoolSize: 100,
+    maximumPoolSize: 130,
     threadKeepAliveTime: 60,
     transactionsLimit: 305,
     recipientsLimit: 100,
@@ -153,7 +155,9 @@
     errorLimit: 3,
     dosProtectionEnabled: true,
     maxConnectionsPerIp: 10,
-    maxTotalConnections: 100,
+    // Above smtpConfig's: the limit counts the sessions of every listener of the node, so mail
+    // arriving on port 25 reaches its own limit first and leaves room for submission.
+    maxTotalConnections: 130,
     rateLimitWindowSeconds: 60,
     maxConnectionsPerWindow: 30,
     maxCommandsPerMinute: 100,

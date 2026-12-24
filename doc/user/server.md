@@ -333,7 +333,7 @@ Example `server.json5` (core listeners & feature flags):
       secureConfig: {
         backlog: 25,
         minimumPoolSize: 1,
-        maximumPoolSize: 100,
+        maximumPoolSize: 130, // With maxTotalConnections above smtpConfig's; see doc/features/dos-protection.md.
         threadKeepAliveTime: 60,
         transactionsLimit: 305,
         recipientsLimit: 100,
@@ -347,7 +347,7 @@ Example `server.json5` (core listeners & feature flags):
       submissionConfig: {
         backlog: 25,
         minimumPoolSize: 1,
-        maximumPoolSize: 100,
+        maximumPoolSize: 130, // With maxTotalConnections above smtpConfig's; see doc/features/dos-protection.md.
         threadKeepAliveTime: 60,
         transactionsLimit: 305,
         recipientsLimit: 100,

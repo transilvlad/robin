@@ -191,19 +191,25 @@ here.
 Each SMTP session holds one platform worker thread from its listener's pool for
 its whole life. If `maximumPoolSize` is close to `maxConnectionsPerIp`, one or two
 client IPs at their per-IP limit occupy every worker and everyone else is
-refused. The shipped configuration therefore uses `maximumPoolSize: 100` per
-listener with `maxConnectionsPerIp: 10` and `maxTotalConnections: 100`, so at
-least ten client IPs are needed to fill a listener.
+refused. The shipped configuration therefore uses `maximumPoolSize: 100` on port
+25 with `maxConnectionsPerIp: 10` and `maxTotalConnections: 100`, so at least ten
+client IPs are needed to fill a listener.
 
 `maxTotalConnections` counts sessions across all listeners of the node, so keep
 it at or below each listener's `maximumPoolSize`; then the node-wide limit, not
 the pool, decides who is refused. A listener whose `maximumPoolSize` is below
 `maxTotalConnections` logs a warning at startup, as its pool refuses clients
-first, without regard to per-IP limits. Memory follows `maxTotalConnections`: each
+first, without regard to per-IP limits. Each listener holds the node's sessions
+to its own `maxTotalConnections`, so listeners that all allow the same number
+refuse clients together: sessions on port 25 alone could then keep every user
+from submitting mail. The shipped configuration therefore allows 130 on ports 465
+and 587, with `maximumPoolSize: 130`: mail arriving on port 25 stops at 100
+sessions on the node, and 30 stay free for submission. Memory follows the largest
+`maxTotalConnections`: each
 session buffers up to `storage.messageBufferMaxBytes` (1 MB by default) in heap
 before spilling to disk, and scanners read finished messages into memory. The
 image sizes the heap to 60% of the container's memory limit; with a 1 GB heap
-and typical message sizes, 100 sessions leave ample headroom. Raise the memory
+and typical message sizes, 130 sessions leave ample headroom. Raise the memory
 limit before raising `maxTotalConnections` well beyond that.
 Thread stacks are reserved outside the heap (about 1 MB each, committed on use).
 

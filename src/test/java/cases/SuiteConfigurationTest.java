@@ -121,6 +121,11 @@ class SuiteConfigurationTest {
                     assertTrue(listener.getMaximumPoolSize() >= listener.getMaxTotalConnections(), path);
                     assertTrue(listener.getMaximumPoolSize() >= 5 * listener.getMaxConnectionsPerIp(), path);
                 }
+                // The limit counts the sessions of every listener of the node, so mail arriving on
+                // port 25 must reach its own before the submission listeners reach theirs.
+                for (ListenerConfig submission : List.of(server.getSecureConfig(), server.getSubmissionConfig())) {
+                    assertTrue(submission.getMaxTotalConnections() > server.getSmtpConfig().getMaxTotalConnections(), path);
+                }
             }
         } finally {
             if (previous == null) {
