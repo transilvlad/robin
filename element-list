@@ -36,6 +36,7 @@ com.mimecast.robin.mx.stream
 com.mimecast.robin.mx.util
 com.mimecast.robin.queue
 com.mimecast.robin.queue.bounce
+com.mimecast.robin.queue.metrics
 com.mimecast.robin.queue.relay
 com.mimecast.robin.sasl
 com.mimecast.robin.scanners
