@@ -194,6 +194,32 @@ class ConnectionTest {
     }
 
     @Test
+    void aConnectionClosedBeforeTheGreetingIsAConnectionErrorNotAReply() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread closer = new Thread(() -> {
+                try {
+                    // As a load balancer whose servers are all down.
+                    server.accept().close();
+                } catch (IOException ignored) {
+                    // The test fails on its own assertions.
+                }
+            });
+            closer.start();
+            Session session = new Session().setMx(List.of(InetAddress.getLoopbackAddress().getHostAddress()))
+                    .setPort(server.getLocalPort()).setTimeout(5000);
+            Connection connection = new Connection(session);
+
+            IOException thrown = assertThrows(IOException.class, connection::connect);
+
+            connection.close();
+            closer.join();
+            assertEquals("Connection closed before the greeting", thrown.getMessage());
+            assertTrue(session.getSessionTransactionList().getEnvelopes().isEmpty()
+                    && session.getSessionTransactionList().getTransactions().isEmpty(), "No reply is recorded");
+        }
+    }
+
+    @Test
     void connectTriesTheNextServerWithoutWaitingWhenOneIsDown() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             Thread greeter = new Thread(() -> {

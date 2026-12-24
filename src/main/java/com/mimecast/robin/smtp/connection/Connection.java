@@ -160,7 +160,11 @@ public class Connection extends SmtpFoundation {
 
                 setTimeout(session.getTimeout());
                 String read = read("220");
-                if (!read.isEmpty() && session.getReplyListener() != null) {
+                if (read.isEmpty()) {
+                    // No reply: a connection error, as a server that never greets is.
+                    throw new IOException("Connection closed before the greeting");
+                }
+                if (session.getReplyListener() != null) {
                     session.getReplyListener().run();
                 }
                 if (!read.startsWith("220")) {
