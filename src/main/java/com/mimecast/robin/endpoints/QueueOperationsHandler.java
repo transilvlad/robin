@@ -344,19 +344,22 @@ public class QueueOperationsHandler {
         }
 
         List<?> uids;
-        if (payload.containsKey("uid")) {
+        if (payload.get("uid") != null) {
             uids = Collections.singletonList(payload.get("uid"));
         } else if (payload.get("uids") instanceof List<?> list) {
             uids = list;
         } else {
-            endpoint.sendText(exchange, 400, "Missing 'uid' or 'uids' parameter");
-            return null;
+            uids = List.of();
         }
         Set<String> targetUIDs = new LinkedHashSet<>();
         for (Object uid : uids) {
             if (uid instanceof String text && !text.isBlank()) {
                 targetUIDs.add(text);
             }
+        }
+        if (targetUIDs.isEmpty()) {
+            endpoint.sendText(exchange, 400, "Missing 'uid' or 'uids' parameter");
+            return null;
         }
         return targetUIDs;
     }

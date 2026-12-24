@@ -80,7 +80,7 @@ class RequestGuardTest {
     void aBodyWithinTheLimitIsServed() throws Exception {
         HttpResponse<String> response = client.send(HttpRequest.newBuilder(URI.create(base + "/client/queue/delete"))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[]}"))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[\"absent\"]}"))
                 .build(), HttpResponse.BodyHandlers.ofString());
 
         assertEquals(200, response.statusCode());
@@ -91,7 +91,7 @@ class RequestGuardTest {
         HttpResponse<String> response = client.send(HttpRequest.newBuilder(URI.create(base + "/client/queue/delete"))
                 .header("Content-Type", "application/json")
                 .header("Origin", "http://attacker.test")
-                .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[]}"))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[\"absent\"]}"))
                 .build(), HttpResponse.BodyHandlers.ofString());
 
         assertEquals(403, response.statusCode());
@@ -102,7 +102,7 @@ class RequestGuardTest {
         HttpResponse<String> response = client.send(HttpRequest.newBuilder(URI.create(base + "/client/queue/delete"))
                 .header("Content-Type", "application/json")
                 .header("Origin", base)
-                .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[]}"))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[\"absent\"]}"))
                 .build(), HttpResponse.BodyHandlers.ofString());
 
         assertEquals(200, response.statusCode());
@@ -113,7 +113,7 @@ class RequestGuardTest {
         for (String type : new String[]{"text/plain", "application/x-www-form-urlencoded"}) {
             HttpResponse<String> response = client.send(HttpRequest.newBuilder(URI.create(base + "/client/queue/delete"))
                     .header("Content-Type", type)
-                    .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[]}"))
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"uids\":[\"absent\"]}"))
                     .build(), HttpResponse.BodyHandlers.ofString());
 
             assertEquals(415, response.statusCode(), type);
@@ -221,7 +221,7 @@ class RequestGuardTest {
             for (String header : headers) {
                 request.append(header).append("\r\n");
             }
-            String body = "POST".equals(method) ? "{\"uids\":[]}" : "";
+            String body = "POST".equals(method) ? "{\"uids\":[\"absent\"]}" : "";
             if (!body.isEmpty()) {
                 request.append("Content-Type: application/json\r\nContent-Length: ").append(body.length()).append("\r\n");
             }

@@ -514,6 +514,22 @@ class ApiEndpointQueueControlsTest {
     }
 
     @Test
+    void testQueueDeleteNamingNoItemIsRefused() throws Exception {
+        for (String body : List.of("{\"uid\":\"\"}", "{\"uids\":[]}", "{\"uid\":null}")) {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(BASE_URL + "/client/queue/delete"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .build();
+
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(400, response.statusCode(), body);
+            assertTrue(response.body().contains("Missing 'uid' or 'uids' parameter"), body);
+        }
+    }
+
+    @Test
     void testQueueDeleteWithEmptyBody() throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/client/queue/delete"))
