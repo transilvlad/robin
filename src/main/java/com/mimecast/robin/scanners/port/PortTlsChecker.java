@@ -13,6 +13,7 @@ import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.net.InetAddress;
@@ -32,10 +33,13 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -47,6 +51,12 @@ import java.util.stream.Collectors;
  */
 public class PortTlsChecker {
     private static final Logger log = LogManager.getLogger(PortTlsChecker.class);
+
+    /**
+     * Longest reply line read, and most lines read of one reply: a server chooses what it sends.
+     */
+    private static final int MAX_LINE_LENGTH = 4096;
+    private static final int MAX_REPLY_LINES = 100;
 
     private PortTlsChecker() {}
 
@@ -92,10 +102,11 @@ public class PortTlsChecker {
         }
 
         ExecutorService executor = Executors.newFixedThreadPool(Math.min(ports.size(), 10));
+        Sockets sockets = new Sockets();
         try {
             List<CompletableFuture<PortTlsResult>> futures = ports.stream()
                     .map(port -> CompletableFuture.supplyAsync(
-                            () -> checkPort(host, address, port, timeoutSeconds, ehloName), executor))
+                            () -> checkPort(host, address, port, timeoutSeconds, ehloName, sockets), executor))
                     .collect(Collectors.toList());
 
             return CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
@@ -105,7 +116,9 @@ public class PortTlsChecker {
             log.error("Error probing ports on {}: {}", host, e.getMessage());
             return new ArrayList<>();
         } finally {
-            executor.shutdown();
+            // A probe no longer waited for would otherwise keep its thread for as long as its server likes.
+            executor.shutdownNow();
+            sockets.close();
         }
     }
 
@@ -120,19 +133,19 @@ public class PortTlsChecker {
      * Probes a single port.
      */
     public static PortTlsResult checkPort(String host, int port, int timeoutSeconds, String ehloName) {
-        return checkPort(host, null, port, timeoutSeconds, ehloName);
+        return checkPort(host, null, port, timeoutSeconds, ehloName, new Sockets());
     }
 
     /**
      * Probes a single port on an address, or on the host name when the address is null.
      */
     private static PortTlsResult checkPort(String host, InetAddress address, int port, int timeoutSeconds,
-                                           String ehloName) {
+                                           String ehloName, Sockets sockets) {
         int timeoutMs = timeoutSeconds * 1000;
         PortTlsResult.Builder result = PortTlsResult.builder(host, port);
 
         // 1. TCP connect
-        try (Socket sock = new Socket()) {
+        try (Socket sock = sockets.track(new Socket())) {
             sock.connect(target(host, address, port), timeoutMs);
             result.open(true);
         } catch (Exception e) {
@@ -145,8 +158,8 @@ public class PortTlsChecker {
         try {
             SSLSocketFactory factory = buildTrustAllFactory();
             ProbeDetails details = implicitTls
-                    ? probeImplicitTls(target(host, address, port), timeoutMs, factory)
-                    : probeStartTls(host, target(host, address, port), timeoutMs, factory, ehloName);
+                    ? probeImplicitTls(target(host, address, port), timeoutMs, factory, sockets)
+                    : probeStartTls(host, target(host, address, port), timeoutMs, factory, ehloName, sockets);
 
             result.banner(details.banner())
                     .extensions(details.extensions())
@@ -186,8 +199,8 @@ public class PortTlsChecker {
     // ── TLS helpers ───────────────────────────────────────────────────────────
 
     private static ProbeDetails probeImplicitTls(InetSocketAddress target, int timeoutMs,
-                                                 SSLSocketFactory factory) throws Exception {
-        try (SSLSocket ssl = (SSLSocket) factory.createSocket()) {
+                                                 SSLSocketFactory factory, Sockets sockets) throws Exception {
+        try (SSLSocket ssl = sockets.track((SSLSocket) factory.createSocket())) {
             ssl.connect(target, timeoutMs);
             ssl.setSoTimeout(timeoutMs);
             ssl.startHandshake();
@@ -197,9 +210,10 @@ public class PortTlsChecker {
     }
 
     private static ProbeDetails probeStartTls(String host, InetSocketAddress target, int timeoutMs,
-                                              SSLSocketFactory factory, String ehloName) throws Exception {
+                                              SSLSocketFactory factory, String ehloName, Sockets sockets)
+            throws Exception {
         int port = target.getPort();
-        try (Socket plain = new Socket()) {
+        try (Socket plain = sockets.track(new Socket())) {
             plain.connect(target, timeoutMs);
             plain.setSoTimeout(timeoutMs);
 
@@ -207,7 +221,7 @@ public class PortTlsChecker {
             PrintWriter out = new PrintWriter(plain.getOutputStream(), true);
 
             // Read banner
-            String banner = in.readLine();
+            String banner = readLine(in);
             if (banner == null) return ProbeDetails.noTls(null, List.of());
 
             List<String> extensions = new ArrayList<>();
@@ -215,31 +229,27 @@ public class PortTlsChecker {
             if (isImap) {
                 // IMAP: send CAPABILITY, look for STARTTLS, then STARTTLS
                 out.println("A001 CAPABILITY");
-                String line;
                 boolean hasStartTls = false;
-                while ((line = in.readLine()) != null) {
+                for (String line : readReply(in, reply -> !reply.startsWith("A001 "))) {
                     if (line.contains("STARTTLS")) hasStartTls = true;
-                    if (line.startsWith("A001 ")) break;
                 }
                 if (!hasStartTls) return ProbeDetails.noTls(banner, extensions);
                 out.println("A002 STARTTLS");
-                String stResp = in.readLine();
+                String stResp = readLine(in);
                 if (stResp == null || !stResp.contains("OK")) return ProbeDetails.noTls(banner, extensions);
             } else {
                 // SMTP: EHLO + STARTTLS
                 out.println("EHLO " + ((ehloName == null || ehloName.isBlank()) ? "portcheck.local" : ehloName));
-                String line;
                 boolean hasStartTls = false;
-                while ((line = in.readLine()) != null) {
+                for (String line : readReply(in, reply -> reply.startsWith("250-"))) {
                     if (line.toUpperCase().contains("STARTTLS")) hasStartTls = true;
                     if (line.startsWith("250-") || line.startsWith("250 ")) {
                         extensions.add(line.length() > 4 ? line.substring(4).trim() : "");
                     }
-                    if (!line.startsWith("250-")) break;
                 }
                 if (!hasStartTls) return ProbeDetails.noTls(banner, extensions);
                 out.println("STARTTLS");
-                String stResp = in.readLine();
+                String stResp = readLine(in);
                 if (stResp == null || !stResp.startsWith("220")) return ProbeDetails.noTls(banner, extensions);
             }
 
@@ -333,6 +343,80 @@ public class PortTlsChecker {
             return "Ed25519".equalsIgnoreCase(ed.getParams().getName()) ? 256 : 0;
         }
         return 0;
+    }
+
+    /**
+     * Reads the lines of a reply, up to and with its last one.
+     *
+     * @param in       Reader.
+     * @param followed Tells of a line whether another follows it.
+     * @return Lines read.
+     * @throws IOException If a line is longer, or the reply has more lines, than any server would send.
+     */
+    private static List<String> readReply(BufferedReader in, Predicate<String> followed) throws IOException {
+        List<String> lines = new ArrayList<>();
+        String line;
+        while ((line = readLine(in)) != null) {
+            if (lines.size() == MAX_REPLY_LINES) {
+                throw new IOException("Reply of more than " + MAX_REPLY_LINES + " lines");
+            }
+            lines.add(line);
+            if (!followed.test(line)) break;
+        }
+        return lines;
+    }
+
+    /**
+     * Reads a line, as {@link BufferedReader#readLine()} does, without holding more of one than a reply has.
+     *
+     * @param in Reader.
+     * @return Line without its ending, or null at the end of the stream.
+     * @throws IOException If the line is longer than any server would send.
+     */
+    private static String readLine(BufferedReader in) throws IOException {
+        StringBuilder line = new StringBuilder();
+        int read;
+        while ((read = in.read()) >= 0 && read != '\n') {
+            if (line.length() == MAX_LINE_LENGTH) {
+                throw new IOException("Reply line of more than " + MAX_LINE_LENGTH + " characters");
+            }
+            line.append((char) read);
+        }
+        if (read < 0 && line.isEmpty()) {
+            return null;
+        }
+        return !line.isEmpty() && line.charAt(line.length() - 1) == '\r' ? line.substring(0, line.length() - 1)
+                : line.toString();
+    }
+
+    /**
+     * The sockets of the probes of one call, closed when their results are no longer waited for.
+     */
+    private static final class Sockets {
+        private final Set<Socket> open = ConcurrentHashMap.newKeySet();
+        private volatile boolean closed;
+
+        /**
+         * Keeps a socket to close; one made after the others were closed is closed at once.
+         */
+        <S extends Socket> S track(S socket) throws IOException {
+            open.add(socket);
+            if (closed) {
+                socket.close();
+            }
+            return socket;
+        }
+
+        void close() {
+            closed = true;
+            for (Socket socket : open) {
+                try {
+                    socket.close();
+                } catch (IOException e) {
+                    log.debug("Could not close a probe socket: {}", e.getMessage());
+                }
+            }
+        }
     }
 
     private record ProbeDetails(String banner, List<String> extensions, X509Certificate cert,
