@@ -459,6 +459,21 @@ class EmailAnalysisBotTest {
     }
 
     @Test
+    void spfDomainReachedThroughTwoIncludesIsNotRecursive() {
+        LocalDnsResolver.put("a.spf-shared.com", Type.TXT, List.of("v=spf1 include:c.spf-shared.com -all"));
+        LocalDnsResolver.put("b.spf-shared.com", Type.TXT, List.of("v=spf1 include:c.spf-shared.com -all"));
+        LocalDnsResolver.put("c.spf-shared.com", Type.TXT, List.of("v=spf1 ip4:192.0.2.1 -all"));
+        EmailAnalysisBot.SpfAnalysis analysis = analyzeSpf("spf-shared.com",
+                "v=spf1 include:a.spf-shared.com include:b.spf-shared.com -all");
+        assertTrue(analysis.problems().isEmpty(), analysis.problems().toString());
+        assertEquals(4, analysis.lookupCount());
+
+        LocalDnsResolver.put("loop.spf-shared.com", Type.TXT, List.of("v=spf1 include:loop.spf-shared.com -all"));
+        analysis = analyzeSpf("loop.spf-shared.com", "v=spf1 include:loop.spf-shared.com -all");
+        assertTrue(analysis.problems().toString().contains("recursive include"), analysis.problems().toString());
+    }
+
+    @Test
     void spfMxTermCountsAsOneLookupWithItsOwnHostLimit() {
         List<String> hosts = new ArrayList<>();
         for (int i = 0; i < EmailAnalysisBot.SPF_MX_HOST_LIMIT + 1; i++) {

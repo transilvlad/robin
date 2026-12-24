@@ -1793,6 +1793,8 @@ public class EmailAnalysisBot implements BotProcessor {
                 problems.add("unknown SPF mechanism: " + rawTerm);
             }
         }
+        // Only a domain on the way to this one is a loop: one reached through two includes is not.
+        seen.remove(normalized);
         return new SpfAnalysis(lookupCount, voidLookups, List.copyOf(chain), List.copyOf(problems), stoppedAt);
     }
 
