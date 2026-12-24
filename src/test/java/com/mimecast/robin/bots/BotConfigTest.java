@@ -78,6 +78,12 @@ class BotConfigTest {
     }
 
     @Test
+    void theAnalysisBotAnswersBulkMailHoweverItsNameIsCased() {
+        assertTrue(new BotConfig.BotDefinition(createBotMap("^a@example\\.com$", "Email", List.of(), List.of())).isReplyToBulk());
+        assertFalse(new BotConfig.BotDefinition(createBotMap("^a@example\\.com$", "session", List.of(), List.of())).isReplyToBulk());
+    }
+
+    @Test
     void testBotDefinitionPatternMatching() {
         Map<String, Object> botMap = createBotMap(
                 "^robotSession(\\+[^@]+)?@example\\.com$",

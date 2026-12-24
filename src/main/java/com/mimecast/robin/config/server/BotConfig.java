@@ -282,7 +282,7 @@ public class BotConfig extends BasicConfig {
          * @return true if Precedence bulk, list or junk and List-Id do not stop a reply.
          */
         public boolean isReplyToBulk() {
-            return getBooleanProperty("replyToBulk", "email".equals(getBotName()));
+            return getBooleanProperty("replyToBulk", "email".equalsIgnoreCase(getBotName()));
         }
 
         /**
