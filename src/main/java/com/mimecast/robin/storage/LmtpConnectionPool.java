@@ -328,6 +328,7 @@ public class LmtpConnectionPool {
      */
     protected PooledLmtpConnection createNewConnection(MessageEnvelope envelope) {
         List<String> order = serverOrder.order(servers);
+        Connection connection = null;
         try {
             // Create session for LMTP
             Session session = Factories.getSession()
@@ -341,7 +342,7 @@ public class LmtpConnectionPool {
             session.addEnvelope(envelope);
 
             // Create and connect
-            Connection connection = new Connection(session);
+            connection = new Connection(session);
             try {
                 connection.connect();
             } catch (IOException e) {
@@ -366,6 +367,9 @@ public class LmtpConnectionPool {
 
         } catch (Exception e) {
             log.error("Failed to create LMTP connection to {} on port {}: {}", order, port, e.getMessage());
+            if (connection != null) {
+                connection.close();
+            }
             return null;
         }
     }

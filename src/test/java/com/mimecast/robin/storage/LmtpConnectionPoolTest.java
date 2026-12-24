@@ -1,5 +1,6 @@
 package com.mimecast.robin.storage;
 
+import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.Session;
@@ -16,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -23,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LmtpConnectionPoolTest {
 
@@ -207,6 +210,38 @@ class LmtpConnectionPoolTest {
         assertEquals(1, borrowed.size());
         assertEquals(1, pool.getTotalConnections());
         assertEquals(1, pool.getBorrowTimeoutCount());
+    }
+
+    @Test
+    void aConnectionWhoseGreetingExchangeFailsIsClosed() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            AtomicBoolean closed = new AtomicBoolean();
+            Thread lmtp = new Thread(() -> {
+                try (Socket accepted = server.accept()) {
+                    accepted.setSoTimeout(5000);
+                    OutputStream out = accepted.getOutputStream();
+                    var in = new BufferedReader(new InputStreamReader(accepted.getInputStream(), StandardCharsets.UTF_8));
+                    out.write("220 Ready\r\n".getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    // LHLO is read and not answered; the next read ends once the client closes.
+                    in.readLine();
+                    closed.set(in.readLine() == null);
+                } catch (Exception ignored) {
+                    // The test fails on its own assertions.
+                }
+            });
+            lmtp.start();
+
+            Factories.setSession(() -> new Session().setTimeout(500));
+            try {
+                var pool = new LmtpConnectionPool(4, 1, 60, 60, 10, List.of("127.0.0.1"), server.getLocalPort(), false);
+                assertNull(pool.createNewConnection(envelope()));
+            } finally {
+                Factories.setSession(null);
+            }
+            lmtp.join();
+            assertTrue(closed.get(), "A connection that is not pooled is closed, not left open");
+        }
     }
 
     @Test
