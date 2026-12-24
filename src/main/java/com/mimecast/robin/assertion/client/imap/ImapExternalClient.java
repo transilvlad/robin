@@ -121,6 +121,7 @@ public class ImapExternalClient extends MatchExternalClient {
         // Closed at the end, so the connection is not left to the server to time out.
         try (ImapClient imapClient = getClient()) {
             List<Message> verifiedMessages = null;
+            boolean unread = false;
 
             long delay = config.getWait() > 0 ? config.getWait() * 1000L : 0L;
             for (int attempt = 0; attempt < config.getRetry(); attempt++) {
@@ -133,6 +134,7 @@ public class ImapExternalClient extends MatchExternalClient {
                         fail("IMAP email found when expected absent: " + messageId);
                         return;
                     }
+                    unread = imapClient.lookupFailed();
                 } else if (count != null) {
                     if (messages.size() > count) {
                         fail("IMAP found " + messages.size() + " emails when expecting " + count + ": " + messageId);
@@ -156,6 +158,11 @@ public class ImapExternalClient extends MatchExternalClient {
             }
 
             if (absent) {
+                if (unread) {
+                    // A mailbox that was not looked in does not show the email absent.
+                    fail("IMAP mailbox could not be read to tell the email absent: " + messageId);
+                    return;
+                }
                 log.info("AssertExternal IMAP verify absent success");
                 return;
             }

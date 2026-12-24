@@ -58,6 +58,8 @@ public class ImapClient implements AutoCloseable {
 
     private Store store;
     private Folder mailbox;
+    // Whether the last lookup could not read the mailbox: no connection, a refused login or no such folder.
+    private boolean lookupFailed;
 
     public ImapClient(String host, long port, String username, String password) {
         this(host, port, username, password, "INBOX");
@@ -115,6 +117,7 @@ public class ImapClient implements AutoCloseable {
      */
     public List<Message> fetchEmails() {
         List<Message> empty = Collections.emptyList();
+        lookupFailed = true;
         try {
             if (!open(buildProperties())) {
                 log.error("Folder '{}' not found or does not exist on host {}", folder, host);
@@ -122,6 +125,7 @@ public class ImapClient implements AutoCloseable {
             }
 
             Message[] msgs = mailbox.getMessages();
+            lookupFailed = false;
             if (msgs == null || msgs.length == 0) {
                 return new ArrayList<>();
             }
@@ -143,6 +147,7 @@ public class ImapClient implements AutoCloseable {
                         retryProps.put("mail.store.protocol", "imap");
                         if (open(retryProps)) {
                             Message[] msgs = mailbox.getMessages();
+                            lookupFailed = false;
                             return msgs == null ? new ArrayList<>() : Arrays.asList(msgs);
                         }
                     } catch (Exception re) {
@@ -220,6 +225,16 @@ public class ImapClient implements AutoCloseable {
     }
 
     /**
+     * Tells whether the last {@link #fetchEmails()} or {@link #fetchEmailsByHeader(String, String)}
+     * could not read the mailbox, so that its empty result says nothing of what the mailbox holds.
+     *
+     * @return True when there was no connection, the login was refused or the folder does not exist.
+     */
+    public boolean lookupFailed() {
+        return lookupFailed;
+    }
+
+    /**
      * Fetches an email by its Message-ID header.
      *
      * <p>First attempts to use IMAP SEARCH for efficiency. If SEARCH fails or returns
@@ -257,6 +272,7 @@ public class ImapClient implements AutoCloseable {
      * @return List of Messages (possibly empty). Never returns null.
      */
     public List<Message> fetchEmailsByHeader(String header, String messageId) {
+        lookupFailed = false;
         // Try IMAP SEARCH first for efficiency.
         List<Message> found = searchAllByHeader(header, messageId);
         if (!found.isEmpty()) {

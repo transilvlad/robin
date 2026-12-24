@@ -155,21 +155,48 @@ class ImapClientTest {
                 return messages.size();
             }
         };
+        Map<String, Object> map = new java.util.HashMap<>(Map.of("retry", 3,
+                "matches", Map.of("headers", List.of(List.of("^subject: Copy")))));
+        map.putAll(config);
+        run(map, stub);
+    }
+
+    /**
+     * Runs an IMAP assertion with a client.
+     */
+    private static void run(Map<String, Object> config, ImapClient client) throws Exception {
         Session session = new Session().addEnvelope(new com.mimecast.robin.smtp.MessageEnvelope());
         session.addAssertions(new com.mimecast.robin.config.assertion.AssertConfig(Map.of("verifyFails", true)));
         ImapExternalClient assertion = new ImapExternalClient() {
             @Override
             protected ImapClient getClient() {
-                return stub;
+                return client;
             }
         };
         assertion.setConnection(new Connection(session));
         assertion.setTransactionId(0);
-        Map<String, Object> map = new java.util.HashMap<>(Map.of("type", "imap", "retry", 3, "delay", 0,
-                "matches", Map.of("headers", List.of(List.of("^subject: Copy")))));
+        Map<String, Object> map = new java.util.HashMap<>(Map.of("type", "imap", "delay", 0));
         map.putAll(config);
         assertion.setConfig(new com.mimecast.robin.config.BasicConfig(map));
         assertion.run();
+    }
+
+    @Test
+    void absentFailsWhenTheMailboxCouldNotBeRead() throws Exception {
+        int closed;
+        try (var socket = new java.net.ServerSocket(0)) {
+            closed = socket.getLocalPort();
+        }
+        ImapClient unreachable = new ImapClient("127.0.0.1", closed, "user", "password");
+
+        AssertException e = assertThrows(AssertException.class, () -> run(Map.of("absent", true, "retry", 1), unreachable));
+
+        assertTrue(e.getMessage().contains("could not be read"), e.getMessage());
+    }
+
+    @Test
+    void absentPassesWhenTheMailboxWasReadAndHoldsNoSuchEmail() throws Exception {
+        runCount(Map.of("absent", true, "retry", 1), List.of(List.of()), new java.util.ArrayList<>());
     }
 
     private static MimeMessage copy(String subject) throws MessagingException {

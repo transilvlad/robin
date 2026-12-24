@@ -211,8 +211,9 @@ See `doc/testing/case-smtp.md` for configuration details.
       absent: true
     }
 
-`absent: true` fails if the message is found on any attempt, proving it was not delivered. Connection failures
-also look like absence, so pair it with a positive assertion that uses the same server and credentials.
+`absent: true` fails if the message is found on any attempt, proving it was not delivered. It also fails when the
+mailbox could not be read on the last attempt, as when the server is down, the login is refused or the folder does
+not exist: a mailbox that was not looked in does not show the message absent.
 
 ### Copies
 
