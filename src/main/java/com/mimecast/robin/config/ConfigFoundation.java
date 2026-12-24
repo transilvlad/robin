@@ -146,7 +146,11 @@ public abstract class ConfigFoundation implements Serializable {
      * @return String.
      */
     public String getStringProperty(String name, String def) {
-        return hasProperty(name) ? getProperty(name, String.class, "text") : getStringSubProperty(name, def);
+        if (hasProperty(name)) {
+            String value = getProperty(name, String.class, "text");
+            return value != null ? value : def;
+        }
+        return getStringSubProperty(name, def);
     }
 
     /**

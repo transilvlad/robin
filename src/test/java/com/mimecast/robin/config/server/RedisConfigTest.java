@@ -2,6 +2,7 @@ package com.mimecast.robin.config.server;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -52,5 +53,22 @@ class RedisConfigTest {
             assertThrows(IllegalArgumentException.class, () -> new RedisConfig(map).validate(), map.toString());
         }
         assertDoesNotThrow(() -> new RedisConfig(Map.of("poolMaxTotal", 1000, "timeoutMillis", 50)).validate());
+    }
+
+    @Test
+    void aSettingLeftWithoutAValueTakesItsDefault() {
+        Map<String, Object> sentinel = new HashMap<>();
+        sentinel.put("master", null);
+        sentinel.put("password", null);
+        Map<String, Object> map = new HashMap<>(Map.of("sentinel", sentinel));
+        map.put("host", null);
+        map.put("password", null);
+        RedisConfig config = new RedisConfig(map);
+
+        assertDoesNotThrow(config::validate);
+        assertEquals("localhost", config.getHost());
+        assertEquals("", config.getPassword());
+        assertEquals("", config.getSentinelMaster());
+        assertEquals("", config.getSentinelPassword());
     }
 }

@@ -137,7 +137,7 @@ class RspamdConfigTest {
 
         // Should use defaults when values are null
         assertFalse(config.isEnabled());
-        assertNull(config.getHost()); // String property returns null when value is null
+        assertEquals("localhost", config.getHost());
     }
 
     @Test
