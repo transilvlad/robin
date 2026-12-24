@@ -15,6 +15,7 @@ class BlocklistAnswerTest {
             assertTrue(BlocklistAnswer.isListing(listing), listing);
         }
         for (String error : List.of("127.255.255.252", "127.255.255.254", "127.255.255.255", "127.0.0.1",
+                "127.0.1.255", "127.0.2.255",
                 "198.51.100.1", "10.0.0.2", "::1", "127.0.0", "")) {
             assertFalse(BlocklistAnswer.isListing(error), error);
         }

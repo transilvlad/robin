@@ -4,6 +4,7 @@ import com.mimecast.robin.util.LogThrottle;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.xbill.DNS.Lookup;
+import org.xbill.DNS.Name;
 import org.xbill.DNS.Record;
 import org.xbill.DNS.TextParseException;
 import org.xbill.DNS.Type;
@@ -11,6 +12,7 @@ import org.xbill.DNS.Type;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * A DNS blocklist's answer to a query.
@@ -20,6 +22,7 @@ import java.util.List;
  *   <li>127.255.255.0/24: Spamhaus refusing the query, such as 127.255.255.254 for a query through a
  *   public resolver and 127.255.255.255 for too many queries;</li>
  *   <li>127.0.0.1: URIBL and SURBL refusing the query;</li>
+ *   <li>127.0.1.255 and 127.0.2.255: a Spamhaus domain list refusing a query for an IP address;</li>
  *   <li>any address outside 127.0.0.0/8: a resolver answering for a name that does not exist.</li>
  * </ul>
  * A lookup the resolver cannot answer, such as on a timeout or SERVFAIL, failed too. A failed lookup
@@ -34,6 +37,8 @@ record BlocklistAnswer(boolean listed, boolean failed, List<String> addresses) {
 
     // Logs each provider's failure once an hour while it lasts.
     private static final LogThrottle FAILURE_LOG = new LogThrottle(Duration.ofHours(1));
+    // Answers in 127.0.0.0/8 that refuse the query, besides those in 127.255.255.0/24.
+    private static final Set<String> ERROR_CODES = Set.of("127.0.0.1", "127.0.1.255", "127.0.2.255");
 
     /**
      * Queries a blocklist.
@@ -44,7 +49,8 @@ record BlocklistAnswer(boolean listed, boolean failed, List<String> addresses) {
      * @throws TextParseException When the name is not a valid DNS name.
      */
     static BlocklistAnswer query(String name, String provider) throws TextParseException {
-        Lookup lookup = new Lookup(name, Type.A);
+        // As a full name: a relative one is looked up again under each search domain of the host.
+        Lookup lookup = new Lookup(Name.fromString(name, Name.root), Type.A);
         Record[] records = lookup.run();
         switch (lookup.getResult()) {
             case Lookup.SUCCESSFUL -> {
@@ -83,8 +89,8 @@ record BlocklistAnswer(boolean listed, boolean failed, List<String> addresses) {
         }
         if (FAILURE_LOG.due("Blocklist " + provider + " refused")) {
             log.warn("Blocklist {} answered {} with {}, an error code rather than a listing, so its lookups fail. "
-                    + "Spamhaus refuses queries through public DNS resolvers: "
-                    + "set dns.servers to a local recursive resolver",
+                    + "Blocklists refuse queries through public DNS resolvers, and of a kind they do not list: "
+                    + "set dns.servers to a local recursive resolver, and check the provider is in the right list",
                     provider, name, addresses);
         }
         return new BlocklistAnswer(false, true, List.copyOf(addresses));
@@ -92,13 +98,13 @@ record BlocklistAnswer(boolean listed, boolean failed, List<String> addresses) {
 
     /**
      * @param address An address a blocklist answered.
-     * @return True when it lists the name: in 127.0.0.0/8, but not 127.0.0.1 nor 127.255.255.0/24.
+     * @return True when it lists the name: in 127.0.0.0/8, but none of the error codes.
      */
     static boolean isListing(String address) {
         String[] octets = address.split("\\.");
         if (octets.length != 4 || !"127".equals(octets[0])) {
             return false;
         }
-        return !"127.0.0.1".equals(address) && !address.startsWith("127.255.255.");
+        return !ERROR_CODES.contains(address) && !address.startsWith("127.255.255.");
     }
 }
