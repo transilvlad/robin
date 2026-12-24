@@ -56,6 +56,16 @@ class RedisConfigTest {
     }
 
     @Test
+    void settingsOfTheWrongTypeAreRefused() {
+        for (Map<String, Object> map : List.<Map<String, Object>>of(Map.of("host", 6379), Map.of("password", 123),
+                Map.of("user", true), Map.of("tls", "yes"), Map.of("sentinel", "mymaster"),
+                Map.of("sentinel", Map.of("master", 1)), Map.of("sentinel", Map.of("nodes", "sentinel:26379")),
+                Map.of("sentinel", Map.of("user", 1)), Map.of("sentinel", Map.of("password", 1)))) {
+            assertThrows(IllegalArgumentException.class, () -> new RedisConfig(map).validate(), map.toString());
+        }
+    }
+
+    @Test
     void aSettingLeftWithoutAValueTakesItsDefault() {
         Map<String, Object> sentinel = new HashMap<>();
         sentinel.put("master", null);

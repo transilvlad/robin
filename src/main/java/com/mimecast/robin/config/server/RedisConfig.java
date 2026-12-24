@@ -139,12 +139,21 @@ public class RedisConfig extends BasicConfig {
     }
 
     /**
-     * Validates the settings that must lie within bounds.
+     * Reads every setting, so that one of the wrong type or out of bounds is refused where the configuration
+     * is checked, not when a connection is next made.
      *
-     * @throws IllegalArgumentException If a setting is out of bounds.
+     * @throws IllegalArgumentException If a setting is of the wrong type or out of bounds.
      */
     public void validate() {
+        getHost();
         getPort();
+        getUser();
+        getPassword();
+        isTls();
+        getSentinelMaster();
+        getSentinelNodes();
+        getSentinelUser();
+        getSentinelPassword();
         getPoolMaxTotal();
         getTimeoutMillis();
     }
