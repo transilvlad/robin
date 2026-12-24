@@ -72,10 +72,15 @@ fi
 # A standby archives nothing, but with archive_mode on, promoting it marks the new
 # timeline's history and WAL for archiving, so suite-postgres archives them later
 # on this data; the repository is read-only here.
+#
+# A point-in-time restore leaves its target in the primary's postgresql.auto.conf,
+# which a copy of its data holds too; a standby follows its primary past any target.
 set -- postgres -c hba_file=/etc/postgresql/suite-hba.conf \
     -c "primary_conninfo=host=$primary port=5432 user=replicator passfile=$passfile application_name=$slot sslmode=$sslmode${PGSSLROOTCERT:+ sslrootcert=$PGSSLROOTCERT}" \
     -c "primary_slot_name=$slot" \
     -c "restore_command=pgbackrest archive-get %f \"%p\"" \
+    -c recovery_target= -c recovery_target_lsn= -c recovery_target_name= \
+    -c recovery_target_time= -c recovery_target_xid= \
     -c archive_mode=on -c "archive_command=pgbackrest archive-push %p" \
     -c logging_collector=on -c log_directory=/var/log -c log_filename=postgresql-standby.log \
     -c log_rotation_age=0 -c log_rotation_size=0 \

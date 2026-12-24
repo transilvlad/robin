@@ -421,6 +421,10 @@ class PostgresReplicaDrillTest(unittest.TestCase):
         drill.remove_volume("data-a")
         self.postgres("standby", "data-a", "standby")
         wait_until(lambda: self.streaming("primary"), 180, "the standby did not stream after the restore")
+        # The restore left its target in postgresql.auto.conf, which the standby's copy of the data holds too.
+        self.sql("primary", "INSERT INTO pitr VALUES (43)")
+        wait_until(lambda: self.sql("standby", "SELECT count(*) FROM pitr") == "2", 60,
+                   "the standby did not replay past the restore's target")
 
         # A cold copy of the data started against the same repository continues
         # a timeline whose later WAL the repository already holds.
