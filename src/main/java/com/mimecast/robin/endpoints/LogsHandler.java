@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -228,7 +229,12 @@ public class LogsHandler {
             return true;
         }
 
-        int matches = 0;
+        // The newest matches of a file are its last, so those are the ones kept when it has more than there is room for.
+        int roomLines = maxLines - results.lines;
+        int roomChars = maxChars - results.text.length();
+        ArrayDeque<String> kept = new ArrayDeque<>();
+        int keptChars = 0;
+        boolean cut = false;
         try (InputStream file = Files.newInputStream(path);
              InputStream decoded = path.toString().endsWith(".gz") ? new GZIPInputStream(file) : file;
              Reader reader = new InputStreamReader(decoded, StandardCharsets.UTF_8)) {
@@ -236,18 +242,21 @@ public class LogsHandler {
             String line;
             while ((line = lines.next()) != null) {
                 if (line.contains(query)) {
-                    if (!results.add(line)) {
-                        return false;
+                    kept.addLast(line);
+                    keptChars += line.length() + 1;
+                    while (!kept.isEmpty() && (kept.size() > roomLines || keptChars > roomChars)) {
+                        keptChars -= kept.removeFirst().length() + 1;
+                        cut = true;
                     }
-                    matches++;
                 }
             }
-            log.debug("Searched log file: {}, found {} matches", logFilePath, matches);
+            kept.forEach(results::add);
+            log.debug("Searched log file: {}, found {} matches", logFilePath, kept.size());
         } catch (IOException e) {
             log.error("Error reading log file {}: {}", logFilePath, e.getMessage());
             throw new LogsSearchException("Could not read log file: " + logFilePath, e);
         }
-        return true;
+        return !cut;
     }
 
     /**

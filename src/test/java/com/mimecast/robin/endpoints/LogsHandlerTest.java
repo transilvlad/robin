@@ -108,6 +108,24 @@ class LogsHandlerTest {
         assertTrue(result.endsWith("... results cut at 2 lines; narrow the query\n"), result);
     }
 
+    @Test
+    void aCutKeepsTheNewestMatchesOfTheFileItIsCutIn() throws Exception {
+        Path live = tempDir.resolve("cut-live.log");
+        Files.writeString(live, "needle 1\nneedle 2\nother\nneedle 3\nneedle 4\n");
+        String pattern = tempDir.resolve("cut-%d{yyyyMMdd}-%i.log").toString();
+        try {
+            String byLines = new LogsHandler(null, 2, LogsHandler.MAX_CHARS).searchLogs("needle", pattern, live.toString());
+            assertEquals(List.of("needle 3", "needle 4", "... results cut at 2 lines; narrow the query"),
+                    byLines.lines().toList());
+
+            String byChars = new LogsHandler(null, LogsHandler.MAX_LINES, 18).searchLogs("needle", pattern, live.toString());
+            assertEquals(List.of("needle 3", "needle 4", "... results cut at 2 lines; narrow the query"),
+                    byChars.lines().toList());
+        } finally {
+            Files.deleteIfExists(live);
+        }
+    }
+
     /**
      * Tests that LogsHandler throws exception for null query.
      */
