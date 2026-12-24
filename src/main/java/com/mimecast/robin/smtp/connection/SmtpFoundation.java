@@ -309,11 +309,12 @@ public abstract class SmtpFoundation {
             byte[] read;
             int size = 0;
             int lines = 0;
+            boolean complete = false;
             // A hostile server must not make the reply grow without bound.
             while ((read = readLine(REPLY_SIZE_LIMIT - size, null)) != null) {
                 size += read.length;
                 if (++lines > REPLY_LINES_LIMIT) {
-                    throw new SmtpException("Reply has more than " + REPLY_LINES_LIMIT + " lines");
+                    throw new IOException("Reply has more than " + REPLY_LINES_LIMIT + " lines");
                 }
 
                 // Decode the line once instead of three times.
@@ -326,8 +327,13 @@ public abstract class SmtpFoundation {
                 received.append(line);
 
                 if (isSmtpStop(read)) {
+                    complete = true;
                     break;
                 }
+            }
+            // The lines so far say nothing of the reply's last line, which is the one that counts.
+            if (!complete && lines > 0) {
+                throw new IOException("Connection closed in the middle of a reply");
             }
         } catch (IOException e) {
             log.info("Error reading: {}", e.getMessage());
@@ -393,14 +399,14 @@ public abstract class SmtpFoundation {
      * @param limit    Maximum line length.
      * @param response SMTP reply to send for a longer line, or null when reading replies.
      * @return Byte array, or null at end of stream.
-     * @throws SmtpException Line longer than the limit.
-     * @throws IOException   Unable to communicate.
+     * @throws SmtpProtocolException Line longer than the limit, with a reply to send for it.
+     * @throws IOException           Unable to communicate, or a reply longer than the limit.
      */
     private byte[] readLine(int limit, String response) throws IOException {
         byte[] line = inc.readLine(limit + 1);
         if (line != null && line.length > limit) {
             throw response != null ? new SmtpProtocolException(response)
-                    : new SmtpException("Reply longer than " + REPLY_SIZE_LIMIT + " bytes");
+                    : new IOException("Reply longer than " + REPLY_SIZE_LIMIT + " bytes");
         }
         return line;
     }

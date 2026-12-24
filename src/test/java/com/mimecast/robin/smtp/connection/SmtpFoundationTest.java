@@ -108,7 +108,7 @@ class SmtpFoundationTest {
         ConnectionMock connection = new ConnectionMock(new StringBuilder(
                 "250-x\r\n".repeat(SmtpFoundation.REPLY_LINES_LIMIT) + "250 x\r\n"));
 
-        assertThrows(SmtpException.class, () -> connection.read("250"));
+        assertThrows(IOException.class, () -> connection.read("250"));
     }
 
     @Test
@@ -117,7 +117,19 @@ class SmtpFoundationTest {
                 "250-" + "x".repeat(SmtpFoundation.REPLY_SIZE_LIMIT / 2) + "\r\n"
                         + "250 " + "x".repeat(SmtpFoundation.REPLY_SIZE_LIMIT / 2) + "\r\n"));
 
-        assertThrows(SmtpException.class, () -> connection.read("250"));
+        assertThrows(IOException.class, () -> connection.read("250"));
+    }
+
+    @Test
+    void readRefusesAReplyThatEndsAfterAContinuationLine() {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder("250-queued\r\n"));
+
+        assertThrows(IOException.class, () -> connection.read("250"));
+    }
+
+    @Test
+    void readReturnsNothingWhenTheStreamEndsBeforeAReply() throws Exception {
+        assertEquals("", new ConnectionMock(new StringBuilder()).read("250"));
     }
 
     @Test

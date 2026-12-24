@@ -2,6 +2,7 @@ package com.mimecast.robin.smtp;
 
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.connection.SmtpFoundation;
 import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -77,6 +78,42 @@ class EmailDeliveryTest {
         assertTrue(connection.getSession().getSessionTransactionList().getEnvelopes().get(0).getBdat().isEmpty());
 
         assertEquals("221 2.0.0 Closing connection", connection.getSession().getSessionTransactionList().getLast("QUIT").getResponse());
+    }
+
+    @Test
+    void aFinalReplyThatEndsAfterAContinuationLineDoesNotCommitTheMessage() {
+        StringBuilder stringBuilder = new StringBuilder();
+        stringBuilder.append("220 example.com ESMTP\r\n");
+        stringBuilder.append("250 HELP\r\n");
+        stringBuilder.append("250 2.1.0 Sender OK\r\n");
+        stringBuilder.append("250 2.1.5 Recipient OK\r\n");
+        stringBuilder.append("354 Ready and willing\r\n");
+        stringBuilder.append("250-2.0.0 Received\r\n");
+
+        ConnectionMock connection = getConnection(stringBuilder);
+        new EmailDeliveryMock(connection).send();
+
+        assertFalse(connection.getSession().getSessionTransactionList().getEnvelopes().get(0).isMessageCommitted());
+        assertEquals("101 Connection closed in the middle of a reply",
+                connection.getSession().getSessionTransactionList().getErrors().get(0).getResponse());
+    }
+
+    @Test
+    void aFinalReplyWithTooManyLinesIsRecordedAsTheDeliveryError() {
+        StringBuilder stringBuilder = new StringBuilder();
+        stringBuilder.append("220 example.com ESMTP\r\n");
+        stringBuilder.append("250 HELP\r\n");
+        stringBuilder.append("250 2.1.0 Sender OK\r\n");
+        stringBuilder.append("250 2.1.5 Recipient OK\r\n");
+        stringBuilder.append("354 Ready and willing\r\n");
+        stringBuilder.append("250-x\r\n".repeat(SmtpFoundation.REPLY_LINES_LIMIT + 1));
+
+        ConnectionMock connection = getConnection(stringBuilder);
+        new EmailDeliveryMock(connection).send();
+
+        assertFalse(connection.getSession().getSessionTransactionList().getEnvelopes().get(0).isMessageCommitted());
+        assertEquals("101 Reply has more than " + SmtpFoundation.REPLY_LINES_LIMIT + " lines",
+                connection.getSession().getSessionTransactionList().getErrors().get(0).getResponse());
     }
 
     @Test
