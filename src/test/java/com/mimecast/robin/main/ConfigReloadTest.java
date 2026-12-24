@@ -151,6 +151,18 @@ class ConfigReloadTest {
     }
 
     @Test
+    void anAdaptiveRateSwitchThatIsNotABooleanRefusesStartupAndTheReload() throws Exception {
+        var originalServer = Config.getServer();
+        Files.writeString(directory.resolve("server.json5"), "{hostname:'should-not-apply.test',adaptiveRate:{enabled:'true'}}");
+
+        assertThrows(IllegalStateException.class, Config::triggerReload);
+        assertSame(originalServer, Config.getServer());
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> Config.initServer(directory.resolve("server.json5").toString()));
+        assertEquals("server.json5 adaptiveRate: enabled must be true or false: true", error.getMessage());
+    }
+
+    @Test
     void aTrustedLoadBalancerThatIsNotAnAddressRefusesStartupAndTheReload() throws Exception {
         var originalServer = Config.getServer();
         Files.writeString(directory.resolve("server.json5"),

@@ -25,9 +25,14 @@ public class AdaptiveRateConfig {
      * Check if adaptive rate limiting is enabled.
      *
      * @return true if adaptive rate limiting is enabled, false otherwise.
+     * @throws IllegalArgumentException Enabled flag is not a boolean.
      */
     public boolean isEnabled() {
-        return map.containsKey("enabled") && (Boolean) map.get("enabled");
+        Object enabled = map.get("enabled");
+        if (enabled != null && !(enabled instanceof Boolean)) {
+            throw new IllegalArgumentException("enabled must be true or false: " + enabled);
+        }
+        return Boolean.TRUE.equals(enabled);
     }
 
     /**

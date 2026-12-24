@@ -851,6 +851,7 @@ public class ServerConfig extends ConfigFoundation {
         validateSection("smtpConfig", "", () -> getSmtpConfig().getProxyProtocolTrusted());
         validateSection("secureConfig", "", () -> getSecureConfig().getProxyProtocolTrusted());
         validateSection("submissionConfig", "", () -> getSubmissionConfig().getProxyProtocolTrusted());
+        validateSection("adaptiveRate", "", () -> getAdaptiveRateConfig().isEnabled());
         validateSection("blocklist", "", () -> getBlocklistConfig().validate());
         validateSection("whitelist", "", () -> getWhitelistConfig().validate());
         validateSection("dovecot", "", () -> getDovecot().validate());
