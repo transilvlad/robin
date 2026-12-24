@@ -118,7 +118,24 @@ public abstract class ConfigFoundation implements Serializable {
      * @return String.
      */
     public String getStringProperty(String name) {
-        return map.get(name) != null ? (String) map.get(name) : null;
+        return getProperty(name, String.class, "text");
+    }
+
+    /**
+     * Gets a property of the type its setting takes.
+     *
+     * @param name Property name.
+     * @param type Type of the value.
+     * @param form The type as an error names it.
+     * @return The value, or null when there is none.
+     * @throws IllegalArgumentException If the value is of another type, naming the property.
+     */
+    private <T> T getProperty(String name, Class<T> type, String form) {
+        Object value = map.get(name);
+        if (value != null && !type.isInstance(value)) {
+            throw new IllegalArgumentException(name + " must be " + form + ": " + value);
+        }
+        return type.cast(value);
     }
 
     /**
@@ -129,7 +146,7 @@ public abstract class ConfigFoundation implements Serializable {
      * @return String.
      */
     public String getStringProperty(String name, String def) {
-        return hasProperty(name) ? (String) map.get(name) : getStringSubProperty(name, def);
+        return hasProperty(name) ? getProperty(name, String.class, "text") : getStringSubProperty(name, def);
     }
 
     /**
@@ -173,7 +190,14 @@ public abstract class ConfigFoundation implements Serializable {
             if (prop instanceof Short) {
                 return ((Short) prop).longValue();
             }
-            return prop instanceof Double ? ((Double) prop).longValue() : Long.parseLong((String) map.get(name));
+            if (prop instanceof Double) {
+                return ((Double) prop).longValue();
+            }
+            try {
+                return Long.parseLong(getProperty(name, String.class, "a number"));
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(name + " must be a number: " + prop, e);
+            }
         }
         return 0L;
     }
@@ -222,7 +246,8 @@ public abstract class ConfigFoundation implements Serializable {
      * @return Double.
      */
     public Double getDoubleProperty(String name, Double def) {
-        return map.get(name) != null ? (Double) map.get(name) : def;
+        Double value = getProperty(name, Double.class, "a number");
+        return value != null ? value : def;
     }
 
     /**
@@ -232,7 +257,8 @@ public abstract class ConfigFoundation implements Serializable {
      * @return Boolean.
      */
     public Boolean getBooleanProperty(String name) {
-        return map.get(name) != null && (Boolean) map.get(name);
+        Boolean value = getProperty(name, Boolean.class, "true or false");
+        return value != null && value;
     }
 
     /**
@@ -253,7 +279,7 @@ public abstract class ConfigFoundation implements Serializable {
      * @return List.
      */
     public List getListProperty(String name) {
-        return map.containsKey(name) ? (List) map.get(name) : new ArrayList<>();
+        return map.containsKey(name) ? getProperty(name, List.class, "a list") : new ArrayList<>();
     }
 
     /**
@@ -274,7 +300,7 @@ public abstract class ConfigFoundation implements Serializable {
      * @return Map.
      */
     public Map getMapProperty(String name) {
-        return map.containsKey(name) ? (Map) map.get(name) : new HashMap<>();
+        return map.containsKey(name) ? getProperty(name, Map.class, "an object") : new HashMap<>();
     }
 
     /**

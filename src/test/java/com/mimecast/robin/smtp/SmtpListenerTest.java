@@ -484,7 +484,7 @@ class SmtpListenerTest {
 
     @Test
     void admissionFailureClosesOnlyThatClient() throws Exception {
-        // A non-boolean enabled flag makes the GeoIP check throw a ClassCastException.
+        // A non-boolean enabled flag makes the GeoIP check throw.
         Files.writeString(directory.resolve("server.json5"),
                 "{hostname:'fixture.test',rbl:{enabled:false},blocklist:{enabled:false},geoip:{enabled:'yes'}}");
         Config.initServer(directory.resolve("server.json5").toString());
