@@ -38,7 +38,8 @@ final class ScannerFailurePolicy {
                 : action.equals("reject") ? "rejected" : "deferred");
         result.put("error", Map.of("code", "scan_failure", "type", failureType));
         envelope.addScanResult(result);
-        log.warn("Scanner {} failed; configured onFailure action is {} ({})", scanner, action, failureType);
+        log.warn("Scanner {} failed; configured onFailure action is {} ({}: {})", scanner, action, failureType,
+                cause.getMessage());
 
         if (action.equals("continue")) {
             return true;

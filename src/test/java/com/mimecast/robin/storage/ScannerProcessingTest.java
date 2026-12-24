@@ -12,6 +12,7 @@ import com.mimecast.robin.scanners.ClamAVMockServer;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.ProxyEmailDelivery;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.connection.LogCapture;
 import com.mimecast.robin.smtp.extension.server.ServerData;
 import com.mimecast.robin.smtp.verb.Verb;
 import okhttp3.mockwebserver.MockResponse;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.io.IOException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -43,6 +45,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @Isolated
 class ScannerProcessingTest {
+
+    @Test
+    void aScannerFailureIsLoggedWithItsCause() throws IOException {
+        try (LogCapture capture = new LogCapture(ScannerFailurePolicy.class)) {
+            assertTrue(ScannerFailurePolicy.apply(null, new MessageEnvelope(), "clamav", "continue",
+                    new IOException("INSTREAM size limit exceeded")));
+
+            assertTrue(capture.getLog().contains("INSTREAM size limit exceeded"), capture.getLog());
+        }
+    }
     @TempDir
     Path dir;
 
