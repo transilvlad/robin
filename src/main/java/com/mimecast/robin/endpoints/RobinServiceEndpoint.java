@@ -301,7 +301,9 @@ public class RobinServiceEndpoint extends ServiceEndpoint {
             String response = GSON.toJson(result);
             sendResponse(exchange, 200, "application/json; charset=utf-8", response);
         } catch (Exception e) {
-            log.error("Failed to reload configuration: {}", e.getMessage());
+            // The reply stays general; the log names the file or setting that was refused.
+            log.error("Failed to reload configuration: {}{}", e.getMessage(),
+                    e.getCause() != null ? ": " + e.getCause().getMessage() : "");
             String errorResponse = GSON.toJson(Map.of("status", "error", "applied", false,
                     "message", "Configuration reload failed; prior snapshot retained"));
             sendResponse(exchange, 500, "application/json; charset=utf-8", errorResponse);

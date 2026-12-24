@@ -129,7 +129,7 @@ public class Config {
             }
             log.debug("Reloaded properties file: {}", path);
         } catch (IOException | RuntimeException e) {
-            log.error("Properties auto-reload failed; prior snapshot retained");
+            log.error("Properties auto-reload failed; prior snapshot retained: {}", e.getMessage());
         }
     }
 
@@ -188,7 +188,7 @@ public class Config {
                                 }
                                 log.debug("Reloaded server file: {}", path);
                             } catch (IOException | RuntimeException e) {
-                                log.error("Server auto-reload failed; prior snapshot retained");
+                                log.error("Server auto-reload failed; prior snapshot retained: {}", e.getMessage());
                             }
                         },
                         serverAutoReload.getLongProperty("delaySeconds", 300L),

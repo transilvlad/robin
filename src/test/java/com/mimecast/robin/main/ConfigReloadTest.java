@@ -3,6 +3,7 @@ package com.mimecast.robin.main;
 import com.mimecast.robin.config.ConfigLoader;
 import com.mimecast.robin.config.ConfigSourceFingerprint;
 import com.mimecast.robin.config.store.ConfigStoreSyncManager;
+import com.mimecast.robin.smtp.connection.LogCapture;
 import com.mimecast.robin.smtp.security.BlocklistMatcher;
 import com.mimecast.robin.smtp.security.WhitelistMatcher;
 import org.junit.jupiter.api.AfterEach;
@@ -70,6 +71,16 @@ class ConfigReloadTest {
         Config.reloadProperties(directory.resolve("properties.json5").toString());
 
         assertEquals("kept", Config.getProperties().getStringProperty("customValue"));
+    }
+
+    @Test
+    void aScheduledReloadThatFailsLogsWhy() {
+        try (LogCapture capture = new LogCapture(Config.class)) {
+            Config.reloadProperties(directory.resolve("missing.json5").toString());
+
+            assertTrue(capture.getLog().contains("prior snapshot retained") && capture.getLog().contains("missing.json5"),
+                    capture.getLog());
+        }
     }
 
     @Test
