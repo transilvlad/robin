@@ -225,6 +225,21 @@ class QueuePayloadCodecTest {
     }
 
     @Test
+    void aCountBeyondThePayloadsSizeIsRefusedBeforeItIsAllocated() {
+        Session session = new Session().setUID("session-3").setMx(List.of("mx.example.test"));
+        session.setProtocols(new String[]{"TLSv1.3"});
+        byte[] payload = QueuePayloadCodec.serialize(new RelaySession(session));
+
+        for (String entry : List.of("TLSv1.3", "mx.example.test")) {
+            byte[] corrupt = payload.clone();
+            // The count of a list comes before the length of its first entry.
+            int count = new String(corrupt, StandardCharsets.ISO_8859_1).indexOf(entry) - 2 * Integer.BYTES;
+            corrupt[count] = 0x7f;
+            assertThrows(QueuePayloadException.class, () -> QueuePayloadCodec.deserialize(corrupt), entry);
+        }
+    }
+
+    @Test
     void configurationAnEnvelopeHoldsKeepsTheSerialVersionOfEarlierReleases() throws Exception {
         Map<Class<?>, Long> released = Map.of(
                 AssertConfig.class, -5313349816586226384L,

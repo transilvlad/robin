@@ -312,7 +312,7 @@ final class QueuePayloadCodec {
         SecurityPolicy.PolicyType type = readEnum(input, SecurityPolicy.PolicyType.class);
         String mxHostname = readString(input);
         String mtaStsPolicy = readString(input);
-        int daneCount = input.readInt();
+        int daneCount = readCount(input);
         List<DaneRecord> daneRecords = new ArrayList<>(Math.max(0, daneCount));
         for (int i = 0; i < daneCount; i++) {
             daneRecords.add(new DaneRecord(
@@ -375,7 +375,7 @@ final class QueuePayloadCodec {
     }
 
     private static String[] readStringArray(DataInputStream input) throws IOException {
-        int size = input.readInt();
+        int size = readCount(input);
         if (size < 0) {
             return null;
         }
@@ -398,7 +398,7 @@ final class QueuePayloadCodec {
     }
 
     private static List<String> readStringList(DataInputStream input) throws IOException {
-        int size = input.readInt();
+        int size = readCount(input);
         if (size < 0) {
             return null;
         }
@@ -407,6 +407,18 @@ final class QueuePayloadCodec {
             values.add(readString(input));
         }
         return values;
+    }
+
+    /**
+     * Reads how many entries follow, each four bytes or more, so a count the rest of the payload
+     * cannot hold, as a corrupt one, is refused before room is made for it.
+     */
+    private static int readCount(DataInputStream input) throws IOException {
+        int count = input.readInt();
+        if (count > input.available() / Integer.BYTES) {
+            throw new QueuePayloadException("Queue payload counts more entries than it holds: " + count);
+        }
+        return count;
     }
 
     private static void writeString(DataOutputStream output, String value) throws IOException {
