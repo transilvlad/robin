@@ -179,7 +179,9 @@ values and collections, as one written to a shared database by someone other
 than Robin may, is not delivered: a claim hands it back and sets it
 aside for 15 minutes, with the reason as its last error, so it does not hold up
 the items due with it. It stays listed, so an administrator can delete it, and
-a node that can read it, such as one upgraded, delivers it. With Redis, so is
+a node that can read it, such as one upgraded, delivers it. MapDB cannot delete
+an item it cannot read: the API reports it under `unreadable`, and the queue file
+has to be rebuilt. With Redis, so is
 an item whose payload is gone, or whose queue fields, such as its retry count,
 were changed to values that do not parse; it is listed with the fields that can
 be read. With MapDB,
