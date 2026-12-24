@@ -190,23 +190,85 @@ class SubmissionLimitsTest {
         }
     }
 
+    @Test
+    void sessionsAdmittedWhileSharedLimitsWereUnavailableCountAgainstTheSharedLimitUntilTheyEnd() {
+        policy(Map.of("concurrentConnections", 2L), Map.of("concurrentConnections", 5L));
+        try (var store = new CountingStore()) {
+            var recovered = new SubmissionLimits(time::get, 100, () -> store);
+            store.unavailable = true;
+            assertTrue(recovered.admit("alice@example.com", "a1"));
+            assertTrue(recovered.admit("alice@example.com", "a2"));
+
+            store.unavailable = false;
+            assertFalse(recovered.admit("alice@example.com", "a3"), "Both slots are taken, on this node");
+            recovered.release("a1");
+            assertTrue(recovered.admit("alice@example.com", "a3"));
+            assertEquals(Map.of("submission:account:alice@example.com", 1, "submission:domain:example.com", 4),
+                    store.maxima, "Asked for what the session still open here leaves");
+        }
+    }
+
+    @Test
+    void failuresCountedWhileSharedLimitsWereUnavailableAddToThoseCountedSince() {
+        policy(Map.of("authFailures", 2L), Map.of());
+        try (var store = new CountingStore()) {
+            var recovered = new SubmissionLimits(time::get, 100, () -> store);
+            store.unavailable = true;
+            recovered.recordFailure("alice@example.com");
+            store.unavailable = false;
+            assertTrue(recovered.canAuthenticate("alice@example.com"));
+
+            recovered.recordFailure("alice@example.com");
+
+            assertFalse(recovered.canAuthenticate("alice@example.com"), "One counted here and one in Redis");
+        }
+    }
+
     /**
-     * A shared store holding window counters in memory.
+     * A shared store holding window counters and slots in memory, which can be made unavailable.
      */
     private static final class CountingStore extends SharedLimitStore {
         final Map<String, Long> counters = new java.util.concurrent.ConcurrentHashMap<>();
+        private final Map<String, Map<String, Integer>> leases = new java.util.concurrent.ConcurrentHashMap<>();
+        volatile Map<String, Integer> maxima = Map.of();
+        volatile boolean unavailable;
 
         CountingStore() {
             super(new DistributedRateConfig(Map.of("enabled", true, "host", "localhost", "port", 1)));
         }
 
         @Override public boolean charge(List<Charge> charges, long windowSeconds) {
+            reach();
             charges.forEach(charge -> counters.merge(charge.name(), charge.amount(), Long::sum));
             return true;
         }
 
         @Override public long count(String name) {
+            reach();
             return counters.getOrDefault(name, 0L);
+        }
+
+        @Override public String acquire(Map<String, Integer> maxima) {
+            reach();
+            this.maxima = Map.copyOf(maxima);
+            for (var slot : maxima.entrySet()) {
+                if (leases.values().stream().filter(lease -> lease.containsKey(slot.getKey())).count() >= slot.getValue()) {
+                    return null;
+                }
+            }
+            String leaseId = java.util.UUID.randomUUID().toString();
+            leases.put(leaseId, Map.copyOf(maxima));
+            return leaseId;
+        }
+
+        @Override public void release(String leaseId) {
+            leases.remove(leaseId);
+        }
+
+        private void reach() {
+            if (unavailable) {
+                throw new DistributedRedis.Unavailable("test", "unavailable", null);
+            }
         }
     }
 

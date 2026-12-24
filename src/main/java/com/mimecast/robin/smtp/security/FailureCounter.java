@@ -66,12 +66,14 @@ public final class FailureCounter {
      * @return True if below the limit.
      */
     public boolean below(String key, long limit, long windowNanos) {
-        // Failures counted on this node: while the shared store was unavailable, or of keys it does not count.
-        if (localFailures(key, windowNanos) >= limit) return false;
+        // Failures counted on this node: while the shared store was unavailable, or of keys it does not
+        // count. The shared store has none of them, so they add to those it counts.
+        long failures = localFailures(key, windowNanos);
+        if (failures >= limit) return false;
         SharedLimitStore store = shared.get();
         if (store != null) {
             try {
-                return store.count(prefix + key) < limit;
+                return store.count(prefix + key) < limit - failures;
             } catch (DistributedRedis.Unavailable e) {
                 sharedUnavailable(e);
             }
@@ -92,7 +94,7 @@ public final class FailureCounter {
     }
 
     /**
-     * Gets the failures of a key in its window, the larger of those counted here and in the shared store.
+     * Gets the failures of a key in its window: those counted here and those in the shared store.
      *
      * @param key         Key.
      * @param windowNanos Window length.
@@ -103,7 +105,7 @@ public final class FailureCounter {
         SharedLimitStore store = shared.get();
         if (store != null) {
             try {
-                failures = Math.max(failures, store.count(prefix + key));
+                failures += store.count(prefix + key);
             } catch (DistributedRedis.Unavailable e) {
                 sharedUnavailable(e);
             }

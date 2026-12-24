@@ -251,12 +251,20 @@ public final class SubmissionLimits {
             return false;
         }
         Map<String, Integer> slots = new HashMap<>();
-        if (policy.account.connections > 0) {
-            slots.put("submission:account:" + accountKey, (int) Math.min(Integer.MAX_VALUE, policy.account.connections));
-        }
         String domainKey = domain(accountKey);
-        if (domainKey != null && policy.domain.connections > 0) {
-            slots.put("submission:domain:" + domainKey, (int) Math.min(Integer.MAX_VALUE, policy.domain.connections));
+        synchronized (this) {
+            // Less the sessions this node admitted while the shared store was unavailable: they hold
+            // no slot there, and are counted here until they end.
+            if (policy.account.connections > 0) {
+                long free = policy.account.connections - unshared("account:" + accountKey);
+                if (free <= 0) return false;
+                slots.put("submission:account:" + accountKey, (int) Math.min(Integer.MAX_VALUE, free));
+            }
+            if (domainKey != null && policy.domain.connections > 0) {
+                long free = policy.domain.connections - unshared("domain:" + domainKey);
+                if (free <= 0) return false;
+                slots.put("submission:domain:" + domainKey, (int) Math.min(Integer.MAX_VALUE, free));
+            }
         }
         String leaseId = slots.isEmpty() ? null : store.acquire(slots);
         if (!slots.isEmpty() && leaseId == null) return false;
@@ -271,6 +279,15 @@ public final class SubmissionLimits {
             throw e;
         }
         return true;
+    }
+
+    /**
+     * @return The sessions counted here under a key that hold no shared slot.
+     */
+    private long unshared(String key) {
+        Usage tracked = usage.get(key);
+        return tracked == null ? 0
+                : tracked.connections.stream().filter(sessionId -> !sharedSessions.containsKey(sessionId)).count();
     }
 
     public void release(String sessionId) {
