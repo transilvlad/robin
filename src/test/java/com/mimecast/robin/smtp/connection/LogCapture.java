@@ -37,6 +37,11 @@ public final class LogCapture extends AbstractAppender implements AutoCloseable 
     private final long thread = Thread.currentThread().threadId();
 
     /**
+     * Keeps the events of every thread instead.
+     */
+    private volatile boolean anyThread = false;
+
+    /**
      * Formatted messages captured.
      */
     private final List<String> messages = new CopyOnWriteArrayList<>();
@@ -64,9 +69,19 @@ public final class LogCapture extends AbstractAppender implements AutoCloseable 
         logger.setLevel(Level.INFO);
     }
 
+    /**
+     * Keeps the events of every thread, for code that logs on threads of its own.
+     *
+     * @return Self.
+     */
+    public LogCapture anyThread() {
+        anyThread = true;
+        return this;
+    }
+
     @Override
     public void append(LogEvent event) {
-        if (event.getThreadId() == thread) {
+        if (anyThread || event.getThreadId() == thread) {
             messages.add(event.getMessage().getFormattedMessage());
         }
     }

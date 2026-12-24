@@ -3,6 +3,7 @@ package com.mimecast.robin.smtp;
 import com.mimecast.robin.config.ConfigLoader;
 import com.mimecast.robin.config.server.ListenerConfig;
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.smtp.connection.LogCapture;
 import com.mimecast.robin.smtp.security.ConnectionStore;
 import com.mimecast.robin.smtp.security.ConnectionTracker;
 import com.mimecast.robin.smtp.security.LocalConnectionStore;
@@ -169,6 +170,24 @@ class SmtpListenerTest {
     }
 
     @Test
+    void aRefusedClientIsLoggedByItsAddressBesideThePrefixItIsCountedUnder() throws Exception {
+        try (LogCapture logs = new LogCapture(SmtpListener.class).anyThread()) {
+            withListener(new LocalConnectionStore(), Map.of("maxConnectionsPerIp", 1L,
+                    "proxyProtocolTrusted", List.of("127.0.0.1")), "ipv6PrefixLength:64", port -> {
+                try (Socket first = proxied(port, "PROXY TCP6 2001:db8:1:2::7 ::1 51000 25")) {
+                    assertTrue(firstLine(first).startsWith("220"));
+                    try (Socket neighbour = proxied(port, "PROXY TCP6 2001:db8:1:2::8 ::1 51001 25")) {
+                        assertNull(firstLine(neighbour), "The prefix already has its one connection");
+                    }
+                }
+            });
+
+            assertTrue(logs.getLog().contains("Rejecting connection from 2001:db8:1:2:0:0:0:8 (2001:db8:1:2::/64): "),
+                    logs.getLog());
+        }
+    }
+
+    @Test
     void aTrustedBalancersOwnConnectionsAreNotHeldToTheLimits() throws Exception {
         withListener(new LocalConnectionStore(), Map.of("maxConnectionsPerIp", 1L, "maxConnectionsPerWindow", 2L,
                 "proxyProtocolTrusted", List.of("127.0.0.1")), port -> {
@@ -285,7 +304,7 @@ class SmtpListenerTest {
         try (var executor = Executors.newFixedThreadPool(12)) {
             List<Future<Boolean>> admitted = new ArrayList<>();
             for (int i = 0; i < 12; i++) {
-                admitted.add(executor.submit(() -> listener.admitConnection(new Socket(), "10.0.0.1", false, config)));
+                admitted.add(executor.submit(() -> listener.admitConnection(new Socket(), "10.0.0.1", "10.0.0.1", false, config)));
             }
             int count = 0;
             for (Future<Boolean> admission : admitted) {
@@ -335,8 +354,8 @@ class SmtpListenerTest {
                 "maxConnectionsPerWindow", 0L));
         var listener = new SmtpListener(0, "127.0.0.1", config, false, false);
         try {
-            assertTrue(listener.admitConnection(new Socket(), "10.0.0.1", true, config));
-            assertTrue(listener.admitConnection(new Socket(), "10.0.0.1", true, config));
+            assertTrue(listener.admitConnection(new Socket(), "10.0.0.1", "10.0.0.1", true, config));
+            assertTrue(listener.admitConnection(new Socket(), "10.0.0.1", "10.0.0.1", true, config));
         } finally {
             ConnectionTracker.setStore(new LocalConnectionStore());
         }
@@ -371,7 +390,7 @@ class SmtpListenerTest {
             List<Future<Boolean>> admitted = new ArrayList<>();
             for (int i = 0; i < 12; i++) {
                 String address = "10.0.0." + i;
-                admitted.add(executor.submit(() -> listener.admitConnection(new Socket(), address, false, config)));
+                admitted.add(executor.submit(() -> listener.admitConnection(new Socket(), address, address, false, config)));
             }
             int count = 0;
             for (Future<Boolean> admission : admitted) {
