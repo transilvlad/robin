@@ -6,6 +6,7 @@ import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.io.File;
 import java.io.IOException;
@@ -28,6 +29,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MapDBQueueDatabaseIntegrityTest {
+
+    /**
+     * Lock of the tests that switch whether {@link NewerPayload} can be read.
+     */
+    private static final String NEWER_PAYLOAD = "MapDBQueueDatabaseIntegrityTest.NewerPayload";
 
     @TempDir
     Path tempDir;
@@ -261,6 +267,29 @@ class MapDBQueueDatabaseIntegrityTest {
     }
 
     @Test
+    @ResourceLock(NEWER_PAYLOAD)
+    void aClaimOnAnItemThatCanNoLongerBeReadIsLostNotAFailureOfTheQueue() {
+        MapDBQueueDatabase<NewerPayload> database =
+                new MapDBQueueDatabase<>(tempDir.resolve("extend-unreadable.db").toFile(), 1, false, 0);
+        database.initialize();
+        try {
+            NewerPayload.readable = true;
+            database.enqueue(QueueItem.restore("claimed", 100, new NewerPayload()).readyAt(1));
+            QueueItem<NewerPayload> claimed = database.claimReady(1, 2, "consumer", 1000).getFirst();
+
+            NewerPayload.readable = false;
+
+            // An exception would be taken for a queue that does not answer, and hold up every other renewal.
+            assertFalse(database.extendClaim(claimed, 2000));
+            assertFalse(database.extendClaim(claimed, 2000), "Quarantined, not read again");
+        } finally {
+            NewerPayload.readable = false;
+            database.close();
+        }
+    }
+
+    @Test
+    @ResourceLock(NEWER_PAYLOAD)
     void anItemANodeCouldNotReadIsDeliveredByOneThatCan() {
         File queueFile = tempDir.resolve("readable-again.db").toFile();
         MapDBQueueDatabase<NewerPayload> database = new MapDBQueueDatabase<>(queueFile, 1, false, 0);

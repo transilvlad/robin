@@ -319,16 +319,26 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
 
     @Override
     public synchronized boolean extendClaim(QueueItem<T> item, long claimUntilEpochSeconds) {
-        QueueItem<T> stored = readItem(item.getUid());
-        if (!item.hasHeldClaim() || stored == null || !item.isHeldClaimCurrent(stored)) {
+        if (quarantinedUids.contains(item.getUid())) {
             return false;
         }
-        removeIndexes(stored);
-        stored.setClaimedUntilEpochSeconds(claimUntilEpochSeconds);
-        putItem(stored);
-        commit();
-        item.renewHeldClaim(claimUntilEpochSeconds);
-        return true;
+        try {
+            QueueItem<T> stored = readItem(item.getUid());
+            if (!item.hasHeldClaim() || stored == null || !item.isHeldClaimCurrent(stored)) {
+                return false;
+            }
+            removeIndexes(stored);
+            stored.setClaimedUntilEpochSeconds(claimUntilEpochSeconds);
+            putItem(stored);
+            commit();
+            item.renewHeldClaim(claimUntilEpochSeconds);
+            return true;
+        } catch (Exception | AssertionError e) {
+            // Writing an item reads those stored beside it too; see readItem. The claim is lost, not the
+            // queue: a failure here would stop the claims of the other deliveries being extended.
+            quarantineMutation(item.getUid(), "EXTEND", e);
+            return false;
+        }
     }
 
     @Override
