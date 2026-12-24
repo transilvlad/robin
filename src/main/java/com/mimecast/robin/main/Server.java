@@ -243,7 +243,7 @@ public class Server extends Foundation {
         ServerConfig serverConfig = Config.getServer();
 
         // Initialize bot executor service.
-        botSlots = new Semaphore(serverConfig.getBots().getThreads() + serverConfig.getBots().getQueueSize());
+        botSlots = newBotSlots(serverConfig.getBots());
         botExecutor = newBotExecutor(serverConfig.getBots());
         log.info("Bot processing thread pool initialized");
 
@@ -653,6 +653,17 @@ public class Server extends Foundation {
      * @param config Bot configuration.
      * @return Bot executor.
      */
+    /**
+     * Creates the slots for the bot batches running and waiting: {@code threads} plus {@code queueSize}.
+     *
+     * @param config Bot configuration.
+     * @return Bot slots.
+     */
+    static Semaphore newBotSlots(BotConfig config) {
+        // Summed as long: a queueSize meant as unbounded would otherwise leave no slot at all.
+        return new Semaphore((int) Math.min(Integer.MAX_VALUE, (long) config.getThreads() + config.getQueueSize()));
+    }
+
     static ThreadPoolExecutor newBotExecutor(BotConfig config) {
         ThreadPoolExecutor executor = new ThreadPoolExecutor(config.getThreads(), config.getThreads(),
                 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());

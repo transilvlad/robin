@@ -17,10 +17,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class BotExecutorTest {
 
     @Test
+    void aQueueSizeMeantAsUnboundedStillLeavesRoom() {
+        assertTrue(Server.newBotSlots(new BotConfig(Map.of("queueSize", (long) Integer.MAX_VALUE))).tryAcquire());
+    }
+
+    @Test
     void reservesRoomForThreadsAndQueueAndCountsRefusals() {
         Semaphore previous = Server.botSlots;
         BotConfig config = new BotConfig(Map.of("threads", 1L, "queueSize", 1L));
-        Server.botSlots = new Semaphore(config.getThreads() + config.getQueueSize());
+        Server.botSlots = Server.newBotSlots(config);
         try {
             assertTrue(Server.reserveBotSlot());
             assertTrue(Server.reserveBotSlot());
