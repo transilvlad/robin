@@ -48,6 +48,7 @@ import java.util.TimeZone;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -547,6 +548,10 @@ class ServerDataTest {
             assertEquals(2, stored.size());
             assertTrue(stored.get(0).endsWith(first), stored.get(0));
             assertTrue(stored.get(1).endsWith(second), stored.get(1));
+            try (Stream<Path> files = Files.walk(tempDirectory)) {
+                assertEquals(List.of(), files.filter(Files::isRegularFile).toList(),
+                        "A message held in memory is not written out for a raw webhook that reads its stream");
+            }
         } finally {
             Factories.setStorageProcessors(originalProcessors);
             storage.clear();
