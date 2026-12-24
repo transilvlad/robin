@@ -40,6 +40,7 @@ services:
     <<: *postgres-image
     container_name: suite-postgres-standby
     restart: unless-stopped
+    init: true
     security_opt: [no-new-privileges:true]
     # The production primary's limits, which preflight requires of every service.
     mem_limit: 1g

@@ -159,6 +159,9 @@ class ComposeModelTest(unittest.TestCase):
                     # that Compose's init, not PostgreSQL, adopts, and archives through
                     # the suite's script; a failing repository never fills its volume.
                     self.assertTrue(primary["init"])
+                    # The standby's script waits for the primary and copies it before it starts
+                    # PostgreSQL, and only an init process passes a stop on to it meanwhile.
+                    self.assertTrue(standby["init"])
                     mounts = {mount["target"]: mount for mount in primary["volumes"]}
                     for script in ("replication-role", "pgbackrest-archive-push", "pgbackrest-archive-s3"):
                         self.assertTrue(mounts[f"/etc/postgresql/suite-{script}.sh"]["read_only"])
