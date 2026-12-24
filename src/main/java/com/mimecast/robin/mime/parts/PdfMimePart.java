@@ -5,7 +5,9 @@ import com.mimecast.robin.mime.headers.MimeHeader;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.util.Magic;
 import com.mimecast.robin.util.PathUtils;
+import com.openhtmltopdf.extend.FSUriResolver;
 import com.openhtmltopdf.pdfboxout.PdfRendererBuilder;
+import com.openhtmltopdf.swing.NaiveUserAgent;
 import com.openhtmltopdf.util.XRLog;
 
 import java.io.ByteArrayInputStream;
@@ -15,11 +17,17 @@ import java.io.OutputStream;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.logging.Level;
+import java.util.regex.Pattern;
 
 /**
  * MIME part container from pdf config.
  */
 public class PdfMimePart extends MimePart {
+
+    /**
+     * What the text may load: remote and inline content, never a file of this host.
+     */
+    private static final Pattern REMOTE = Pattern.compile("^(https?|data):", Pattern.CASE_INSENSITIVE);
 
     /**
      * MimeConfig instance.
@@ -30,6 +38,11 @@ public class PdfMimePart extends MimePart {
      * messageEnvelope instance.
      */
     protected final MessageEnvelope envelope;
+
+    /**
+     * URI of the local image the case names with {@code image} or {@code folder}, if any.
+     */
+    private String image;
 
     /**
      * Constructs a new FileMimePart instance with given BasicConfig instance.
@@ -57,7 +70,17 @@ public class PdfMimePart extends MimePart {
                 if (logger.contains("com.openhtmltopdf")) XRLog.setLevel(logger, Level.WARNING);
             });
 
+            // The text is HTML and may come with a case from the API, which may name local files
+            // only under its caseFilesPath: no file is read for it but the image the case names.
+            FSUriResolver resolver = new NaiveUserAgent.DefaultUriResolver();
             new PdfRendererBuilder()
+                    .useUriResolver((baseUri, uri) -> {
+                        if (uri != null && uri.equals(image)) {
+                            return uri;
+                        }
+                        String resolved = resolver.resolveURI(baseUri, uri);
+                        return resolved != null && REMOTE.matcher(resolved).lookingAt() ? resolved : null;
+                    })
                     .withHtmlContent(html(), System.getProperty("user.dir"))
                     .toStream(baos)
                     .run();
@@ -84,25 +107,26 @@ public class PdfMimePart extends MimePart {
 
         if (config.hasProperty("text")) {
             html.append("<p>");
-            html.append(config.getStringProperty("text"));
+            html.append(Magic.envelopeMagicReplace(config.getStringProperty("text"), envelope));
             html.append("</p>");
         }
 
+        String path = null;
         if (config.hasProperty("folder")) {
-            html.append("<p><img src=\"file://");
-            html.append(Paths.get(System.getProperty("user.dir"), PathUtils.folderFile(config.getStringProperty("folder"), Arrays.asList("jpg", "jpeg", "png", "gif"))));
-            html.append("\"/></p>");
-
+            path = PathUtils.folderFile(config.getStringProperty("folder"), Arrays.asList("jpg", "jpeg", "png", "gif"));
         } else if (config.hasProperty("image")) {
-            html.append("<p><img src=\"file://");
-            html.append(Paths.get(System.getProperty("user.dir"), config.getStringProperty("image")));
-            html.append("\"/></p>");
+            path = Magic.envelopeMagicReplace(config.getStringProperty("image"), envelope);
+        }
+        if (path != null) {
+            // As a URI, so the path is read the same on every system.
+            image = Paths.get(System.getProperty("user.dir"), path).toUri().toString();
+            html.append("<p><img src=\"").append(image).append("\"/></p>");
         }
 
         html.append("</body>")
                 .append("</html>");
 
-        return Magic.envelopeMagicReplace(html.toString(), envelope);
+        return html.toString();
     }
 
     /**

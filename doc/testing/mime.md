@@ -74,6 +74,9 @@ or dynamically generate a file using the magic variables:
                }
               }
 
+The `text` is HTML. It may load images and stylesheets from `http` and `https` addresses or inline `data:` content,
+but no file of the host running Robin: a local image goes in `image`, or in `folder` for a random one of its images.
+
 JSON doesn't do multiline strings so best to stick with JSON5 to avoid long lines like in above example. 
 
 The below example uses JSON5 multiline string. Don't forget the backslash. 
