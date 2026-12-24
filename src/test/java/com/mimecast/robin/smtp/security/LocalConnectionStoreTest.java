@@ -4,6 +4,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -75,6 +77,26 @@ class LocalConnectionStoreTest {
             store.recordConnection("10.0.0.1");
         }
         assertEquals(5, store.getRecentConnectionCount("10.0.0.1", 60));
+    }
+
+    @Test
+    void connectionsStayCountedForAsLongAsTheLongestWindowAskedFor() {
+        store.recordConnection("10.0.0.1");
+        assertEquals(1, store.getRecentConnectionCount("10.0.0.1", 3600));
+        store.recordDisconnection("10.0.0.1");
+
+        store.cleanup(Instant.now().getEpochSecond() + 400);
+
+        assertEquals(1, store.getRecentConnectionCount("10.0.0.1", 3600));
+    }
+
+    @Test
+    void connectionsOlderThanAnyWindowAskedForAreForgottenWhileTheirIpStaysConnected() {
+        store.recordConnection("10.0.0.1");
+
+        store.cleanup(Instant.now().getEpochSecond() + 400);
+
+        assertEquals(0, store.getRecentConnectionCount("10.0.0.1", 3600));
     }
 
     @Test

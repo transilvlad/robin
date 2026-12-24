@@ -33,6 +33,11 @@ public class LocalConnectionStore implements ConnectionStore {
     private static final int STALE_ENTRY_AGE_SECONDS = 300;
 
     /**
+     * How long connections are remembered for: the longest window a count was asked for.
+     */
+    private volatile int historySeconds = STALE_ENTRY_AGE_SECONDS;
+
+    /**
      * Constructs a new LocalConnectionStore and starts the periodic cleanup task.
      */
     public LocalConnectionStore() {
@@ -91,6 +96,9 @@ public class LocalConnectionStore implements ConnectionStore {
     public int getRecentConnectionCount(String ipAddress, int windowSeconds) {
         if (ipAddress == null) {
             return 0;
+        }
+        if (windowSeconds > historySeconds) {
+            historySeconds = windowSeconds;
         }
         IpConnectionState state = ipStates.get(ipAddress);
         return state != null ? state.getRecentConnectionCount(windowSeconds) : 0;
@@ -151,15 +159,18 @@ public class LocalConnectionStore implements ConnectionStore {
      */
     void cleanup(long now) {
         try {
+            int maxAgeSeconds = historySeconds;
             List<String> staleIps = ipStates.entrySet().stream()
-                    .filter(entry -> entry.getValue().isStale(now, STALE_ENTRY_AGE_SECONDS))
+                    .filter(entry -> entry.getValue().isStale(now, maxAgeSeconds))
                     .map(ConcurrentMap.Entry::getKey)
                     .collect(Collectors.toList());
 
             for (String ip : staleIps) {
-                ipStates.computeIfPresent(ip, (key, state) -> state.isStale(now, STALE_ENTRY_AGE_SECONDS) ? null : state);
+                ipStates.computeIfPresent(ip, (key, state) -> state.isStale(now, maxAgeSeconds) ? null : state);
                 log.debug("Cleaned up stale entry for IP: {}", ip);
             }
+            // An IP that stays connected is never stale, and its history is not read when no window is set.
+            ipStates.values().forEach(state -> state.forgetConnectionsBefore(now - maxAgeSeconds));
 
             if (!staleIps.isEmpty()) {
                 log.info("Cleaned up {} stale connection tracking entries", staleIps.size());
@@ -204,20 +215,15 @@ public class LocalConnectionStore implements ConnectionStore {
         }
 
         int getRecentConnectionCount(int windowSeconds) {
-            long now = Instant.now().getEpochSecond();
-            long cutoff = now - windowSeconds;
-
-            // Clean old entries while counting.
+            long cutoff = Instant.now().getEpochSecond() - windowSeconds;
             return connectionHistory.entrySet().stream()
-                    .filter(entry -> {
-                        if (entry.getKey() < cutoff) {
-                            connectionHistory.remove(entry.getKey());
-                            return false;
-                        }
-                        return true;
-                    })
+                    .filter(entry -> entry.getKey() >= cutoff)
                     .mapToInt(ConcurrentMap.Entry::getValue)
                     .sum();
+        }
+
+        void forgetConnectionsBefore(long cutoff) {
+            connectionHistory.keySet().removeIf(second -> second < cutoff);
         }
 
         void recordBytesTransferred(long bytes) {
