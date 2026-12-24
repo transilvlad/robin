@@ -15,6 +15,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -137,6 +138,78 @@ class LmtpConnectionPoolTest {
     }
 
     @Test
+    void borrowTakesAConnectionThatIsStillBeingReturned() throws Exception {
+        TestLmtpConnectionPool pool = new TestLmtpConnectionPool(3, 30);
+        pool.returnMillis = 600;
+        LmtpConnectionPool.PooledLmtpConnection busy = pool.borrow(envelope());
+        pool.refuseNewConnections = true;
+
+        Thread delivery = new Thread(() -> {
+            Sleep.nap(200);
+            pool.returnConnection(busy);
+        });
+        delivery.start();
+        try {
+            assertSame(busy, assertTimeoutPreemptively(Duration.ofSeconds(10), () -> pool.borrow(envelope())));
+        } finally {
+            delivery.join();
+        }
+    }
+
+    @Test
+    void aConnectionMadeInPlaceOfOneThatFailedItsResetCountsAsBorrowed() throws Exception {
+        TestLmtpConnectionPool pool = new TestLmtpConnectionPool(3, 30);
+        LmtpConnectionPool.PooledLmtpConnection busy = pool.borrow(envelope());
+        pool.refuseNewConnections = true;
+
+        Thread delivery = new Thread(() -> {
+            Sleep.nap(200);
+            // The server closed the connection, and takes new ones again.
+            pool.resetSucceeds = false;
+            pool.refuseNewConnections = false;
+            pool.returnConnection(busy);
+        });
+        delivery.start();
+        try {
+            LmtpConnectionPool.PooledLmtpConnection fresh =
+                    assertTimeoutPreemptively(Duration.ofSeconds(10), () -> pool.borrow(envelope()));
+            assertNotNull(fresh);
+            assertNotSame(busy, fresh);
+            assertEquals(1, pool.getBorrowedCount());
+            assertEquals(1, pool.getTotalConnections());
+
+            pool.returnConnection(fresh);
+            assertEquals(0, pool.getBorrowedCount());
+        } finally {
+            delivery.join();
+        }
+    }
+
+    @Test
+    void borrowersArrivingTogetherDoNotExceedThePoolSize() throws Exception {
+        TestLmtpConnectionPool pool = new TestLmtpConnectionPool(1, 3, 1);
+        pool.createMillis = 300;
+
+        // The one that connects holds its connection, so the other has none to wait for within the borrow timeout.
+        List<LmtpConnectionPool.PooledLmtpConnection> borrowed = new CopyOnWriteArrayList<>();
+        Runnable delivery = () -> {
+            LmtpConnectionPool.PooledLmtpConnection pooled = pool.borrow(envelope());
+            if (pooled != null) {
+                borrowed.add(pooled);
+            }
+        };
+        List<Thread> deliveries = List.of(new Thread(delivery), new Thread(delivery));
+        deliveries.forEach(Thread::start);
+        for (Thread thread : deliveries) {
+            thread.join();
+        }
+
+        assertEquals(1, borrowed.size());
+        assertEquals(1, pool.getTotalConnections());
+        assertEquals(1, pool.getBorrowTimeoutCount());
+    }
+
+    @Test
     void aServerThatDidNotAcceptIsTriedLastForAMinute() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
             Thread lmtp = new Thread(() -> {
@@ -187,13 +260,19 @@ class LmtpConnectionPoolTest {
         private int resetCount;
         private boolean resetSucceeds = true;
         private volatile boolean refuseNewConnections;
+        private volatile long createMillis;
+        private volatile long returnMillis;
 
         private TestLmtpConnectionPool(int maxMessagesPerConnection) {
             this(maxMessagesPerConnection, 1);
         }
 
         private TestLmtpConnectionPool(int maxMessagesPerConnection, long borrowTimeoutSeconds) {
-            super(4, borrowTimeoutSeconds, 60, 60, maxMessagesPerConnection, List.of("127.0.0.1"), 24, false);
+            this(4, maxMessagesPerConnection, borrowTimeoutSeconds);
+        }
+
+        private TestLmtpConnectionPool(int maxSize, int maxMessagesPerConnection, long borrowTimeoutSeconds) {
+            super(maxSize, borrowTimeoutSeconds, 60, 60, maxMessagesPerConnection, List.of("127.0.0.1"), 24, false);
         }
 
         @Override
@@ -201,9 +280,16 @@ class LmtpConnectionPoolTest {
             if (refuseNewConnections) {
                 return null;
             }
+            Sleep.nap((int) createMillis);
             Connection connection = new Connection(new Session());
             connection.getSession().addEnvelope(envelope);
-            return trackNewConnection(connection, "test");
+            return new PooledLmtpConnection(connection, "test") {
+                @Override
+                void touch() {
+                    Sleep.nap((int) returnMillis);
+                    super.touch();
+                }
+            };
         }
 
 

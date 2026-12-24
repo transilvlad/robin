@@ -134,10 +134,9 @@ public class LmtpConnectionPool {
 
         // Try to create a new connection if under limit
         boolean refused = false;
-        if (totalConnections.get() < maxSize) {
-            pooled = createNewConnection(envelope);
+        if (reservePlace()) {
+            pooled = createReserved(envelope);
             if (pooled != null) {
-                borrowedCount.incrementAndGet();
                 log.debug("Created new connection (idle={}, total={}, borrowed={})",
                         idleConnections.size(), totalConnections.get(), borrowedCount.get());
                 return pooled;
@@ -152,22 +151,24 @@ public class LmtpConnectionPool {
                     maxSize, borrowedCount.get());
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(borrowTimeoutSeconds);
             long remaining;
-            while (pooled == null && (remaining = deadline - System.nanoTime()) > 0) {
+            while ((remaining = deadline - System.nanoTime()) > 0) {
                 // With none borrowed, waiting would only delay the failure.
                 if (refused && borrowedCount.get() == 0) {
                     return null;
                 }
                 pooled = idleConnections.poll(Math.min(remaining, WAIT_SLICE_NANOS), TimeUnit.NANOSECONDS);
-            }
-            if (pooled != null) {
+                if (pooled == null) {
+                    continue;
+                }
                 if (validateConnection(pooled) && resetConnection(pooled)) {
                     prepareForReuse(pooled, envelope);
                     borrowedCount.incrementAndGet();
                     return pooled;
-                } else {
-                    closeConnection(pooled);
-                    // Try again with a fresh connection
-                    return createNewConnection(envelope);
+                }
+                closeConnection(pooled);
+                // Try again with a fresh connection, unless another borrower took its place.
+                if (reservePlace()) {
+                    return createReserved(envelope);
                 }
             }
         } catch (InterruptedException e) {
@@ -192,28 +193,30 @@ public class LmtpConnectionPool {
             return;
         }
 
-        borrowedCount.decrementAndGet();
+        try {
+            if (closed || !pooled.isValid()) {
+                closeConnection(pooled);
+                return;
+            }
 
-        if (closed || !pooled.isValid()) {
-            closeConnection(pooled);
-            return;
-        }
+            if (pooled.hasReachedMessageLimit(maxMessagesPerConnection)) {
+                messageLimitRetirementCount.incrementAndGet();
+                log.debug("Retiring LMTP connection after {} envelopes (limit={})",
+                        pooled.getDeliveredMessages(), maxMessagesPerConnection);
+                closeConnection(pooled);
+                return;
+            }
 
-        if (pooled.hasReachedMessageLimit(maxMessagesPerConnection)) {
-            messageLimitRetirementCount.incrementAndGet();
-            log.debug("Retiring LMTP connection after {} envelopes (limit={})",
-                    pooled.getDeliveredMessages(), maxMessagesPerConnection);
-            closeConnection(pooled);
-            return;
-        }
+            pooled.touch();
 
-        pooled.touch();
-
-        // Try to return to idle queue
-        if (!idleConnections.offer(pooled)) {
-            log.debug("Idle queue full, closing connection");
-            closeConnection(pooled);
-            return;
+            // Try to return to idle queue
+            if (!idleConnections.offer(pooled)) {
+                log.debug("Idle queue full, closing connection");
+                closeConnection(pooled);
+            }
+        } finally {
+            // Counted as borrowed until it is idle or closed, so that a borrower waiting for it does not give up.
+            borrowedCount.decrementAndGet();
         }
 
         log.debug("Returned connection to pool (idle={}, total={}, borrowed={})",
@@ -288,6 +291,39 @@ public class LmtpConnectionPool {
     }
 
     /**
+     * Takes a place in the pool for a new connection, if it has room for one.
+     * <p>The place is taken before connecting, so that borrowers arriving together do not exceed the pool size.
+     *
+     * @return True when a place was taken.
+     */
+    private boolean reservePlace() {
+        int total;
+        do {
+            total = totalConnections.get();
+            if (total >= maxSize) {
+                return false;
+            }
+        } while (!totalConnections.compareAndSet(total, total + 1));
+        return true;
+    }
+
+    /**
+     * Creates a borrowed connection in the place taken for it, giving the place back when no server takes it.
+     *
+     * @param envelope The envelope to deliver.
+     * @return A pooled connection, or null when none could be created.
+     */
+    private PooledLmtpConnection createReserved(MessageEnvelope envelope) {
+        PooledLmtpConnection pooled = createNewConnection(envelope);
+        if (pooled == null) {
+            totalConnections.decrementAndGet();
+        } else {
+            borrowedCount.incrementAndGet();
+        }
+        return pooled;
+    }
+
+    /**
      * Creates a new LMTP connection.
      */
     protected PooledLmtpConnection createNewConnection(MessageEnvelope envelope) {
@@ -324,7 +360,7 @@ public class LmtpConnectionPool {
             }
 
             String serverKey = connection.getServer() + ":" + port;
-            PooledLmtpConnection pooled = trackNewConnection(connection, serverKey);
+            PooledLmtpConnection pooled = new PooledLmtpConnection(connection, serverKey);
             log.debug("Created new LMTP connection to {}", serverKey);
             return pooled;
 
@@ -332,11 +368,6 @@ public class LmtpConnectionPool {
             log.error("Failed to create LMTP connection to {} on port {}: {}", order, port, e.getMessage());
             return null;
         }
-    }
-
-    protected PooledLmtpConnection trackNewConnection(Connection connection, String serverKey) {
-        totalConnections.incrementAndGet();
-        return new PooledLmtpConnection(connection, serverKey);
     }
 
     /**
