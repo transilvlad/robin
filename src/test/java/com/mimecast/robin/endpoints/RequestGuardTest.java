@@ -131,6 +131,18 @@ class RequestGuardTest {
     }
 
     @Test
+    void anUploadedFileThatEndsInTwoDashesKeepsThem() {
+        // A multipart message saved without a final newline ends in its closing boundary.
+        String message = "Subject: x\r\nContent-Type: multipart/mixed; boundary=inner\r\n\r\n"
+                + "--inner\r\n\r\nbody\r\n--inner--";
+        String body = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"m.eml\"\r\n\r\n"
+                + message + "\r\n--b--\r\n";
+
+        assertArrayEquals(message.getBytes(StandardCharsets.ISO_8859_1),
+                ApiEndpointUtils.extractMultipartFileBytes(body.getBytes(StandardCharsets.ISO_8859_1), "b"));
+    }
+
+    @Test
     void aRequestWithoutCredentialsForANameARebindingSiteCouldUseIsRefused() throws Exception {
         assertEquals(403, status("GET", "/client/queue/list", "Host: rebind.attacker.test"));
         assertEquals(200, status("GET", "/client/queue/list", "Host: listed.example.com:" + port));

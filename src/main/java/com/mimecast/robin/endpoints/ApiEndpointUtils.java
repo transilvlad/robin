@@ -269,9 +269,6 @@ public final class ApiEndpointUtils {
                     if (to - from >= 2 && multipartBody[to - 2] == '\r' && multipartBody[to - 1] == '\n') {
                         to -= 2;
                     }
-                    if (to - from >= 2 && multipartBody[to - 2] == '-' && multipartBody[to - 1] == '-') {
-                        to -= 2;
-                    }
                     return Arrays.copyOfRange(multipartBody, from, to);
                 }
             }
