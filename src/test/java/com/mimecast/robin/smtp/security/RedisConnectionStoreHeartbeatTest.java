@@ -65,6 +65,69 @@ class RedisConnectionStoreHeartbeatTest {
     }
 
     @Test
+    void aCountStoredAfterALaterOneOfItsIpIsWrittenAgainAsItIsNow() throws Exception {
+        HashRedis redis = new HashRedis();
+        try (FakeRedis server = new FakeRedis(redis::execute); var executor = Executors.newSingleThreadExecutor()) {
+            RedisConnectionStore store = new RedisConnectionStore(new DistributedRateConfig(Map.of("enabled", true,
+                    "host", "127.0.0.1", "port", server.port(), "keyPrefix", "test:", "timeoutMillis", 5000)));
+            try {
+                store.recordConnection("10.0.0.1");
+
+                // A second connection writes the count of 2, and is held before Redis stores it.
+                redis.holdNextHeartbeat();
+                var second = executor.submit(() -> store.recordConnection("10.0.0.1"));
+                assertTrue(redis.held.await(5, TimeUnit.SECONDS));
+                // One of the two closes and its write, of 1, is stored first.
+                store.recordDisconnection("10.0.0.1");
+                assertEquals(Map.of(redis.node(), "1"), redis.hash("test:connections:10.0.0.1"));
+                redis.release.countDown();
+                second.get(5, TimeUnit.SECONDS);
+
+                assertEquals(Map.of(redis.node(), "1"), redis.hash("test:connections:10.0.0.1"));
+            } finally {
+                redis.release.countDown();
+                store.shutdown();
+            }
+        }
+    }
+
+    @Test
+    void anIpThatCameAndWentWhileRedisWasUnavailableIsNotKeptToBeWritten() throws Exception {
+        HashRedis redis = new HashRedis();
+        try (FakeRedis server = new FakeRedis(redis::execute)) {
+            DistributedRateConfig config = new DistributedRateConfig(Map.of("enabled", true,
+                    "host", "127.0.0.1", "port", server.port(), "keyPrefix", "test:", "timeoutMillis", 5000));
+            AtomicBoolean unavailable = new AtomicBoolean();
+            RedisConnectionStore store = new RedisConnectionStore(config, new DistributedRedis(config) {
+                @Override
+                public <T> T call(String operation, Call<T> call) {
+                    if (unavailable.get()) {
+                        throw new Unavailable(operation, "unavailable", null);
+                    }
+                    return super.call(operation, call);
+                }
+            });
+            try {
+                unavailable.set(true);
+                store.recordConnection("10.0.0.1");
+                store.recordDisconnection("10.0.0.1");
+                store.recordConnection("10.0.0.2");
+                unavailable.set(false);
+                redis.commands.clear();
+
+                store.beat();
+
+                assertFalse(redis.commands.contains("HDEL test:connections:10.0.0.1"),
+                        "Redis never had a count of its to remove");
+                assertEquals(Map.of(redis.node(), "1"), redis.hash("test:connections:10.0.0.2"),
+                        "An IP still connected is written once Redis is back");
+            } finally {
+                store.shutdown();
+            }
+        }
+    }
+
+    @Test
     void anUnexpectedHeartbeatFailureIsLoggedAsAnErrorAndTheHeartbeatGoesOn() throws InterruptedException {
         DistributedRateConfig config = new DistributedRateConfig(Map.of("enabled", true, "host", "127.0.0.1",
                 "port", 1, "leaseSeconds", 3));

@@ -98,13 +98,20 @@ public class RedisConnectionStore implements ConnectionStore {
     }
 
     /**
-     * The writes of an IP's counts by connections and disconnections: how many started, and how many
-     * have not returned yet, so not known to be stored before a later write.
+     * The writes of an IP's counts by connections and disconnections: how many started, how many
+     * have not returned yet, so not known to be stored before a later write, and whether any reached
+     * a Redis connection, so Redis may hold a count of the IP.
      */
     private static final class Writes {
         long started;
         int running;
+        boolean sent;
     }
+
+    /**
+     * Most times a count is written again because the IP's count changed while it was being written.
+     */
+    private static final int REWRITES = 3;
 
     @Override
     public void recordConnection(String ipAddress) {
@@ -112,7 +119,6 @@ public class RedisConnectionStore implements ConnectionStore {
         local.recordConnection(ipAddress);
         long now = Instant.now().getEpochSecond();
         write("recordConnection", ipAddress, pipeline -> {
-            writeCounts(pipeline, ipAddress);
             String historyKey = prefix + "history:" + ipAddress;
             pipeline.zadd(historyKey, (double) now, now + ":" + System.nanoTime());
             pipeline.expire(historyKey, ttlSeconds);
@@ -123,11 +129,17 @@ public class RedisConnectionStore implements ConnectionStore {
     public void recordDisconnection(String ipAddress) {
         if (ipAddress == null) return;
         local.recordDisconnection(ipAddress);
-        write("recordDisconnection", ipAddress, pipeline -> writeCounts(pipeline, ipAddress));
+        write("recordDisconnection", ipAddress, pipeline -> {
+        });
     }
 
     /**
      * Writes an IP's counts, publishing the IP so the heartbeat writes them again.
+     * <p>Writes of one IP by different threads are not stored in the order the counts were read in,
+     * so each checks, once stored, that it wrote the count as it is now, and writes it again if not:
+     * whichever is stored last leaves the right count.
+     *
+     * @param commands Further commands of the first write.
      */
     private void write(String operation, String ipAddress, java.util.function.Consumer<Pipeline> commands) {
         published.compute(ipAddress, (ip, writes) -> {
@@ -137,18 +149,38 @@ public class RedisConnectionStore implements ConnectionStore {
             return result;
         });
         try {
+            int[] written = new int[1];
             // With the heartbeat, which may be gone once Redis is back after it restarted or was unreachable
             // for longer than the lease: other nodes count none of this node's connections without it.
-            update(operation, pipeline -> {
+            boolean stored = update(operation, pipeline -> {
+                sent(ipAddress);
                 writeHeartbeat(pipeline);
+                written[0] = writeCounts(pipeline, ipAddress);
                 commands.accept(pipeline);
             });
+            // Bounded, for an IP whose count never rests; the heartbeat writes the counts again too.
+            for (int i = 0; i < REWRITES && stored && written[0] != local.getActiveConnections(ipAddress); i++) {
+                stored = update(operation, pipeline -> {
+                    writeHeartbeat(pipeline);
+                    written[0] = writeCounts(pipeline, ipAddress);
+                });
+            }
         } finally {
-            published.computeIfPresent(ipAddress, (ip, writes) -> {
-                writes.running--;
-                return writes;
-            });
+            // An IP that came and went while no write reached Redis has no count there to correct,
+            // and is not kept: Redis being unavailable must not make this node remember every client.
+            published.computeIfPresent(ipAddress, (ip, writes) -> --writes.running == 0 && !writes.sent
+                    && local.getActiveConnections(ip) == 0 ? null : writes);
         }
+    }
+
+    /**
+     * Notes that commands with an IP's count are being sent to Redis, which may hold the count from now on.
+     */
+    private void sent(String ipAddress) {
+        published.computeIfPresent(ipAddress, (ip, writes) -> {
+            writes.sent = true;
+            return writes;
+        });
     }
 
     @Override
@@ -240,6 +272,7 @@ public class RedisConnectionStore implements ConnectionStore {
                 for (String ipAddress : Set.copyOf(published.keySet())) {
                     published.computeIfPresent(ipAddress, (ip, writes) -> {
                         if (writes.running == 0) removed.put(ip, writes.started);
+                        writes.sent = true;
                         return writes;
                     });
                     // Read after the writes, as a connection is counted before its write starts.
