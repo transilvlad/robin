@@ -122,17 +122,17 @@ public class ClientAuth extends ClientProcessor {
 
         // If no subsequent authentication process challenge.
         if (read.startsWith("334")) {
-            challenge = read.substring(4);
+            challenge = StringUtils.substring(read, 4);
 
             response = digestMd5.authenticateClient(challenge);
             connection.writeSecret(response);
             read = connection.read("334");
-            String server = read.substring(4);
 
             if (!read.startsWith("334")) {
                 connection.getSession().getSessionTransactionList().addTransaction("AUTH", challenge + "/" + SmtpFoundation.MASK, read, true);
                 return false;
             }
+            String server = StringUtils.substring(read, 4);
 
             if (!digestMd5.authenticateServer(server)) {
                 connection.getSession().getSessionTransactionList().addTransaction("AUTH", challenge + "/" + SmtpFoundation.MASK, read);

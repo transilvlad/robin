@@ -178,6 +178,18 @@ class ClientAuthTest {
     }
 
     @Test
+    void processDigestMD5ServerClosesAfterTheResponse() throws IOException {
+        StringBuilder stringBuilder = new StringBuilder()
+                .append("334 cmVhbG09IiIsbm9uY2U9IkdySWZncEw5TGFCbUlZSzEyNnMwZGc9PSIscW9wPSJhdXRoIixjaGFyc2V0PSJ1dGYtOCIsYWxnb3JpdGhtPSJtZDUtc2VzcyI=\r\n");
+        ConnectionMock connection = getConnection(stringBuilder);
+
+        assertFalse(new ClientAuthMock().process(connection));
+
+        assertEquals(1, connection.getSession().getSessionTransactionList().getTransactions().size());
+        assertTrue(connection.getSession().getSessionTransactionList().getLast("AUTH").isError());
+    }
+
+    @Test
     void processDigestMD5FalseServer() throws IOException {
         StringBuilder stringBuilder = new StringBuilder()
                 .append("334 cmVhbG09IiIsbm9uY2U9IkdySWZncEw5TGFCbUlZSzEyNnMwZGc9PSIscW9wPSJhdXRoIixjaGFyc2V0PSJ1dGYtOCIsYWxnb3JpdGhtPSJtZDUtc2VzcyI=\r\n")
