@@ -141,6 +141,18 @@ class ReportExtractionTest {
         assertNull(extract(new DmarcBot(), "extractDmarcReport", attachment("application/gzip", gzip(bomb))));
         assertNull(extract(new DmarcBot(), "extractDmarcReport", attachment("application/zip", zip(1, "r.xml", bomb))));
         assertNull(extract(new TlsrptBot(), "extractTlsrptReport", attachment("application/tlsrpt+gzip", gzip(bomb))));
+
+        // An entry passed over is inflated too.
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(out)) {
+            zip.putNextEntry(new ZipEntry("a.bin"));
+            zip.write(bomb);
+            zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("r.xml"));
+            zip.write("<report/>".getBytes(StandardCharsets.US_ASCII));
+            zip.closeEntry();
+        }
+        assertNull(extract(new DmarcBot(), "extractDmarcReport", attachment("application/zip", out.toByteArray())));
     }
 
     @Test

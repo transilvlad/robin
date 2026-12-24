@@ -175,6 +175,10 @@ public class DmarcBot implements BotProcessor {
                 if (entry.getName().endsWith(".xml")) {
                     return BotHelper.readReport(zis);
                 }
+                // The next entry is reached by inflating the rest of this one, so that is capped as a report is.
+                if (zis.skip(BotHelper.MAX_REPORT_BYTES + 1L) > BotHelper.MAX_REPORT_BYTES) {
+                    throw new IOException("entry " + entry.getName() + " is too large");
+                }
             }
         } catch (Exception e) {
             log.warn("Failed to read ZIP: {}", e.getMessage());
