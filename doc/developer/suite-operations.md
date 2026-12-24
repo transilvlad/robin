@@ -991,7 +991,10 @@ Raise a role's cap with `ALTER ROLE ... CONNECTION LIMIT` when measurements
 justify it, keeping the capped total below the unreserved slots. The
 [standby](#postgresql-standby-and-point-in-time-recovery) runs with the same
 connection settings: a hot standby that allows fewer connections than its
-primary stops replaying WAL, so raise both together.
+primary stops replaying WAL, so raise both together. Compose restarts the
+standby of the same host with the primary; restart one on
+[another host](#a-standby-on-another-host) yourself, before the primary when
+raising the limit.
 
 Dovecot explicitly retains one isolated login process per connection, with
 100 IMAP login processes and 100 IMAP workers. TLS proxies remain alive after

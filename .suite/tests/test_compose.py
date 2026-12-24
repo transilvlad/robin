@@ -638,6 +638,8 @@ class ProductionHardeningModelTest(unittest.TestCase):
         command = model["services"]["suite-postgres"]["command"]
         settings = dict(value.split("=", 1) for flag, value in zip(command, command[1:]) if flag == "-c")
         self.assertGreaterEqual(int(match.group(1)), int(settings["max_connections"]))
+        # Its value is in a mounted script Compose does not watch, so it restarts with the primary.
+        self.assertTrue(model["services"]["suite-postgres-standby"]["depends_on"]["suite-postgres"]["restart"])
         for setting in ("reserved_connections", "idle_in_transaction_session_timeout"):
             # A promoted standby keeps the primary's budget until it is restarted as suite-postgres.
             self.assertIn(f"-c {setting}={settings[setting]}", standby)

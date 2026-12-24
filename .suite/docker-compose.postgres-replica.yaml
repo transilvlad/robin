@@ -53,6 +53,9 @@ services:
     depends_on:
       suite-postgres:
         condition: service_healthy
+        # With the primary: a standby that allows fewer connections than it stops replaying WAL,
+        # and its own value is in a mounted script, which Compose does not see change.
+        restart: true
     secrets:
       - postgres_replication_password
     volumes:
