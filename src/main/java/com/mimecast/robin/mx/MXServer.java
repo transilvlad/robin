@@ -7,6 +7,7 @@ import org.xbill.DNS.Address;
 import org.xbill.DNS.CNAMERecord;
 import org.xbill.DNS.ExtendedResolver;
 import org.xbill.DNS.Lookup;
+import org.xbill.DNS.Name;
 import org.xbill.DNS.Record;
 import org.xbill.DNS.Resolver;
 import org.xbill.DNS.Type;
@@ -116,7 +117,7 @@ public class MXServer {
         }
 
         try {
-            Lookup lookup = new Lookup(normalized, Type.CNAME);
+            Lookup lookup = new Lookup(Name.fromString(normalized, Name.root), Type.CNAME);
             Resolver resolver = Lookup.getDefaultResolver();
             if (resolver == null) resolver = new ExtendedResolver();
             lookup.setResolver(resolver);

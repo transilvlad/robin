@@ -9,6 +9,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 import org.xbill.DNS.*;
 
 import java.net.InetAddress;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
@@ -19,11 +20,13 @@ import static org.junit.jupiter.api.Assertions.*;
 class DeliveryDnsResolutionTest {
     private Resolver previous;
     private Cache previousCache;
+    private List<Name> previousSearchPath;
 
     @BeforeEach
     void setUp() {
         previous = Lookup.getDefaultResolver();
         previousCache = Lookup.getDefaultCache(DClass.IN);
+        previousSearchPath = Lookup.getDefaultSearchPath();
         Lookup.setDefaultResolver(new DeliveryResolver());
     }
 
@@ -31,6 +34,7 @@ class DeliveryDnsResolutionTest {
     void restore() {
         Lookup.setDefaultResolver(previous);
         Lookup.setDefaultCache(previousCache, DClass.IN);
+        Lookup.setDefaultSearchPath(previousSearchPath);
     }
 
     @Test
@@ -60,6 +64,18 @@ class DeliveryDnsResolutionTest {
     }
 
     @Test
+    void aDomainThatDoesNotExistIsNotLookedUpUnderTheSearchDomainsOfTheHost() throws TextParseException {
+        // As resolv.conf's "search" sets; a wildcard there would take the mail of every mistyped domain.
+        Lookup.setDefaultSearchPath("search.test");
+        Lookup.setDefaultCache(new Cache(DClass.IN), DClass.IN);
+
+        MailRoutingException failure = assertThrows(MailRoutingException.class,
+                () -> new XBillDnsRecordClient().getDeliveryMxRecords("delivery-missing.test"));
+
+        assertTrue(failure.isPermanent());
+    }
+
+    @Test
     void servfailNeverFallsBackToAnAddress() {
         MailRoutingException failure = assertThrows(MailRoutingException.class,
                 () -> new XBillDnsRecordClient().getDeliveryMxRecords("delivery-servfail.test."));
@@ -83,7 +99,7 @@ class DeliveryDnsResolutionTest {
             response.addRecord(question, Section.QUESTION);
             String name = question.getName().toString();
             try {
-                if (name.contains("nxdomain")) {
+                if (name.contains("nxdomain") || name.equals("delivery-missing.test.")) {
                     response.getHeader().setRcode(Rcode.NXDOMAIN);
                 } else if (question.getType() == Type.MX && name.contains("servfail")) {
                     response.getHeader().setRcode(Rcode.SERVFAIL);

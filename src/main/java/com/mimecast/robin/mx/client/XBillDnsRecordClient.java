@@ -224,7 +224,7 @@ public class XBillDnsRecordClient implements DnsRecordClient {
 
     private Record[] getDeliveryRecords(String domain, int type) {
         try {
-            Lookup lookup = new Lookup(domain, type);
+            Lookup lookup = new Lookup(Name.fromString(domain, Name.root), type);
             lookup.setResolver(Lookup.getDefaultResolver());
             Record[] records = lookup.run();
             if (lookup.getResult() == Lookup.HOST_NOT_FOUND) {
@@ -308,7 +308,7 @@ public class XBillDnsRecordClient implements DnsRecordClient {
      */
     private Record[] getRecord(String uri, int type) {
         try {
-            Lookup lookup = new Lookup(uri, type);
+            Lookup lookup = new Lookup(Name.fromString(uri, Name.root), type);
             // Use default resolver (respects Lookup.setDefaultResolver() for tests)
             // Falls back to ExtendedResolver if no default is set
             Resolver resolver = Lookup.getDefaultResolver();

@@ -1632,7 +1632,7 @@ public class EmailAnalysisBot implements BotProcessor {
 
     private static List<String> txtRecords(String name) {
         try {
-            Record[] records = new Lookup(name, Type.TXT).run();
+            Record[] records = new Lookup(Name.fromString(name, Name.root), Type.TXT).run();
             if (records == null) return Collections.emptyList();
             List<String> values = new ArrayList<>();
             for (Record record : records) {
@@ -1647,7 +1647,7 @@ public class EmailAnalysisBot implements BotProcessor {
 
     private static boolean hasRecord(String name, int type) {
         try {
-            Record[] records = new Lookup(name, type).run();
+            Record[] records = new Lookup(Name.fromString(name, Name.root), type).run();
             return records != null && records.length > 0;
         } catch (Exception e) {
             return false;
@@ -2166,7 +2166,7 @@ public class EmailAnalysisBot implements BotProcessor {
 
     private static Record[] lookupRecords(String name, int type) {
         try {
-            Record[] records = new Lookup(name, type).run();
+            Record[] records = new Lookup(Name.fromString(name, Name.root), type).run();
             return records == null ? new Record[0] : records;
         } catch (Exception e) {
             return new Record[0];

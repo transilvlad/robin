@@ -88,7 +88,7 @@ public class DaneChecker {
         log.debug("Checking DANE TLSA records for: {}", tlsaName);
 
         try {
-            Lookup lookup = new Lookup(tlsaName, Type.TLSA);
+            Lookup lookup = new Lookup(Name.fromString(tlsaName, Name.root), Type.TLSA);
             Record[] records = lookup.run();
 
             if (records == null || records.length == 0) {
