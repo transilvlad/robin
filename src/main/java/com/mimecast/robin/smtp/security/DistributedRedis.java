@@ -126,7 +126,7 @@ public class DistributedRedis implements AutoCloseable {
      */
     public <T> T call(String operation, Call<T> call) {
         boolean probe = startCall(operation);
-        try (Jedis jedis = borrow(operation)) {
+        try (Jedis jedis = borrow(operation, probe)) {
             T result;
             try {
                 result = call.apply(jedis);
@@ -156,11 +156,18 @@ public class DistributedRedis implements AutoCloseable {
     /**
      * Borrows a pooled connection.
      *
+     * @param probe True for the one probe, which gets a new connection: those left idle in the pool
+     *              since before the outage were closed if Redis restarted, and one of them would fail
+     *              the probe though Redis answers again.
      * @throws Unavailable When every pooled connection stayed in use for the timeout.
      */
-    private Jedis borrow(String operation) {
+    private Jedis borrow(String operation, boolean probe) {
         try {
-            return pool(operation).getResource();
+            Pool<Jedis> borrowed = pool(operation);
+            if (probe) {
+                borrowed.clear();
+            }
+            return borrowed.getResource();
         } catch (JedisException e) {
             if (!(e.getCause() instanceof NoSuchElementException)) {
                 throw e;

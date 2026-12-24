@@ -282,6 +282,34 @@ class DistributedRedisTest {
     }
 
     @Test
+    void theRetryAfterRedisRestartedIsNotMadeOnAConnectionFromBeforeIt() throws Exception {
+        var both = new java.util.concurrent.CyclicBarrier(2);
+        var pings = new java.util.concurrent.atomic.AtomicInteger();
+        try (FakeRedis restarted = new FakeRedis(command -> {
+            int ping = command.getFirst().equalsIgnoreCase("PING") ? pings.incrementAndGet() : 0;
+            if (ping == 2 || ping == 3) {
+                both.await(5, TimeUnit.SECONDS);
+            }
+            return "+PONG\r\n";
+        }); DistributedRedis redis = redis(restarted.port(), 2000); var executor = Executors.newFixedThreadPool(2)) {
+            assertEquals("PONG", redis.call("ping", jedis -> jedis.ping()));
+            // Two calls at once leave two connections in the pool.
+            var first = executor.submit(() -> redis.call("ping", jedis -> jedis.ping()));
+            var second = executor.submit(() -> redis.call("ping", jedis -> jedis.ping()));
+            assertEquals("PONG", first.get(5, TimeUnit.SECONDS));
+            assertEquals("PONG", second.get(5, TimeUnit.SECONDS));
+
+            restarted.dropConnections();
+            assertThrows(DistributedRedis.Unavailable.class, () -> redis.call("ping", jedis -> jedis.ping()));
+
+            clock.addAndGet(TimeUnit.SECONDS.toNanos(5));
+            assertEquals("PONG", redis.call("ping", jedis -> jedis.ping()),
+                    "The other connection the restart closed would start the outage again");
+            assertFalse(redis.isUnavailable());
+        }
+    }
+
+    @Test
     void aCallRedisRefusesFailsAloneWithoutAnOutage() throws IOException {
         // A long timeout: only Redis's answer may fail the call.
         try (FakeRedis refusing = new FakeRedis(command -> WRONGTYPE); DistributedRedis redis = redis(refusing.port(), 2000)) {

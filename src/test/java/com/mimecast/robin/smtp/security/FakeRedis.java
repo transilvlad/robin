@@ -109,6 +109,15 @@ final class FakeRedis implements AutoCloseable {
         return server.getLocalPort();
     }
 
+    /**
+     * Closes the connections accepted so far and goes on accepting, as a Redis that restarted.
+     */
+    void dropConnections() throws IOException {
+        for (Socket socket : sockets) {
+            socket.close();
+        }
+    }
+
     @Override
     public void close() throws IOException {
         server.close();
