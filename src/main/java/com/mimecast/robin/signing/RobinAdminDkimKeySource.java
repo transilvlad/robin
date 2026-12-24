@@ -160,8 +160,13 @@ public final class RobinAdminDkimKeySource implements DkimKeySource {
                 }
                 // Signed, or not, as when Robin Admin last answered: held, the mail of every domain would wait for it.
                 // Robin Admin is asked again after cacheSeconds, so each message does not wait out its timeout.
-                cache.put(domain, new Cached(cached.answer(), cached.fetchedNanos(), now, true));
-                if (!cached.warned()) {
+                // Unless another lookup stored a newer answer meanwhile, such as a rotated key.
+                if (!cache.replace(domain, cached, new Cached(cached.answer(), cached.fetchedNanos(), now, true))) {
+                    Cached newer = cache.get(domain);
+                    if (newer != null) {
+                        cached = newer;
+                    }
+                } else if (!cached.warned()) {
                     log.warn("Using Robin Admin's last answer for the DKIM signing key of domain={}, {} seconds old,"
                                     + " until it answers again: {}", domain,
                             TimeUnit.NANOSECONDS.toSeconds(now - cached.fetchedNanos()), e.getMessage());
@@ -287,7 +292,7 @@ public final class RobinAdminDkimKeySource implements DkimKeySource {
             if (cache.size() >= MAX_CACHED_DOMAINS) {
                 cache.entrySet().stream()
                         .sorted(Comparator.comparingLong(entry -> entry.getValue().fetchedNanos() - now))
-                        .limit(cache.size() - MAX_CACHED_DOMAINS * 9L / 10)
+                        .limit(Math.max(0, cache.size() - MAX_CACHED_DOMAINS * 9L / 10))
                         .map(Map.Entry::getKey)
                         .toList()
                         .forEach(cache::remove);

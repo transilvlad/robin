@@ -307,6 +307,39 @@ class RobinAdminDkimKeySourceTest {
     }
 
     @Test
+    void aLookupThatFailsDoesNotPutBackTheKeyAnotherLookupReplacedMeanwhile() throws Exception {
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        var failing = new java.util.concurrent.CountDownLatch(1);
+        var fail = new java.util.concurrent.CountDownLatch(1);
+        server.setDispatcher(new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) throws InterruptedException {
+                int request_ = asked.incrementAndGet();
+                if (request_ == 2) {
+                    failing.countDown();
+                    fail.await(5, TimeUnit.SECONDS);
+                    return new MockResponse().setResponseCode(500);
+                }
+                return json("{\"domain\":\"example.com\",\"selector\":\"s" + request_ + "\",\"pem\":\"x\"}");
+            }
+        });
+        RobinAdminDkimKeySource source = source(60, 3600);
+        assertEquals("s1", source.lookup("example.com").getFirst().selector());
+        clock.addAndGet(TimeUnit.SECONDS.toNanos(60));
+
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var slow = executor.submit(() -> source.lookup("example.com").getFirst().selector());
+            assertTrue(failing.await(5, TimeUnit.SECONDS));
+            // The key was rotated, and another message gets the new one while that lookup waits.
+            assertEquals("s3", source.lookup("example.com").getFirst().selector());
+            fail.countDown();
+            slow.get(5, TimeUnit.SECONDS);
+        }
+
+        assertEquals("s3", source.lookup("example.com").getFirst().selector(), "The retired key is not signed with again");
+    }
+
+    @Test
     void theLastAnswerWithoutAKeyOrRefusingTheApiKeyIsUsedWhileRobinAdminFails() throws Exception {
         server.enqueue(new MockResponse().setResponseCode(404));
         server.enqueue(new MockResponse().setResponseCode(401));
