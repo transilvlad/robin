@@ -147,7 +147,7 @@ final class RequestHosts {
      */
     private static String first(HttpExchange exchange, String header) {
         String value = exchange.getRequestHeaders().getFirst(header);
-        return value == null ? null : value.split(",")[0].trim();
+        return value == null ? null : value.split(",", 2)[0].trim();
     }
 
     /**

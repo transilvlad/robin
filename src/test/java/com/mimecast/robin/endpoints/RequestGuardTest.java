@@ -143,6 +143,11 @@ class RequestGuardTest {
     }
 
     @Test
+    void aHostHeaderOfOnlyACommaIsARequestWithoutAHost() throws Exception {
+        assertEquals(200, status("GET", "/client/queue/list", "Host: ,"));
+    }
+
+    @Test
     void aRequestWithoutCredentialsForANameARebindingSiteCouldUseIsRefused() throws Exception {
         assertEquals(403, status("GET", "/client/queue/list", "Host: rebind.attacker.test"));
         assertEquals(200, status("GET", "/client/queue/list", "Host: listed.example.com:" + port));
