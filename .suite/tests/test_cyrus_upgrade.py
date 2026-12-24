@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import tarfile
 import tempfile
 import subprocess
@@ -251,6 +252,15 @@ class CyrusUpgradeTest(unittest.TestCase):
         self.assertNotIn("$http_authorization", config)
         self.assertNotIn("$request_body", config)
         self.assertNotIn("listen 80;", proxy)
+
+    def test_one_address_cannot_hold_every_password_check(self):
+        # Robin delays a failed answer for seconds, and each check waits for it in a saslauthd process.
+        proxy = (ROOT / "etc/jmap-proxy/default.conf.template").read_text()
+        connections = int(re.search(r"limit_conn jmap_connections (\d+);", proxy).group(1))
+        for name in ("entrypoint.sh", "jmap-entrypoint.sh"):
+            with self.subTest(name=name):
+                workers = re.search(r"^saslauthd .* -n (\d+)$", (ROOT / "cyrus" / name).read_text(), re.M)
+                self.assertGreaterEqual(int(workers.group(1)), 2 * connections)
 
     def test_shell_scripts_parse_without_execution(self):
         for name in ("jmap-entrypoint.sh", "jmap-healthcheck.sh", "offline-upgrade.sh", "robin-auth.sh"):

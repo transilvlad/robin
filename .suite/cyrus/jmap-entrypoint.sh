@@ -47,5 +47,7 @@ printf '%s\n' "$release" > "$data/.robin-jmap-upgraded"
 printf 'module(load="imuxsock")\n$FileCreateMode 0640\n*.* /var/log/cyrus.log\n' > /etc/rsyslog.conf
 rm -f /run/rsyslogd.pid /run/saslauthd/saslauthd.pid
 rsyslogd
-saslauthd -a pam -r -m /run/saslauthd -n 5
+# A wrong password waits in one of these processes for Robin's delayed answer; one
+# address may hold 8 JMAP connections (jmap-proxy), so 20 leave room for other logins.
+saslauthd -a pam -r -m /run/saslauthd -n 20
 exec master -l 64 -C "$config" -M /etc/cyrus-jmap.conf

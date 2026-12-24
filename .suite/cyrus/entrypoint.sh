@@ -45,6 +45,8 @@ chmod 750 "$DATA_DIR"
 /usr/sbin/cyrus makedirs
 
 rm -f /run/saslauthd/saslauthd.pid
-saslauthd -a pam -r -m /run/saslauthd -n 5
+# A wrong password waits in one of these processes for Robin's delayed answer; one
+# address may hold 8 JMAP connections (jmap-proxy), so 20 leave room for other logins.
+saslauthd -a pam -r -m /run/saslauthd -n 20
 
 exec /usr/sbin/cyrmaster -l 64 -C /etc/imapd.conf -M /etc/cyrus.conf
