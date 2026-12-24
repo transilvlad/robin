@@ -101,11 +101,14 @@ public class LocalStorageClient implements StorageClient {
     @Override
     public void abort() throws IOException {
         if (receiptAborted) return;
-        stream.close();
-        if (stream instanceof MessageBufferOutputStream buffer && buffer.isSpilledToFile()) {
-            Files.deleteIfExists(Path.of(getFile()));
+        try {
+            stream.close();
+        } finally {
+            if (stream instanceof MessageBufferOutputStream buffer && buffer.isSpilledToFile()) {
+                Files.deleteIfExists(Path.of(getFile()));
+            }
+            receiptAborted = true;
         }
-        receiptAborted = true;
     }
 
     /**
@@ -308,6 +311,15 @@ public class LocalStorageClient implements StorageClient {
             return false;
         } catch (IOException e) {
             log.error("Storage unable to store the email: {}", e.getMessage());
+            // Nothing else removes what was received of a message its envelope has not taken yet.
+            MessageEnvelope envelope = getCurrentEnvelope();
+            if (envelope != null && envelope.getMessageSource() == null) {
+                try {
+                    discardRejectedReceipt();
+                } catch (IOException cleanupFailure) {
+                    log.error("Unable to discard rejected receipt: {}", cleanupFailure.getMessage());
+                }
+            }
             return false;
         } finally {
             if (botSlotReserved) {

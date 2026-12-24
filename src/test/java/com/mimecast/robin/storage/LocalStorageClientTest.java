@@ -403,6 +403,30 @@ class LocalStorageClientTest {
     }
 
     @Test
+    void aMessageThatCannotBeWrittenOutLeavesNoFile() throws Exception {
+        Connection connection = new Connection(new Session());
+        try {
+            connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com"));
+            LocalStorageClient client = new LocalStorageClient().setConnection(connection).setExtension("eml");
+            // Spilled to its file at the first byte, and failing as when the disk is full.
+            client.stream = new MessageBufferOutputStream(0, Path.of(client.getFile())) {
+                @Override
+                public void flush() throws IOException {
+                    throw new IOException("No space left on device");
+                }
+            };
+            client.getStream().write("From: sender@example.com\r\n\r\nHello\r\n".getBytes(StandardCharsets.UTF_8));
+            assertTrue(Files.exists(Path.of(client.getFile())));
+
+            assertFalse(client.save());
+
+            assertFalse(Files.exists(Path.of(client.getFile())), "Nothing else removes the file of a message not stored");
+        } finally {
+            connection.getSession().close();
+        }
+    }
+
+    @Test
     void botAddressDispatch_refusesMessageWithoutRoomForItsBotsAndReleasesRoomOnceDone() throws Exception {
         CountingBot bot = new CountingBot();
         Factories.registerBot(bot);
