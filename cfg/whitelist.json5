@@ -1,6 +1,6 @@
 {
   // Enable or disable connection whitelisting (default: false).
-  // Whitelisted IPs bypass DoS limits, rate limiting, and RBL checks.
+  // Whitelisted IPs bypass the connection and command rate limits and RBL checks, not the time limits.
   enabled: false,
 
   // List of trusted IP addresses and CIDR blocks.

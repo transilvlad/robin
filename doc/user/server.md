@@ -826,7 +826,8 @@ Below are concise examples for each auxiliary config file.
     }
 
 `whitelist.json5` uses the same `enabled` and `entries` keys for trusted clients
-that bypass DoS limits and RBL checks. Both lists are parsed once per
+that bypass the connection and command rate limits and RBL checks; the time limits
+still apply to them (see [dos-protection.md](../features/dos-protection.md)). Both lists are parsed once per
 configuration load, so matching never resolves host names on the accept thread.
 An enabled list with an entry that is not an IP address or CIDR block stops
 startup and a reload with an error naming the entry, as it would match no

@@ -8,8 +8,9 @@ The HTTP endpoints have their own protections (worker pools, request size and ti
 login throttling, cross-site and host checks), described in [endpoints.md](endpoints.md).
 
 Listener worker capacity is bounded by `maximumPoolSize`. When all workers are
-busy, the newly accepted socket is closed and the overload is logged and counted
-as a connection-limit rejection. The acceptor never executes an SMTP session or
+busy, the newly accepted client is told `421` (on a plain listener; an implicit TLS
+client expects a handshake) and its socket is closed, and the overload is logged and
+counted as a connection-limit rejection. The acceptor never executes an SMTP session or
 TLS handshake itself, and connection-tracking counts are released on rejection.
 This capacity bound also applies to whitelisted clients and when optional DoS
 controls are disabled.
@@ -32,7 +33,6 @@ that client's socket.
    - Tracks:
      - Active connections per IP and globally
      - Connection rate history with configurable time windows
-     - Command execution frequency
      - Bytes transferred
    - Zero-configuration singleton pattern
 
@@ -180,7 +180,7 @@ here.
 | `maxCommandsPerMinute` | `100` | Maximum SMTP commands per connection per minute (0=disable) |
 | `minDataRateBytesPerSecond` | `10240` | Minimum DATA/BDAT transfer rate in B/s (0=disable) |
 | `maxDataTimeoutSeconds` | `300` | Absolute maximum time for DATA and for each BDAT chunk |
-| `commandTimeoutSeconds` | `300` | Maximum time to receive one command line (0=disable) |
+| `commandTimeoutSeconds` | `300` | Maximum time to receive one command line, however slowly it trickles in (0=disable). A client that sends nothing at all is closed sooner: after 30 seconds, or 120 during DATA and BDAT |
 | `sessionTimeoutSeconds` | `1800` | Connection age after which no further command is read (0=disable) |
 | `stressCommandTimeoutSeconds` | `10` | Maximum time to receive one command or DATA line while the listener is under stress (0=disable) |
 | `stressThresholdPercent` | `80` | Share of `maxTotalConnections`, or of the listener's `maximumPoolSize`, at which the listener is under stress (0=disable) |
@@ -237,8 +237,10 @@ the connections of all clients together.
 
 To exempt known large senders instead, list their published address ranges in
 `whitelist.json5`. Whitelisted clients bypass every per-IP and node-wide
-connection limit, the command rate limit and RBL checks; only the worker pool
-(`maximumPoolSize`) still bounds them.
+connection limit, the command rate limit, the stress timeout and RBL checks. The
+worker pool (`maximumPoolSize`) still bounds them, and so do the time limits, as a
+peer that hangs holds a worker whoever it is: `commandTimeoutSeconds`,
+`sessionTimeoutSeconds`, `minDataRateBytesPerSecond` and `maxDataTimeoutSeconds`.
 
 ### Example Configuration
 
@@ -463,6 +465,8 @@ The socket timeout restarts on every read, so one byte sent before each timeout 
   message or chunk: the time a client takes to start sending is bounded by the timeouts, not the rate
 - Each command line must arrive within `commandTimeoutSeconds` (default 300s) and no command is read
   once the connection is `sessionTimeoutSeconds` old (default 1800s)
+- A client that sends nothing is closed with `421` after 30 seconds, or 120 during DATA and BDAT,
+  whatever `commandTimeoutSeconds` is: that setting bounds a line that keeps arriving
 - A TLS handshake, on the secure port or after STARTTLS, must end within the same deadline as a command
   line; it reads the socket directly, so the connection is closed at that deadline. The secure port's
   handshake counts towards `sessionTimeoutSeconds`
@@ -565,6 +569,7 @@ For servers with high legitimate traffic:
 smtpConfig: {
   maxConnectionsPerIp: 50,           // Higher for mail gateways
   maxTotalConnections: 500,          // Scale with available memory
+  maximumPoolSize: 500,              // A worker for each, see Worker Pool Sizing
   maxConnectionsPerWindow: 100,      // Allow bursts
   maxCommandsPerMinute: 200,         // Bulk mail senders need more
   tarpitDelayMillis: 500             // Slow less over the limit

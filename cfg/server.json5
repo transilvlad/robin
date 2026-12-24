@@ -90,6 +90,7 @@
     maxDataTimeoutSeconds: 300,
 
     // Maximum time in seconds to receive one command line, however slowly it trickles in (default: 300, 0 to disable).
+    // A client that sends nothing at all is closed after 30 seconds, or 120 during DATA and BDAT.
     commandTimeoutSeconds: 300,
 
     // Maximum connection age in seconds after which no further command is read (default: 1800, 0 to disable).
