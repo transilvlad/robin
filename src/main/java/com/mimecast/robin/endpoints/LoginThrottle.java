@@ -35,10 +35,22 @@ final class LoginThrottle {
     private static final LogThrottle CAPACITY_LOG = new LogThrottle(Duration.ofMinutes(1));
 
     /**
-     * Failures shared by every endpoint of this node.
+     * Failures of clients and of accounts from one client, shared by every endpoint of this node.
      */
     private static final FailureCounter SHARED = new FailureCounter("login:failures:", System::nanoTime, 100_000,
             SharedLimitStore::get);
+
+    /**
+     * Failures of accounts from any address, counted apart: logins that give no client address count
+     * only here, and must not take the room of what refuses a client.
+     */
+    private static final FailureCounter SHARED_ACCOUNTS = new FailureCounter("login:accounts:", System::nanoTime,
+            100_000, SharedLimitStore::get);
+
+    /**
+     * Longest account name kept: no address is longer, and each name counted is kept for the window.
+     */
+    private static final int MAX_ACCOUNT_CHARS = 320;
 
     /**
      * Throttle settings, from the API endpoint's {@code loginFailures} section.
@@ -78,6 +90,7 @@ final class LoginThrottle {
 
     private final Settings settings;
     private final FailureCounter failures;
+    private final FailureCounter accounts;
     private final long windowNanos;
 
     /**
@@ -86,7 +99,7 @@ final class LoginThrottle {
      * @param settings Settings.
      */
     LoginThrottle(Settings settings) {
-        this(settings, SHARED);
+        this(settings, SHARED, SHARED_ACCOUNTS);
     }
 
     /**
@@ -95,9 +108,10 @@ final class LoginThrottle {
      * @param settings Settings.
      * @param failures Failure counter.
      */
-    LoginThrottle(Settings settings, FailureCounter failures) {
+    LoginThrottle(Settings settings, FailureCounter failures, FailureCounter accounts) {
         this.settings = settings;
         this.failures = failures;
+        this.accounts = accounts;
         this.windowNanos = TimeUnit.SECONDS.toNanos(settings.windowSeconds());
     }
 
@@ -134,15 +148,15 @@ final class LoginThrottle {
         if (!settings.enabled()) return;
         // What refuses a login first, and each on its own: one there is no room to count leaves the others counted.
         if (!blank(client)) {
-            record("client:" + client);
-            record(pair(account, client));
+            record(failures, "client:" + client);
+            record(failures, pair(account, client));
         }
-        record("account:" + normalize(account));
+        record(accounts, normalize(account));
     }
 
-    private void record(String key) {
+    private void record(FailureCounter counter, String key) {
         try {
-            failures.record(key, windowNanos);
+            counter.record(key, windowNanos);
         } catch (IllegalStateException e) {
             if (CAPACITY_LOG.due("capacity")) {
                 log.warn("Login failures not counted: {}", e.getMessage());
@@ -159,7 +173,7 @@ final class LoginThrottle {
      */
     long delayMillis(String account) {
         if (!settings.enabled() || settings.delayStepMillis() == 0) return 0;
-        long repeated = Math.max(0, failures.failures("account:" + normalize(account), windowNanos) - 1);
+        long repeated = Math.max(0, accounts.failures(normalize(account), windowNanos) - 1);
         return Math.min(settings.maxDelayMillis(), Math.min(repeated, settings.maxDelayMillis()) * settings.delayStepMillis());
     }
 
@@ -184,7 +198,8 @@ final class LoginThrottle {
     }
 
     private static String normalize(String account) {
-        return account == null ? "" : account.trim().toLowerCase(Locale.ROOT);
+        String name = account == null ? "" : account.trim().toLowerCase(Locale.ROOT);
+        return name.length() > MAX_ACCOUNT_CHARS ? name.substring(0, MAX_ACCOUNT_CHARS) : name;
     }
 
     private static boolean blank(String value) {

@@ -84,7 +84,8 @@ class MailProxyAuthHandlerTest {
 
         // Failures are counted apart from other tests, and lengthen Auth-Wait by a second each.
         LoginThrottle throttle = new LoginThrottle(new LoginThrottle.Settings(true, 900, 20, 10, 1000, 5000),
-                new FailureCounter("test:", System::nanoTime, 1000, () -> null));
+                new FailureCounter("test:", System::nanoTime, 1000, () -> null),
+                new FailureCounter("test-accounts:", System::nanoTime, 1000, () -> null));
         MailProxyAuthHandler handler = new MailProxyAuthHandler(new ApiEndpoint(), auth,
                 config::get, () -> directoryAvailable.get() ? directory : null, throttle);
 
