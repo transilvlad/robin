@@ -2,6 +2,7 @@ package com.mimecast.robin.smtp.security;
 
 import com.maxmind.geoip2.DatabaseReader;
 import com.maxmind.geoip2.exception.GeoIp2Exception;
+import com.mimecast.robin.util.LogThrottle;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -9,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -24,6 +26,7 @@ public class GeoIpLookup {
      * Minimum time between attempts to load a database that failed to load.
      */
     private static final long RETRY_INTERVAL_MILLIS = TimeUnit.MINUTES.toMillis(1);
+    private static final LogThrottle UNUSABLE_LOG = new LogThrottle(Duration.ofMinutes(1));
 
     private static volatile DatabaseReader reader;
     private static volatile String loadedPath;
@@ -40,8 +43,8 @@ public class GeoIpLookup {
     /**
      * Returns the ISO 3166-1 alpha-2 country code for the given IP address.
      * <p>Initializes the database reader from {@code databasePath} on first call
-     * (or when the path changes). Returns {@code null} if the database is unavailable,
-     * the IP cannot be resolved, or the IP is not found in the database.
+     * (or when the path changes). Returns {@code null} if the database is unavailable or
+     * holds no countries, the IP cannot be resolved, or the IP is not found in the database.
      *
      * @param ipAddress    The IP address to look up.
      * @param databasePath Path to the MaxMind GeoLite2-Country {@code .mmdb} file.
@@ -66,6 +69,11 @@ public class GeoIpLookup {
             log.debug("IP not found in GeoIP database: {}", ipAddress);
         } catch (IOException e) {
             log.warn("GeoIP lookup failed for {}: {}", ipAddress, e.getMessage());
+        } catch (RuntimeException e) {
+            // A database of another kind, such as one of networks, holds no countries.
+            if (UNUSABLE_LOG.due(databasePath)) {
+                log.error("GeoIP database {} cannot be used to look up countries: {}", databasePath, e.getMessage());
+            }
         }
 
         return null;
