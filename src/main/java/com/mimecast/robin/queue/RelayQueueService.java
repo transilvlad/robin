@@ -64,8 +64,9 @@ public class RelayQueueService {
     // How often housekeeping counts the queue's rows by node and checks its node ID, which reads
     // the whole table every node shares.
     static final long QUEUE_REPORT_INTERVAL_SECONDS = 300L;
-    private static final long DISPATCH_IDLE_MIN_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMinMillis", 5L);
-    private static final long DISPATCH_IDLE_MAX_MILLIS = Config.getServer().getQueue().getLongProperty("dispatchIdleMaxMillis", 250L);
+    // At least 1 ms: the wait after an error doubles from the longest idle wait, and 0 would never grow.
+    private static final long DISPATCH_IDLE_MIN_MILLIS = Math.max(1L, Config.getServer().getQueue().getLongProperty("dispatchIdleMinMillis", 5L));
+    private static final long DISPATCH_IDLE_MAX_MILLIS = Math.max(1L, Config.getServer().getQueue().getLongProperty("dispatchIdleMaxMillis", 250L));
     // Longest wait after dispatcher errors in a row.
     static final long DISPATCH_ERROR_MAX_MILLIS = 5000L;
     private static final int OUTCOME_BATCH_SIZE = Math.toIntExact(
@@ -277,6 +278,12 @@ public class RelayQueueService {
                     }
                 }
 
+                if (commitFailures.takeFailed()) {
+                    // Logged by the commit; tried again no sooner than a claim that fails is.
+                    currentDispatchIdleMillis = errors.backoff();
+                    sleepQuietly(currentDispatchIdleMillis);
+                    continue;
+                }
                 errors.succeeded();
                 if (progress) {
                     idleBackoffMillis = DISPATCH_IDLE_MIN_MILLIS;
@@ -793,7 +800,13 @@ public class RelayQueueService {
             return flushed;
         } catch (Exception e) {
             failures.failedFlushes++;
-            log.error("RelayQueueService commit error: {}", e.getMessage(), e);
+            failures.failed = true;
+            if (failures.failedFlushes == 1) {
+                log.error("RelayQueueService commit error: {}", e.getMessage(), e);
+            } else {
+                // The stack trace was logged with the first of the failures in a row.
+                log.error("RelayQueueService commit error: {}", e.getMessage());
+            }
             if (batch != null) {
                 markUncertain(batch, pendingCleanupPaths);
             }
@@ -1004,6 +1017,8 @@ public class RelayQueueService {
     static final class CommitFailures {
         private final LongSupplier clock;
         private int failedFlushes;
+        // Whether a commit failed since the dispatcher last asked.
+        private boolean failed;
         // Outcomes that failed alone while others committed: how often, and since when.
         private final Map<QueueMutation<RelaySession>, AloneFailures> failedAlone = new IdentityHashMap<>();
 
@@ -1013,6 +1028,15 @@ public class RelayQueueService {
 
         CommitFailures(LongSupplier clock) {
             this.clock = clock;
+        }
+
+        /**
+         * @return True when a commit failed since this was last asked, so the dispatcher waits before the next.
+         */
+        boolean takeFailed() {
+            boolean result = failed;
+            failed = false;
+            return result;
         }
 
         /**
@@ -1049,7 +1073,7 @@ public class RelayQueueService {
          */
         long failed(Exception e) {
             boolean first = backoffMillis == 0L;
-            backoffMillis = Math.min(DISPATCH_ERROR_MAX_MILLIS, Math.max(DISPATCH_IDLE_MAX_MILLIS, backoffMillis * 2));
+            backoff();
             if (first) {
                 log.error("RelayQueueService dispatcher error, dispatching again in {} ms: {}", backoffMillis,
                         e.getMessage(), e);
@@ -1057,6 +1081,16 @@ public class RelayQueueService {
                 log.error("RelayQueueService dispatcher error, dispatching again in {} ms: {}", backoffMillis,
                         e.getMessage());
             }
+            return backoffMillis;
+        }
+
+        /**
+         * Lengthens the wait after an error logged elsewhere.
+         *
+         * @return How long to wait before dispatching again.
+         */
+        long backoff() {
+            backoffMillis = Math.min(DISPATCH_ERROR_MAX_MILLIS, Math.max(DISPATCH_IDLE_MAX_MILLIS, backoffMillis * 2));
             return backoffMillis;
         }
 

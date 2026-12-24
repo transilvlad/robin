@@ -206,7 +206,7 @@ class RelayQueueServiceTest {
         return eventsLogged(Level.WARN, action).stream().map(event -> event.getMessage().getFormattedMessage()).toList();
     }
 
-    private static List<LogEvent> eventsLogged(Level level, Runnable action) {
+    static List<LogEvent> eventsLogged(Level level, Runnable action) {
         Logger logger = (Logger) LogManager.getLogger(RelayQueueService.class);
         List<LogEvent> events = new ArrayList<>();
         AbstractAppender appender = new AbstractAppender("relay-queue-service-test", null, null, true, Property.EMPTY_ARRAY) {

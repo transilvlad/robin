@@ -327,6 +327,33 @@ class RelayOutcomeCleanupTest {
     }
 
     @Test
+    void commitsThatKeepFailingLogTheirStackTraceOnceAndAreToldToTheDispatcher() throws Exception {
+        Set<String> refused = new HashSet<>();
+        usingQueueRefusingWrites(refused);
+        try {
+            long now = Instant.now().getEpochSecond() + 1;
+            List<QueueItem<RelaySession>> items = new ArrayList<>();
+            deliver(items, new ArrayList<>(), now);
+            items.forEach(item -> refused.add(item.getUid()));
+
+            var logged = RelayQueueServiceTest.eventsLogged(org.apache.logging.log4j.Level.ERROR, () -> {
+                for (int i = 0; i < 3; i++) {
+                    assertFalse(RelayQueueService.flushMutations(queue, mutations, cleanups, failures));
+                    assertTrue(failures.takeFailed(), "The dispatcher waits before the next commit");
+                }
+            });
+
+            assertEquals(3, logged.size());
+            assertEquals(1, logged.stream().filter(event -> event.getThrown() != null).count());
+            refused.clear();
+            assertTrue(RelayQueueService.flushMutations(queue, mutations, cleanups, failures));
+            assertFalse(failures.takeFailed());
+        } finally {
+            restoreQueue();
+        }
+    }
+
+    @Test
     void noOutcomeIsSetAsideWhileTheDatabaseRefusesEveryCommit() throws Exception {
         Set<String> refused = new HashSet<>();
         usingQueueRefusingWrites(refused);
