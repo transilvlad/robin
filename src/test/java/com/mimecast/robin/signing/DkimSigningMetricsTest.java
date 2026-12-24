@@ -32,6 +32,7 @@ class DkimSigningMetricsTest {
     @AfterEach
     void tearDown() {
         MetricsRegistry.register(null, null);
+        DkimSigningMetrics.resetSenderDomains();
     }
 
     @Test

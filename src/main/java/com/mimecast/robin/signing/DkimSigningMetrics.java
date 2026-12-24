@@ -115,6 +115,13 @@ public final class DkimSigningMetrics {
         incrementFailure(domain, reason);
     }
 
+    /**
+     * Forget the sender domains the failures counter is tagged with (for testing purposes).
+     */
+    static void resetSenderDomains() {
+        SENDER_DOMAINS.clear();
+    }
+
     private static String normalize(String domain) {
         return domain == null ? "" : domain.toLowerCase(Locale.ROOT);
     }
