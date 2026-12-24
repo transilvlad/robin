@@ -108,6 +108,11 @@ public class LineInputStream extends PushbackInputStream {
     private boolean timedOut = false;
 
     /**
+     * Set once the underlying stream ended or failed otherwise than by timing out.
+     */
+    private boolean lost = false;
+
+    /**
      * Constructs a new LineInputStream instance.
      * Uses default pushback buffer size (1 byte from PushbackInputStream).
      * For optimal performance, use constructor with explicit size.
@@ -174,6 +179,15 @@ public class LineInputStream extends PushbackInputStream {
      */
     public boolean isTimedOut() {
         return timedOut;
+    }
+
+    /**
+     * Tells if the underlying stream ended or failed otherwise than by timing out, so its peer is gone.
+     *
+     * @return True once nothing more can be read.
+     */
+    public boolean isLost() {
+        return lost;
     }
 
     /**
@@ -260,7 +274,11 @@ public class LineInputStream extends PushbackInputStream {
     private int readStream(byte[] b, int off, int len, boolean line) throws IOException {
         waiting = true;
         try {
-            return super.read(b, off, len);
+            int read = super.read(b, off, len);
+            if (read < 0) {
+                lost = true;
+            }
+            return read;
         } catch (SocketTimeoutException e) {
             timedOut = true;
             throw e;
@@ -270,6 +288,7 @@ public class LineInputStream extends PushbackInputStream {
             if (line) {
                 checkStressTimeout();
             }
+            lost = true;
             throw e;
         } finally {
             waiting = false;

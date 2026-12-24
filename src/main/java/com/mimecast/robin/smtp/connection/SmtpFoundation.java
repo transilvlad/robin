@@ -210,6 +210,15 @@ public abstract class SmtpFoundation {
     }
 
     /**
+     * Tells if the peer stopped sending, by closing its side or by a failure of the connection.
+     *
+     * @return True once nothing more can be read from the peer.
+     */
+    public boolean isPeerLost() {
+        return inc != null && inc.isLost();
+    }
+
+    /**
      * Sets a shorter time to read each line in, which applies only while the server is under stress.
      *
      * @param timeout  Time in milliseconds, 0 for none.

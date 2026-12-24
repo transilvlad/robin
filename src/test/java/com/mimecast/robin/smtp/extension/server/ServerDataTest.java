@@ -13,6 +13,7 @@ import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 import com.mimecast.robin.smtp.SmtpMockServer;
 import com.mimecast.robin.smtp.SmtpResponses;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.connection.LogCapture;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.verb.Verb;
 import com.mimecast.robin.storage.LocalStorageClient;
@@ -692,9 +693,27 @@ class ServerDataTest {
         connection.getSession().addEnvelope(new MessageEnvelope());
         connection.getSession().getEnvelopes().getLast().addRcpt("john@example.com");
 
-        assertFalse(new ServerData().process(connection, new Verb("DATA")));
+        try (LogCapture logs = new LogCapture(ServerProcessor.class)) {
+            assertFalse(new ServerData().process(connection, new Verb("DATA")));
 
+            assertFalse(logs.getLog().contains("durable storage"), logs.getLog());
+        }
         assertFalse(connection.getOutput().contains("250 "), connection.getOutput());
+    }
+
+    @Test
+    void aBdatChunkCutShortIsNotTakenForAStorageFailureOrAProtocolError() throws IOException {
+        String chunk = "Subject: Cut\r\n\r\nNo end of chunk\r\n";
+        ConnectionMock connection = bdatConnection(chunk);
+        try (LogCapture logs = new LogCapture(ServerProcessor.class)) {
+            assertFalse(new ServerData().process(connection, new Verb("BDAT " + (chunk.length() + 100) + " LAST")));
+
+            assertFalse(logs.getLog().contains("durable storage"), logs.getLog());
+            assertFalse(connection.isRefused());
+            assertFalse(connection.getOutput().contains("250 "), connection.getOutput());
+        } finally {
+            connection.getSession().close();
+        }
     }
 
     @Test

@@ -324,6 +324,20 @@ public class ServerData extends ServerProcessor {
     }
 
     /**
+     * Logs a message that was not received, telling a client that left from a storage failure.
+     *
+     * @param command Command the message came with.
+     * @param e       Failure.
+     */
+    private void logReceiptFailure(String command, IOException e) {
+        if (connection.isPeerLost()) {
+            log.info("Client left before the end of SMTP {}: {}", command, e.getMessage());
+        } else {
+            log.error("Failed receiving SMTP {} into durable storage: {}", command, e.getMessage());
+        }
+    }
+
+    /**
      * ASCII read.
      *
      * @param extension File extension.
@@ -372,7 +386,7 @@ public class ServerData extends ServerProcessor {
             if (dosStream != null && dosStream.isSlowTransferDetected()) throw slowTransfer();
 
             // The message was read to its end, or the connection is lost, so the session may go on.
-            log.error("Failed receiving SMTP DATA into durable storage: {}", e.getMessage());
+            logReceiptFailure("DATA", e);
             connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
             return false;
         } finally {
@@ -547,9 +561,15 @@ public class ServerData extends ServerProcessor {
                     if (e instanceof SubmissionLimits.QuotaException) throw e;
                     if (e instanceof SmtpProtocolException) throw e;
                     if (connection.isReadTimeout(e)) throw e;
-                    log.error("Failed receiving SMTP BDAT into durable storage: {}", e.getMessage());
-                    // The rest of the chunk may be unread, so the connection is closed after the reply.
-                    connection.refuseAndClose(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
+                    logReceiptFailure("BDAT", e);
+                    String response = String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID());
+                    if (connection.isPeerLost()) {
+                        // Nothing more arrives to be read as commands, and the client did not break the protocol.
+                        connection.write(response);
+                    } else {
+                        // The rest of the chunk may be unread, so the connection is closed after the reply.
+                        connection.refuseAndClose(response);
+                    }
                     return false;
                 }
 
