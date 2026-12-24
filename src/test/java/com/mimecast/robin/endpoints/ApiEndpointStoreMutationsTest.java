@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
 import java.io.IOException;
@@ -294,6 +296,18 @@ class ApiEndpointStoreMutationsTest {
         assertEquals(0.0, gson.fromJson(asMessage.body(), Map.class).get("moved"), "Only a message is moved as one");
         assertTrue(Files.isDirectory(mailbox.resolve(ScannerDeliveryMetadata.DIRECTORY)));
         assertTrue(Files.isDirectory(mailbox.resolve("new")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HEAD", "OPTIONS", "TRACE"})
+    void aMethodThatChangesNothingIsNotTakenForOneThatDoes(String method) throws Exception {
+        // Such a request is let through from any site, as one that changes nothing.
+        String user = "absent-" + method.toLowerCase();
+
+        int status = send(method, "/store/" + DOMAIN + "/" + user + "/drafts", null, null).statusCode();
+
+        assertFalse(Files.exists(domainRoot.resolve(user)), "No drafts folder is made for it");
+        assertEquals(405, status);
     }
 
     private HttpResponse<String> sendJson(String method, String path, String body) throws Exception {

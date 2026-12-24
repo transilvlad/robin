@@ -39,6 +39,11 @@ public class StoreHandler implements ApiHandler {
     private static final Logger log = LogManager.getLogger(StoreHandler.class);
     private static final String PATH = "/store";
 
+    /**
+     * Methods that change what is stored.
+     */
+    private static final Set<String> MUTATIONS = Set.of("POST", "PUT", "PATCH", "DELETE");
+
     private final HttpEndpoint endpoint;
     private final HttpAuth auth;
     private final Gson gson = ApiEndpointUtils.getGson();
@@ -110,8 +115,13 @@ public class StoreHandler implements ApiHandler {
         }
 
         // Route mutations to appropriate handlers.
-        if (!"GET".equalsIgnoreCase(method)) {
+        if (MUTATIONS.contains(method.toUpperCase(Locale.ROOT))) {
             handleMutation(exchange, method, basePath, segments);
+            return;
+        }
+        // HEAD and OPTIONS pass the cross-site check as methods that change nothing, so they must change nothing.
+        if (!"GET".equalsIgnoreCase(method)) {
+            endpoint.sendText(exchange, 405, "Method Not Allowed");
             return;
         }
 
