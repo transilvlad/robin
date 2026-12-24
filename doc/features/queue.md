@@ -662,6 +662,7 @@ greylisting cost little delay.
 | `retry.jitterFraction` | Double | 0.2 | Symmetric randomized fraction, at least zero and less than one |
 | `retry.maxAgeSeconds` | Integer | 432000 | Maximum durable queue age (five days); zero leaves only the retry counts |
 | `relay.maxRetryCount` | Integer | `retry.totalRetries` | Retries of each outbound relay item, in `relay.json5`; recorded when mail is queued |
+| `relay.maxMxCandidates` | Integer | 16 | Most MX hosts looked up, in order of preference, and most addresses tried, for one delivery to a domain, in `relay.json5`. Hosts past it are never tried, and 0 or less stops MX delivery |
 | `dovecot.maxRetryCount` | Integer | `retry.totalRetries` | Retries of mail queued for Dovecot LDA delivery, in `dovecot.json5`; recorded when mail is queued |
 | `stalwart.maxRetryCount` | Integer | `retry.totalRetries` | Retries of mail queued for Stalwart delivery, in `stalwart.json5`; recorded when mail is queued |
 

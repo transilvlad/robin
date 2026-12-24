@@ -39,8 +39,8 @@ public class MXDelivery {
     }
 
     /**
-     * Gets how many addresses a delivery may try, from {@code relay.maxMxCandidates} (default 16),
-     * none when it is below 0.
+     * Gets how many MX hosts a delivery may look up and how many addresses it may try, from
+     * {@code relay.maxMxCandidates} (default 16), none when it is below 0.
      */
     static int candidateLimit(BasicConfig relay) {
         return (int) Math.clamp(relay.getLongProperty("maxMxCandidates", 16L), 0L, Integer.MAX_VALUE);

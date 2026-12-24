@@ -365,7 +365,7 @@ Bot processing uses a bounded thread pool to handle requests asynchronously:
 - **Overload**: Room for a message's bots is reserved before the message is delivered to any recipient. A message for bot addresses arriving while every thread is busy and `queueSize` messages wait is refused with a temporary failure (451), so its sender retries it; a warning is logged and the refusal is counted in `botPool.rejected` on `/health`. Other recipients of that message get it on the retry.
 - **Shutdown**: Messages still running or waiting get `shutdownGraceSeconds` to finish. After that running bots are interrupted, the waiting messages are dropped without bot processing, and their number is logged as an error.
 
-Configure the pool with the optional `threads`, `queueSize` and `shutdownGraceSeconds` values next to the `bots` list in `bots.json5`:
+Configure the pool with the optional `threads`, `queueSize` and `shutdownGraceSeconds` values next to the `bots` list in `bots.json5`. `threads` and `queueSize` are read at startup: after a configuration reload `/health` shows the new `queueSize`, which takes effect at the next restart.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
