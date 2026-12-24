@@ -354,8 +354,8 @@ When a proxy rule matches:
    - Ensures cleanup even if errors occur
 
 5. **Error Handling**:
-   - If proxy connection fails, error stored in session
-   - Subsequent matches reuse stored error (avoids retry storms)
+   - If proxy connection fails, the recipient is refused with a 451 and the failed connection is kept in the session
+   - Subsequent matches are refused the same way without connecting again (avoids retry storms)
    - Connections closed automatically on session end
 
 ## Integration with Other Features

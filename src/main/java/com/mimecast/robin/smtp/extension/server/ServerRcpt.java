@@ -264,8 +264,8 @@ public class ServerRcpt extends ServerMail {
             log.debug("Reusing existing proxy connection for rule - Host: {}", rule.getHost());
         }
 
-        // Check if it's an error string from previous failed connection.
-        if (proxyConnection == null || !proxyConnection.isConnected()) {
+        // Check if it's a failed connection, this one or one from a previous match.
+        if (!proxyConnection.isConnected()) {
             connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
             return false;
         }
@@ -329,12 +329,14 @@ public class ServerRcpt extends ServerMail {
         }
 
         // Create proxy delivery and connect.
+        ProxyEmailDelivery proxyConnection = new ProxyEmailDelivery(proxySession, connection.getSession().getEnvelopes().getLast());
         try {
-            return new ProxyEmailDelivery(proxySession, connection.getSession().getEnvelopes().getLast())
-                    .connect();
+            proxyConnection.connect();
         } catch (IOException e) {
-            throw new RuntimeException(e);
+            // Kept unconnected, so that the session's later matches are refused without connecting again.
+            log.error("Failed to connect to proxy {}:{}: {}", rule.getHost(), rule.getPort(), e.getMessage());
         }
+        return proxyConnection;
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.mimecast.robin.smtp.extension.server;
 
+import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
@@ -9,6 +10,10 @@ import org.junit.jupiter.api.Test;
 
 import javax.naming.ConfigurationException;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -69,6 +74,35 @@ class ServerRcptTest {
         assertFalse(process);
         // Recipient should NOT be added to envelope on failure.
         assertTrue(connection.getSession().getEnvelopes().getLast().getRcpts().isEmpty());
+    }
+
+    @Test
+    void aProxyServerThatCannotBeReachedRefusesItsRecipientsForARetry() throws IOException {
+        int port;
+        try (ServerSocket closed = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            port = closed.getLocalPort();
+        }
+        Map<String, Object> server = Config.getServer().getMap();
+        Object originalProxy = server.get("proxy");
+        ConnectionMock connection = new ConnectionMock(new StringBuilder());
+        try {
+            server.put("proxy", Map.of("enabled", true, "rules", List.of(Map.of(
+                    "rcpt", ".*@proxied\\.example", "hosts", List.of("127.0.0.1"), "port", port))));
+            connection.getSession().addEnvelope(new MessageEnvelope().setMail("sender@example.com"));
+
+            assertFalse(new ServerRcpt().process(connection, new Verb("RCPT TO:<user@proxied.example>")));
+            assertFalse(new ServerRcpt().process(connection, new Verb("RCPT TO:<other@proxied.example>")));
+
+            assertEquals(2, connection.getOutput().lines().filter(line -> line.startsWith("451 ")).count());
+            assertTrue(connection.getSession().getEnvelopes().getLast().getRcpts().isEmpty());
+        } finally {
+            if (originalProxy != null) {
+                server.put("proxy", originalProxy);
+            } else {
+                server.remove("proxy");
+            }
+            connection.getSession().closeProxyConnections();
+        }
     }
 
     @Test
