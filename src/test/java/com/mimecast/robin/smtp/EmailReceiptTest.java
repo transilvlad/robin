@@ -15,6 +15,7 @@ import com.mimecast.robin.smtp.extension.server.ServerStartTls;
 import com.mimecast.robin.smtp.security.ConnectionTracker;
 import com.mimecast.robin.smtp.security.DefaultTLSSocket;
 import com.mimecast.robin.smtp.verb.Verb;
+import com.mimecast.robin.trust.PermissiveTrustManager;
 import com.mimecast.robin.smtp.webhook.WebhookCallerInterface;
 import com.mimecast.robin.smtp.webhook.WebhookResponse;
 import com.mimecast.robin.util.Sleep;
@@ -36,21 +37,28 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ScheduledFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Execution(ExecutionMode.SAME_THREAD)
@@ -647,6 +655,25 @@ class EmailReceiptTest {
     }
 
     @Test
+    void clientSendingNothingIsCutOffAtTheStressTimeoutUnderStress() throws IOException {
+        ConnectionTracker.recordConnection("192.0.2.1");
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             Socket ignored = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
+             Socket accepted = listener.accept()) {
+            Connection connection = new Connection(accepted);
+            connection.getSession().setRdns("example.com").setFriendRdns("example.net").setFriendAddr("127.0.0.1");
+            connection.getSession().setSecurePort(true).setStartTls(true);
+
+            // No byte arrives, so the read does not return before the 30 second socket timeout.
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> new EmailReceipt(connection,
+                    new ListenerConfig().setMaxTotalConnections(1).setStressCommandTimeoutSeconds(1)).run());
+            assertEquals("timeout", connection.getSmtpAuditContext().getTerminationReason());
+        } finally {
+            ConnectionTracker.recordDisconnection("192.0.2.1");
+        }
+    }
+
+    @Test
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
     void implicitTlsHandshakeEndsAtTheCommandTimeout() throws Throwable {
         withTestKeystore(() -> {
@@ -677,6 +704,80 @@ class EmailReceiptTest {
                 assertThrows(SmtpException.class, () -> new ServerStartTls().process(connection, new Verb("STARTTLS")));
                 assertHandshakeEndedAtTheDeadline(started);
                 assertTrue(connection.isClosed());
+            }
+        });
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void tlsRecordTrickledPastTheCommandTimeoutIsCutOff() throws Throwable {
+        withTestKeystore(() -> {
+            try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                 Socket client = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
+                 Socket accepted = listener.accept()) {
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        SSLContext context = SSLContext.getInstance("TLS");
+                        context.init(null, new TrustManager[]{new PermissiveTrustManager()}, null);
+                        ((SSLSocket) context.getSocketFactory().createSocket(client, "localhost", client.getPort(), false))
+                                .startHandshake();
+                        // A record of 16 KB follows a byte at a time: each byte renews the socket timeout,
+                        // and the server's read returns only once it has the whole record.
+                        OutputStream out = client.getOutputStream();
+                        out.write(new byte[]{0x17, 0x03, 0x03, 0x40, 0x00});
+                        for (int i = 0; i < 300; i++) {
+                            out.write(0);
+                            out.flush();
+                            Sleep.nap(100);
+                        }
+                    } catch (Exception e) {
+                        // The server closed the connection.
+                    }
+                });
+                Connection connection = new Connection(accepted);
+                connection.startTLS(false);
+                connection.buildStreams();
+                connection.getSession().setSecurePort(true).setStartTls(true).setTls(true);
+
+                assertTimeoutPreemptively(Duration.ofSeconds(10),
+                        () -> new EmailReceipt(connection, new ListenerConfig().setCommandTimeoutSeconds(1)).run());
+                assertEquals("timeout", connection.getSmtpAuditContext().getTerminationReason());
+            }
+        });
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void tlsWriteThePeerDoesNotTakeEndsOnceItsConnectionIsClosedAtTheDeadline() throws Throwable {
+        withTestKeystore(() -> {
+            try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                 Socket client = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
+                 Socket accepted = listener.accept()) {
+                // The peer completes the handshake and reads nothing after.
+                Thread.ofVirtual().start(() -> {
+                    try {
+                        SSLContext context = SSLContext.getInstance("TLS");
+                        context.init(null, new TrustManager[]{new PermissiveTrustManager()}, null);
+                        ((SSLSocket) context.getSocketFactory().createSocket(client, "localhost", client.getPort(), false))
+                                .startHandshake();
+                    } catch (Exception e) {
+                        // The server closed the connection.
+                    }
+                });
+                Connection connection = new Connection(accepted);
+                connection.startTLS(false);
+                connection.buildStreams();
+                ScheduledFuture<?> deadline = connection.closeAt(System.currentTimeMillis() + 1000, () -> "Deadline reached");
+                try {
+                    byte[] payload = new byte[65536];
+                    assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(IOException.class, () -> {
+                        while (true) {
+                            connection.write(payload, false, 0, 0);
+                        }
+                    }));
+                } finally {
+                    deadline.cancel(false);
+                }
             }
         });
     }

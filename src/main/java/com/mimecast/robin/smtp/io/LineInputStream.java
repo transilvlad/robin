@@ -80,22 +80,27 @@ public class LineInputStream extends PushbackInputStream {
      * Read deadline in epoch milliseconds, 0 for none.
      * <p>A socket timeout bounds each read, not a peer that sends a byte just before every timeout.
      */
-    private long deadline = 0;
+    private volatile long deadline = 0;
 
     /**
      * Longest time in milliseconds to read one line while under stress, 0 for none.
      */
-    private long stressTimeout = 0;
+    private volatile long stressTimeout = 0;
 
     /**
      * Tells if the server is under stress, checked only once a line has taken longer than the stress timeout.
      */
-    private BooleanSupplier stressed = () -> false;
+    private volatile BooleanSupplier stressed = () -> false;
 
     /**
      * When the line being read started, in epoch milliseconds.
      */
-    private long lineStarted = 0;
+    private volatile long lineStarted = 0;
+
+    /**
+     * Set while a read waits on the underlying stream.
+     */
+    private volatile boolean waiting = false;
 
     /**
      * Set once a read timed out.
@@ -185,12 +190,46 @@ public class LineInputStream extends PushbackInputStream {
     }
 
     /**
+     * Gets the stress timeout.
+     *
+     * @return Time in milliseconds, 0 for none.
+     */
+    public long getStressTimeout() {
+        return stressTimeout;
+    }
+
+    /**
+     * Tells if a read has waited on the underlying stream past the read deadline or, for a line
+     * while the server is under stress, the stress timeout.
+     * <p>Asked from another thread, as a read checks neither while it waits.
+     *
+     * @param line        True for a read of lines, which the stress timeout applies to.
+     * @param graceMillis Time in milliseconds the read may be past either.
+     * @return True if the read waited too long.
+     */
+    public boolean isOverdue(boolean line, long graceMillis) {
+        return waiting && (deadline > 0 && System.currentTimeMillis() - graceMillis > deadline
+                || line && isPastStressTimeout(graceMillis));
+    }
+
+    /**
+     * Tells if the line being read is past the stress timeout while the server is under stress.
+     *
+     * @param graceMillis Time in milliseconds the line may be past the stress timeout.
+     * @return True if the line took too long.
+     */
+    private boolean isPastStressTimeout(long graceMillis) {
+        return stressTimeout > 0 && System.currentTimeMillis() - lineStarted > stressTimeout + graceMillis
+                && stressed.getAsBoolean();
+    }
+
+    /**
      * Checks the stress timeout of the line being read.
      *
      * @throws StressTimeoutException Line took too long while the server is under stress.
      */
     private void checkStressTimeout() throws StressTimeoutException {
-        if (stressTimeout > 0 && System.currentTimeMillis() - lineStarted > stressTimeout && stressed.getAsBoolean()) {
+        if (isPastStressTimeout(0)) {
             timedOut = true;
             throw new StressTimeoutException("Line not read within " + stressTimeout + " ms while the server is under stress");
         }
@@ -211,18 +250,29 @@ public class LineInputStream extends PushbackInputStream {
     /**
      * Reads from the pushback buffer and the underlying stream, recording a read that timed out.
      *
-     * @param b   Destination byte array.
-     * @param off Offset.
-     * @param len Length.
+     * @param b    Destination byte array.
+     * @param off  Offset.
+     * @param len  Length.
+     * @param line True when reading a line, which the stress timeout applies to.
      * @return Number of bytes read or -1 if end of stream.
      * @throws IOException Unable to read.
      */
-    private int readStream(byte[] b, int off, int len) throws IOException {
+    private int readStream(byte[] b, int off, int len, boolean line) throws IOException {
+        waiting = true;
         try {
             return super.read(b, off, len);
         } catch (SocketTimeoutException e) {
             timedOut = true;
             throw e;
+        } catch (IOException e) {
+            // A read left waiting past its deadline or stress timeout is ended by closing its connection.
+            checkDeadline();
+            if (line) {
+                checkStressTimeout();
+            }
+            throw e;
+        } finally {
+            waiting = false;
         }
     }
 
@@ -264,7 +314,7 @@ public class LineInputStream extends PushbackInputStream {
         while (true) {
             // Refill internal buffer if needed.
             if (bufferPos >= bufferLimit) {
-                bufferLimit = readStream(readBuffer, 0, readBuffer.length);
+                bufferLimit = readStream(readBuffer, 0, readBuffer.length, true);
                 bufferPos = 0;
                 checkDeadline();
                 checkStressTimeout();
@@ -335,7 +385,7 @@ public class LineInputStream extends PushbackInputStream {
         }
 
         // Refill buffer.
-        bufferLimit = readStream(readBuffer, 0, readBuffer.length);
+        bufferLimit = readStream(readBuffer, 0, readBuffer.length, false);
         bufferPos = 0;
 
         if (bufferLimit == -1) {
@@ -375,7 +425,7 @@ public class LineInputStream extends PushbackInputStream {
         }
 
         // Internal buffer empty - delegate to PushbackInputStream (pushback buffer + underlying stream).
-        return readStream(b, off, len);
+        return readStream(b, off, len, false);
     }
 
     /**

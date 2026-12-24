@@ -26,9 +26,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -92,6 +91,11 @@ public abstract class SmtpFoundation {
     Socket socket;
 
     /**
+     * Socket under the TLS one, once TLS started.
+     */
+    private Socket transport;
+
+    /**
      * Socket input stream container.
      */
     LineInputStream inc;
@@ -145,10 +149,22 @@ public abstract class SmtpFoundation {
     private static final long DRAIN_LIMIT = 1024 * 1024;
 
     /**
+     * How long in milliseconds a read may be past its deadline or stress timeout before its
+     * connection is closed, so a read the peer still sends for ends by itself first and the peer
+     * is sent a reply.
+     */
+    private static final int OVERDUE_GRACE = 1000;
+
+    /**
      * Closes the connections of work past its deadline.
      */
-    private static final ScheduledExecutorService DEADLINES = Executors.newSingleThreadScheduledExecutor(
+    static final ScheduledThreadPoolExecutor DEADLINES = new ScheduledThreadPoolExecutor(1,
             Thread.ofPlatform().name("robin-connection-deadline").daemon().factory());
+
+    static {
+        // A deadline that was cancelled is not kept until its time.
+        DEADLINES.setRemoveOnCancelPolicy(true);
+    }
 
     /**
      * Logged and recorded in place of credentials.
@@ -288,6 +304,7 @@ public abstract class SmtpFoundation {
         StringBuilder received = new StringBuilder();
         String receivedCode = "";
 
+        ScheduledFuture<?> watchdog = watchRead(true);
         try {
             byte[] read;
             int size = 0;
@@ -315,6 +332,8 @@ public abstract class SmtpFoundation {
         } catch (IOException e) {
             log.info("Error reading: {}", e.getMessage());
             throw e;
+        } finally {
+            cancel(watchdog);
         }
 
         if (expectedCode.length() == 3 && !expectedCode.equalsIgnoreCase(receivedCode)) {
@@ -350,6 +369,7 @@ public abstract class SmtpFoundation {
      * @throws IOException           Unable to communicate.
      */
     public String readCommand(boolean secret) throws IOException {
+        ScheduledFuture<?> watchdog = watchRead(true);
         try {
             byte[] read = readLine(COMMAND_LINE_LIMIT, SmtpResponses.LINE_TOO_LONG_500);
             if (read == null) {
@@ -362,6 +382,8 @@ public abstract class SmtpFoundation {
         } catch (IOException e) {
             log.info("Error reading: {}", e.getMessage());
             throw e;
+        } finally {
+            cancel(watchdog);
         }
     }
 
@@ -423,13 +445,18 @@ public abstract class SmtpFoundation {
     public void readBytes(int bytesToRead, OutputStream outputStream) throws IOException {
         byte[] buffer = new byte[Math.min(65536, Math.max(1, bytesToRead))];
         int remaining = bytesToRead;
-        while (remaining > 0) {
-            int read = inc.read(buffer, 0, Math.min(buffer.length, remaining));
-            if (read == -1) {
-                throw new EOFException("Unexpected end of stream with " + remaining + " bytes left to read");
+        ScheduledFuture<?> watchdog = watchRead(false);
+        try {
+            while (remaining > 0) {
+                int read = inc.read(buffer, 0, Math.min(buffer.length, remaining));
+                if (read == -1) {
+                    throw new EOFException("Unexpected end of stream with " + remaining + " bytes left to read");
+                }
+                outputStream.write(buffer, 0, read);
+                remaining -= read;
             }
-            outputStream.write(buffer, 0, read);
-            remaining -= read;
+        } finally {
+            cancel(watchdog);
         }
     }
 
@@ -458,6 +485,7 @@ public abstract class SmtpFoundation {
      */
     public void readMultiline(OutputStream out, int emailSizeLimit, HeaderFraming framing)
             throws IOException, LimitExceededException {
+        ScheduledFuture<?> watchdog = watchRead(true);
         try {
             byte[] read;
             byte[] eol = new byte[0];
@@ -524,6 +552,8 @@ public abstract class SmtpFoundation {
         } catch (IOException e) {
             log.info("Error reading: {}", e.getMessage());
             throw e;
+        } finally {
+            cancel(watchdog);
         }
     }
 
@@ -773,20 +803,52 @@ public abstract class SmtpFoundation {
         ScheduledFuture<?> watchdog = deadline > 0
                 ? closeAt(deadline, () -> "TLS handshake reached its read deadline, closing its connection") : null;
         try {
+            Socket plain = socket;
             socket = Factories.getTLSSocket()
                     .setSocket(socket)
                     .setProtocols(protocols)
                     .setCiphers(ciphers)
                     .setSecurityPolicy(getSecurityPolicy())
                     .startTLS(client);
+            transport = plain;
         } catch (Exception e) {
             log.info("Error in {} TLS negociation: {}", (client ? "client" : "server"), e.getMessage());
             close();
             throw new SmtpException(e.getMessage());
         } finally {
-            if (watchdog != null) {
-                watchdog.cancel(false);
-            }
+            cancel(watchdog);
+        }
+    }
+
+    /**
+     * Closes the connection once the read about to start waits on the peer past its deadline or,
+     * while the server is under stress, the stress timeout of a line. A read checks both only when
+     * it returns, and one waiting for a peer that sends nothing, or for the rest of a TLS record
+     * that is sent a byte at a time, does not return.
+     *
+     * @param lines True for a read of lines, which the stress timeout applies to.
+     * @return Future to cancel once the read ends, null if it has neither.
+     */
+    private ScheduledFuture<?> watchRead(boolean lines) {
+        long deadline = inc != null ? inc.getDeadline() : 0;
+        long stressTimeout = lines && inc != null ? inc.getStressTimeout() : 0;
+        if (deadline <= 0 && stressTimeout <= 0) {
+            return null;
+        }
+        long now = System.currentTimeMillis();
+        long first = Math.min(deadline > 0 ? deadline : Long.MAX_VALUE, stressTimeout > 0 ? now + stressTimeout : Long.MAX_VALUE);
+        return closeFrom(first + OVERDUE_GRACE, () -> inc.isOverdue(lines, OVERDUE_GRACE),
+                () -> "Read reached its deadline or stress timeout, closing its connection");
+    }
+
+    /**
+     * Cancels a deadline once its work ended.
+     *
+     * @param watchdog Future from {@link #closeAt(long, Supplier)}, or null for none.
+     */
+    private static void cancel(ScheduledFuture<?> watchdog) {
+        if (watchdog != null) {
+            watchdog.cancel(false);
         }
     }
 
@@ -794,26 +856,53 @@ public abstract class SmtpFoundation {
      * Closes the connection at the deadline, and again each second until the returned future is
      * cancelled, as a socket read or write does not end otherwise: a peer sending a byte at a time
      * renews each read's timeout, and writes have none. Each close runs on a thread of its own, as
-     * closing a TLS socket another thread writes to may wait on that write.
+     * closing a TLS socket another thread writes to waits on that write, which ends only once the
+     * socket under it is closed.
      *
      * @param deadline Deadline in epoch milliseconds.
      * @param reason   Logged when the connection is closed.
      * @return Future to cancel once the work ends.
      */
     public ScheduledFuture<?> closeAt(long deadline, Supplier<String> reason) {
+        return closeFrom(deadline, () -> true, reason);
+    }
+
+    /**
+     * Closes the connection as {@link #closeAt(long, Supplier)} does, each time only if it is due.
+     *
+     * @param from   Time of the first check in epoch milliseconds.
+     * @param due    Tells if the connection is to be closed.
+     * @param reason Logged when the connection is closed.
+     * @return Future to cancel once the work ends.
+     */
+    private ScheduledFuture<?> closeFrom(long from, BooleanSupplier due, Supplier<String> reason) {
         AtomicBoolean closing = new AtomicBoolean();
         return DEADLINES.scheduleWithFixedDelay(() -> {
-            if (closing.compareAndSet(false, true)) {
+            if (due.getAsBoolean() && closing.compareAndSet(false, true)) {
                 log.warn(reason.get());
                 Thread.ofVirtual().start(() -> {
                     try {
+                        closeTransport();
                         close();
                     } finally {
                         closing.set(false);
                     }
                 });
             }
-        }, Math.max(0, deadline - System.currentTimeMillis()), 1000, TimeUnit.MILLISECONDS);
+        }, Math.max(0, from - System.currentTimeMillis()), 1000, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Closes the socket under the TLS one, if any, which ends a write the TLS socket waits on.
+     */
+    private void closeTransport() {
+        try {
+            if (transport != null) {
+                transport.close();
+            }
+        } catch (IOException e) {
+            log.info("Socket already closed.");
+        }
     }
 
     /**
@@ -881,12 +970,14 @@ public abstract class SmtpFoundation {
      */
     private void drainAndClose() {
         if (socket != null && !socket.isClosed() && inc != null) {
+            ScheduledFuture<?> watchdog = null;
             try {
                 if (!(socket instanceof SSLSocket)) {
                     socket.shutdownOutput();
                 }
                 socket.setSoTimeout(DRAIN_TIMEOUT);
                 inc.setDeadline(System.currentTimeMillis() + DRAIN_TIMEOUT);
+                watchdog = watchRead(false);
                 byte[] buffer = new byte[8192];
                 long drained = 0;
                 int read;
@@ -895,6 +986,8 @@ public abstract class SmtpFoundation {
                 }
             } catch (IOException e) {
                 log.debug("Stopped draining input: {}", e.getMessage());
+            } finally {
+                cancel(watchdog);
             }
         }
         close();

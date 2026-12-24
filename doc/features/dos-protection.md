@@ -474,7 +474,8 @@ The socket timeout restarts on every read, so one byte sent before each timeout 
   the commands between chunks are bounded by the stress timeout. Whitelisted clients are exempt
 - A stress timeout replies `421 4.4.2 Timeout` like the other deadlines, is recorded with termination reason
   `timeout`, logged as a line not read while the server is under stress, and counted in `robin.dos.stresstimeout`
-- A read deadline is checked between socket reads, so it may be overrun by up to one socket timeout
+- A read still waiting a second past its deadline or stress timeout has its connection closed without a reply,
+  so a client that sends nothing, or a TLS record a byte at a time, is cut off as well
 - Deadline breaches reply `421 4.4.2 Timeout` and close the connection at once. Only reads from the client
   count: a timeout talking to storage, a scanner or a proxy is handled as that failure, not as a client timeout
 - A slow transfer is refused with `451` and closed after reading and dropping what the client still

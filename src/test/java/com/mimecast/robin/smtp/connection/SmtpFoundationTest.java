@@ -15,6 +15,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ScheduledFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -189,6 +190,17 @@ class SmtpFoundationTest {
             refuser.join();
             assertTrue(connection.isRefused());
         }
+    }
+
+    @Test
+    void aCancelledDeadlineIsNotKeptUntilItsTime() {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder());
+        ScheduledFuture<?> deadline = connection.closeAt(System.currentTimeMillis() + 3_600_000, () -> "Not reached");
+        assertTrue(SmtpFoundation.DEADLINES.getQueue().contains(deadline));
+
+        deadline.cancel(false);
+
+        assertFalse(SmtpFoundation.DEADLINES.getQueue().contains(deadline));
     }
 
     @Test
