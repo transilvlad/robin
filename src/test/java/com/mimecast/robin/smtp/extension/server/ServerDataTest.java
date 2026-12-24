@@ -466,6 +466,44 @@ class ServerDataTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aLaterMessageOfAConnectionIsNotReadFromTheFileOfAnEarlierOne(boolean bdat) throws Exception {
+        String first = "Subject: First\r\n\r\nBody";
+        String second = "Subject: Second\r\n\r\nBody";
+        Map<String, Object> storage = Config.getServer().getStorage().getMap();
+        Map<String, Object> originalStorage = new HashMap<>(storage);
+        List<Callable<StorageProcessor>> originalProcessors = new ArrayList<>(Factories.getStorageProcessors());
+        List<String> stored = new ArrayList<>();
+        ConnectionMock connection = new ConnectionMock(new StringBuilder(bdat ? first + second
+                : first + "\r\n.\r\n" + second + "\r\n.\r\n"));
+        try {
+            storage.put("path", tempDirectory.toString());
+            storage.put("enabled", true);
+            Factories.setStorageProcessors(List.of(() -> (conn, parser) -> {
+                MessageEnvelope envelope = conn.getSession().getEnvelopes().getLast();
+                stored.add(envelope.hasMaterializedFile() ? Files.readString(Path.of(envelope.getFile()))
+                        : new String(envelope.readMessageBytes(), StandardCharsets.UTF_8));
+                return true;
+            }));
+            connection.setSocket(new Socket());
+
+            for (String message : List.of(first, second)) {
+                connection.getSession().addEnvelope(new MessageEnvelope().setMail("sender@example.com").addRcpt("user@example.com"));
+                assertTrue(new ServerData().process(connection, new Verb(bdat ? "BDAT " + message.length() + " LAST" : "DATA")));
+            }
+
+            assertEquals(2, stored.size());
+            assertTrue(stored.get(0).endsWith(first), stored.get(0));
+            assertTrue(stored.get(1).endsWith(second), stored.get(1));
+        } finally {
+            Factories.setStorageProcessors(originalProcessors);
+            storage.clear();
+            storage.putAll(originalStorage);
+            connection.getSession().close();
+        }
+    }
+
     @Test
     void dataUnstuffsLinesStartingWithADot() throws Exception {
         String wire = "Subject: Dots\r\n\r\n..\r\n...\r\n..hidden\r\n . indented\r\nbare\r.cr\r\n.\r\n";

@@ -124,7 +124,9 @@ public class LocalStorageClient implements StorageClient {
             extension = "." + extension;
         }
 
-        fileName = now + "." + connection.getSession().getUID() + extension;
+        // Each later message of a connection is numbered, so that none shares the file of an earlier one.
+        int message = connection.getSession().getEnvelopes().size();
+        fileName = now + "." + connection.getSession().getUID() + (message > 1 ? "-" + message : "") + extension;
 
         return this;
     }

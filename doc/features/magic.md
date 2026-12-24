@@ -82,7 +82,7 @@ The following headers will enable additional functionalities within the Robin se
 X-Robin-Filename header
 ------------------------
 
-The `X-Robin-Filename` header allows you to control the filename used when storing emails to disk. When present, the server will rename the saved email file to match the header value instead of using the default naming pattern (`yyyyMMdd.{UID}.eml`).
+The `X-Robin-Filename` header allows you to control the filename used when storing emails to disk. When present, the server will rename the saved email file to match the header value instead of using the default naming pattern (`yyyyMMdd.{UID}.eml`, and `yyyyMMdd.{UID}-2.eml` and so on for each later message of a connection).
 
 This feature is useful for organizing test emails with meaningful names, making it easier to locate and review specific test cases in the storage directory. The header value should contain only a valid filename (without path separators). If a file with the same name already exists, it will be deleted before renaming.
 

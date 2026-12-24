@@ -137,6 +137,18 @@ class LocalStorageClientTest {
     }
 
     @Test
+    void eachMessageOfAConnectionHasItsOwnFile() {
+        Connection connection = new Connection(new Session());
+        connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("tony@example.com"));
+        String first = new LocalStorageClient().setConnection(connection).setExtension("eml").getFile();
+        connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("tony@example.com"));
+        String second = new LocalStorageClient().setConnection(connection).setExtension("eml").getFile();
+
+        assertTrue(first.endsWith(connection.getSession().getUID() + ".eml"), first);
+        assertTrue(second.endsWith(connection.getSession().getUID() + "-2.eml"), second);
+    }
+
+    @Test
     void filenameRejectsPathTraversal() throws IOException {
         Connection connection = new Connection(new Session());
         MessageEnvelope envelope = new MessageEnvelope().addRcpt("tony@example.com");
