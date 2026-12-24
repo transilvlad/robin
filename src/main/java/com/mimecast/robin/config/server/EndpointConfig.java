@@ -1,6 +1,7 @@
 package com.mimecast.robin.config.server;
 
 import com.mimecast.robin.config.BasicConfig;
+import com.mimecast.robin.util.Magic;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -136,13 +137,16 @@ public class EndpointConfig extends BasicConfig {
 
     /**
      * Checks if authentication is asked for but has nothing to check against: an authType other than none is set
-     * and authValue is blank, as when a secret it names did not resolve.
-     * <p>An endpoint so configured would otherwise serve everyone without authentication.
+     * and authValue is blank, as when a secret it names did not resolve, or still holds a variable, as when
+     * one it names is not set.
+     * <p>An endpoint so configured would otherwise serve everyone without authentication, or anyone who
+     * gives the name of the variable.
      *
-     * @return True if authType is set to other than none and authValue is blank.
+     * @return True if authType is set to other than none and authValue is blank or holds a variable.
      */
     public boolean isAuthValueMissing() {
-        return hasProperty("authType") && !"none".equalsIgnoreCase(getAuthType()) && getAuthValue().isBlank();
+        return hasProperty("authType") && !"none".equalsIgnoreCase(getAuthType())
+                && (getAuthValue().isBlank() || Magic.hasMagicVariable(getAuthValue()));
     }
 
     /**

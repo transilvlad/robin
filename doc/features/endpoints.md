@@ -48,7 +48,9 @@ Make use of magic to load secrets, see [Secrets, magic and Local Secrets File](s
 - **bearer**: HTTP Bearer Token Authentication using a token string.
 
 When `authType` is set to `basic` or `bearer` and `authValue` is blank, for example because a secret it names did not
-resolve, the endpoint logs an error and does not start rather than serve requests without authentication.
+resolve, the endpoint logs an error and does not start rather than serve requests without authentication. The same
+holds when `authValue` still holds a variable such as `{$servicePassword}` because none of that name is set: its name
+is no secret.
 
 ### IP Allow List
 
@@ -388,7 +390,9 @@ Make use of magic to load secrets, see [Secrets, magic and Local Secrets File](s
 - **bearer**: HTTP Bearer Token Authentication using a token string.
 
 When `authType` is set to `basic` or `bearer` and `authValue` is blank, for example because a secret it names did not
-resolve, the endpoint logs an error and does not start rather than serve requests without authentication.
+resolve, the endpoint logs an error and does not start rather than serve requests without authentication. The same
+holds when `authValue` still holds a variable such as `{$servicePassword}` because none of that name is set: its name
+is no secret.
 
 ### IP Allow List
 

@@ -114,8 +114,10 @@ public abstract class HttpEndpoint {
      */
     protected void configure(EndpointConfig config, String name) throws IOException {
         if (config.isAuthValueMissing()) {
-            log.error("{} not started: authType is {} but authValue is blank", name, config.getAuthType());
-            throw new IOException(name + " authType is " + config.getAuthType() + " but authValue is blank");
+            log.error("{} not started: authType is {} but authValue is blank or holds a variable that is not set",
+                    name, config.getAuthType());
+            throw new IOException(name + " authType is " + config.getAuthType()
+                    + " but authValue is blank or holds a variable that is not set");
         }
         this.auth = new HttpAuth(config, name);
         long maxRequestBytes = maxRequestBytes(config);
