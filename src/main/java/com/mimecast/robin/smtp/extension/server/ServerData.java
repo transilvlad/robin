@@ -99,7 +99,7 @@ public class ServerData extends ServerProcessor {
 
         long startedAt = System.nanoTime();
         boolean processed = false;
-        boolean proxying = verb.getKey().equals("data") && hasActiveProxyConnection();
+        boolean proxying = verb.getKey().equals("data") && getActiveProxyConnection() != null;
         MessageEnvelope envelope = connection.getSession().getEnvelopes().isEmpty()
                 ? null
                 : connection.getSession().getEnvelopes().getLast();
@@ -161,10 +161,11 @@ public class ServerData extends ServerProcessor {
      * @throws IOException Unable to communicate.
      */
     private boolean ascii() throws IOException {
-        // Check if this envelope should be proxied (check session for active proxy connections).
-        if (!connection.getSession().getEnvelopes().isEmpty() && hasActiveProxyConnection()) {
+        // Check if this envelope should be proxied.
+        ProxyEmailDelivery proxyDelivery = getActiveProxyConnection();
+        if (proxyDelivery != null) {
             // Proxy mode - stream email to proxy server.
-            return handleProxyData();
+            return handleProxyData(proxyDelivery);
         }
 
         // Check if envelope is blackholed.
@@ -238,36 +239,19 @@ public class ServerData extends ServerProcessor {
     }
 
     /**
-     * Checks if there is an active proxy connection for the current envelope.
-     *
-     * @return true if proxy connection exists and is active.
-     */
-    private boolean hasActiveProxyConnection() {
-        // Check all proxy connections in session for active ProxyEmailDelivery instances.
-        for (Object conn : connection.getSession().getProxyConnections().values()) {
-            if (conn instanceof ProxyEmailDelivery) {
-                ProxyEmailDelivery delivery = (ProxyEmailDelivery) conn;
-                if (delivery.isConnected()) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /**
      * Gets the active proxy connection for the current envelope.
+     * <p>A connection kept open for reuse after an earlier envelope is not one for this envelope.
      *
      * @return ProxyEmailDelivery instance or null if none active.
      */
     private ProxyEmailDelivery getActiveProxyConnection() {
-        for (Object conn : connection.getSession().getProxyConnections().values()) {
-            if (conn instanceof ProxyEmailDelivery) {
-                ProxyEmailDelivery delivery = (ProxyEmailDelivery) conn;
-                if (delivery.isConnected() && delivery.isForCurrentEnvelope(
-                        connection.getSession().getEnvelopes().getLast())) {
-                    return delivery;
-                }
+        if (connection.getSession().getEnvelopes().isEmpty()) {
+            return null;
+        }
+        MessageEnvelope envelope = connection.getSession().getEnvelopes().getLast();
+        for (ProxyEmailDelivery delivery : connection.getSession().getProxyConnections().values()) {
+            if (delivery.isConnected() && delivery.isForCurrentEnvelope(envelope)) {
+                return delivery;
             }
         }
         return null;
@@ -278,22 +262,11 @@ public class ServerData extends ServerProcessor {
      * <p>Streams the received email to the proxy connection after storage processors accept it.
      * <p>Connection remains open for reuse with subsequent envelopes.
      *
+     * @param proxyDelivery Proxy connection of the current envelope.
      * @return Boolean indicating success.
      * @throws IOException Unable to communicate.
      */
-    private boolean handleProxyData() throws IOException {
-        if (connection.getSession().getEnvelopes().isEmpty()) {
-            connection.write(String.format(SmtpResponses.NO_VALID_RECIPIENTS_554, connection.getSession().getUID()));
-            return false;
-        }
-
-        ProxyEmailDelivery proxyDelivery = getActiveProxyConnection();
-
-        if (proxyDelivery == null || !proxyDelivery.isConnected()) {
-            connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
-            return false;
-        }
-
+    private boolean handleProxyData(ProxyEmailDelivery proxyDelivery) throws IOException {
         // Read and temporarily store the email for proxy transmission.
         try {
             if (!asciiRead("eml")) {

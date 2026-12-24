@@ -1,12 +1,14 @@
 package com.mimecast.robin.smtp.extension.server;
 
 import com.mimecast.robin.config.server.ListenerConfig;
+import com.mimecast.robin.config.server.ProxyRule;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.queue.QueueFiles;
 import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.ProxyEmailDelivery;
 import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 import com.mimecast.robin.smtp.SmtpResponses;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
@@ -44,6 +46,7 @@ import java.util.Map;
 import java.util.TimeZone;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -411,6 +414,55 @@ class ServerDataTest {
             assertEquals(message.length(), data.getBytesReceived());
         } finally {
             Factories.setStorageClient(null);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,true", "false,false", "true,false"})
+    void onlyAMessageForAProxyServerIsSentToIt(boolean bdat, boolean proxied) throws IOException {
+        String message = "Subject: Test\r\n\r\nBody";
+        Map<String, Object> storage = Config.getServer().getStorage().getMap();
+        Map<String, Object> originalStorage = new HashMap<>(storage);
+        List<Callable<StorageProcessor>> originalProcessors = new ArrayList<>(Factories.getStorageProcessors());
+        AtomicInteger sent = new AtomicInteger();
+        ConnectionMock connection = new ConnectionMock(new StringBuilder(message + (bdat ? "" : "\r\n.\r\n")));
+        try {
+            storage.put("path", tempDirectory.toString());
+            storage.put("enabled", true);
+            Factories.setStorageProcessors(List.of());
+            connection.setSocket(new Socket());
+            MessageEnvelope earlier = new MessageEnvelope().setMail("sender@example.com").addRcpt("user@proxied.example");
+            MessageEnvelope envelope = new MessageEnvelope().setMail("sender@example.com").addRcpt("user@example.com");
+            connection.getSession().addEnvelope(earlier).addEnvelope(envelope);
+            // The connection to a proxy server stays open for the session's later messages.
+            connection.getSession().setProxyConnection(new ProxyRule(Map.of("hosts", List.of("localhost"))),
+                    new ProxyEmailDelivery(connection.getSession(), proxied ? envelope : earlier) {
+                        @Override
+                        public boolean isConnected() {
+                            return true;
+                        }
+
+                        @Override
+                        public boolean sendData() {
+                            sent.incrementAndGet();
+                            return true;
+                        }
+
+                        @Override
+                        public void close() {
+                            // Never connected.
+                        }
+                    });
+
+            assertTrue(new ServerData().process(connection, new Verb(bdat ? "BDAT " + message.length() + " LAST" : "DATA")));
+
+            assertEquals(proxied ? 1 : 0, sent.get());
+            assertEquals(1, connection.getOutput().lines().filter(line -> line.startsWith("250 ")).count());
+        } finally {
+            Factories.setStorageProcessors(originalProcessors);
+            storage.clear();
+            storage.putAll(originalStorage);
+            connection.getSession().close();
         }
     }
 
