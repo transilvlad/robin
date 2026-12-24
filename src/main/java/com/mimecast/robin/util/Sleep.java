@@ -23,7 +23,7 @@ public class Sleep {
      */
     public static void nap(int delay) {
         try {
-            log.info("Napping {} miliseconds.", delay);
+            log.trace("Napping {} miliseconds.", delay);
             Thread.sleep(delay); // Take a nap.
         } catch (InterruptedException e) {
             log.info("Nap interrupted.");
