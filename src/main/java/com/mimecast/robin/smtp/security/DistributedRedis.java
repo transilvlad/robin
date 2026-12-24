@@ -39,8 +39,9 @@ import java.util.function.Supplier;
  * too slow for the load, and it is treated as unavailable, as when a call fails, so callers stop
  * waiting on it.
  *
- * <p>An outage is logged when it starts and when it ends, not on every call, and each failed call
- * is counted in {@code robin_distributed_store_error_total}.
+ * <p>An outage is logged when it starts and when it ends, not on every call. Each call that tried
+ * Redis and failed is counted in {@code robin_distributed_store_error_total}; the calls that fail at
+ * once during an outage are not, so an outage adds about one every {@code retrySeconds}.
  *
  * <p>With Redis Sentinel, the pool asks the sentinels for the master and follows it when they fail
  * over. The pool is made by the first call, so sentinels that are all down are an outage like any

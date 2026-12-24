@@ -150,8 +150,8 @@ that its node renews, and a stopped node's slots are freed after `leaseSeconds`
 (default `60`). Uploaded bytes are reserved in blocks of 64 KiB, and what a
 message did not use is given back when it ends. While that Redis cannot be
 reached, each node falls back to its own counts, which include the sessions it
-admitted through Redis, charges uploads by the byte, and counts the failures in
-`robin_distributed_store_error_total`.
+admitted through Redis, charges uploads by the byte, and counts the calls that
+tried Redis and failed in `robin_distributed_store_error_total`.
 
 Failed logins are counted per login name, which the client may make up, so
 each node counts at most 10,000 names a window in Redis and the failures of
@@ -342,12 +342,18 @@ call waits at most `timeoutMillis`: for a pooled connection, to connect, and for
 each reply, so a check of a few commands against a hung Redis takes a few times
 `timeoutMillis` at most. Once one call fails, calls use each node's own counts
 and limits at once, without trying Redis, and after `retrySeconds` a single call
-tries it again. The outage is logged when it starts and when it ends, and each
-failed call is counted in `robin_distributed_store_error_total`. While it lasts,
-limits hold per node, so a cluster of N nodes allows up to N times a limit.
-Afterwards, each node restores the slots its running sessions and deliveries
-still hold, so until they end, a limit may be passed by the slots taken
-meanwhile on nodes that could still reach Redis.
+tries it again. The outage is logged when it starts and when it ends. Each call
+that tried Redis and failed is counted in `robin_distributed_store_error_total`;
+the calls that use the node's own counts at once are not, so an outage adds
+about one every `retrySeconds` for each of the node's two stores: alert on any
+increase, not on a rate. While it lasts, limits hold per node, so a cluster of N
+nodes allows up to N times a limit. Afterwards, each node restores the slots its
+running sessions and deliveries held before, so until they end, a limit may be
+passed by the slots taken meanwhile on nodes that could still reach Redis. The
+sessions and deliveries a node admitted during the outage, and the failed logins
+it counted, go on counting on that node until they end, and on no other. The
+messages, recipients and bytes charged during it are not added to the shared
+budgets, so an account may spend up to its budget again in that window.
 
 A call that finds every pooled connection in use for `timeoutMillis` uses the
 node's own limits for that call alone, since Redis is answering, just not fast

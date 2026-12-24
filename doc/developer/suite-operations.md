@@ -716,6 +716,13 @@ time to a destination and now delivers two. Before upgrading such a cluster, set
 these limits to what all its nodes together are to allow. See
 [sharing limits between nodes](../features/dos-protection.md#sharing-limits-between-nodes).
 
+The connection counts are kept under new Redis keys, which the earlier version
+does not read. While nodes of both versions run, each version counts the
+connections per IP of its own nodes only, so an IP may hold up to
+`maxConnectionsPerIp` on the old nodes and as many again on the new ones: upgrade
+the nodes of a cluster without a long pause between them. `maxTotalConnections`
+now limits each node, no longer the cluster.
+
 Rollback is not just changing an image tag after schema migrations. If the new
 release mutated state, stop it and recover the coherent pre-upgrade snapshot
 onto a fresh target. Account for mail accepted since that snapshot: restoring
