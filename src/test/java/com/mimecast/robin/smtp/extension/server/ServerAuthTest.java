@@ -295,10 +295,22 @@ class ServerAuthTest {
     }
 
     @Test
+    void aLoginNameOrPasswordThatIsAlsoACommandIsNotTakenForOne() throws IOException {
+        // "mail" and "quit" in Base64.
+        ConnectionMock connection = new ConnectionMock(new StringBuilder("bWFpbA==\r\ncXVpdA==\r\n"));
+        connection.getSession().setDirection(EmailDirection.OUTBOUND);
+        connection.getSession().setStartTls(true);
+
+        new ServerAuth().process(connection, new Verb("AUTH LOGIN"));
+
+        assertEquals("mail", connection.getSession().getUsername());
+        assertEquals("quit", connection.getSession().getPassword());
+    }
+
+    @Test
     void processAuthLoginExtension() throws IOException {
         StringBuilder stringBuilder = new StringBuilder();
-        stringBuilder.append("TUFJTA==\r\n");
-        stringBuilder.append("UkNQVA==\r\n");
+        stringBuilder.append("QUIT\r\n");
         ConnectionMock connection = new ConnectionMock(stringBuilder);
         connection.getSession().setDirection(EmailDirection.OUTBOUND);
         connection.getSession().setStartTls(true);

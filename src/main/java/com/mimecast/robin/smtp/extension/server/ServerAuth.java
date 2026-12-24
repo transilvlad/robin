@@ -176,7 +176,7 @@ public class ServerAuth extends ServerProcessor {
             connection.write(SmtpResponses.AUTH_PAYLOAD_334); // Payload:
 
             auth = connection.readCommand(true);
-            if (Extensions.isExtension(auth)) return false;
+            if (isCommand(auth)) return false;
         } else if (verb.getCount() == 3) {
             auth = verb.getPart(2);
         } else {
@@ -207,25 +207,33 @@ public class ServerAuth extends ServerProcessor {
 
         if (verb.getCount() > 2) {
             user = new String(Base64.decodeBase64(verb.getPart(2)));
-            if (Extensions.isExtension(user)) return; // Failsafe to catch unexpected commands.
             connection.write(SmtpResponses.AUTH_PASSWORD_334); // Password:
 
             pass = connection.readCommand(true);
+            if (isCommand(pass)) return;
             pass = new String(Base64.decodeBase64(pass));
-            if (Extensions.isExtension(pass)) return; // Failsafe to catch unexpected commands.
         } else {
             connection.write(SmtpResponses.AUTH_USERNAME_334); // Username:
             user = connection.readCommand(true);
+            if (isCommand(user)) return;
             user = new String(Base64.decodeBase64(user));
-            if (Extensions.isExtension(user)) return; // Failsafe to catch unexpected commands.
 
             connection.write(SmtpResponses.AUTH_PASSWORD_334); // Password:
             pass = connection.readCommand(true);
+            if (isCommand(pass)) return;
             pass = new String(Base64.decodeBase64(pass));
-            if (Extensions.isExtension(pass)) return; // Failsafe to catch unexpected commands.
         }
 
         connection.getSession().setUsername(user);
         connection.getSession().setPassword(pass);
+    }
+
+    /**
+     * Failsafe to catch unexpected commands: tells whether a client sent one where a credential was
+     * asked for. It is the line as sent that is checked, as a name or password may read as a command
+     * once decoded.
+     */
+    private static boolean isCommand(String line) {
+        return Extensions.isExtension(line.strip());
     }
 }
