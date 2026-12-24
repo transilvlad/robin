@@ -9,6 +9,7 @@ import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.scanners.rbl.RblResult;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.connection.LogCapture;
 import com.mimecast.robin.smtp.connection.SmtpException;
 import com.mimecast.robin.smtp.connection.SmtpFoundation;
 import com.mimecast.robin.smtp.extension.server.ServerStartTls;
@@ -616,6 +617,23 @@ class EmailReceiptTest {
         assertTrue(connection.getOutput().contains(SmtpResponses.READY_WILLING_354), connection.getOutput());
         assertTrue(connection.getOutput().endsWith(SmtpResponses.TIMEOUT_421 + "\r\n"), connection.getOutput());
         assertEquals(0, connection.getSmtpAuditContext().getAcceptedMessages());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DATA", "BDAT 500 LAST"})
+    void aMessageReadPastTheDataTimeoutIsAuditedAsTheRefusalItsClientGets(String command) {
+        try (LogCapture audit = new LogCapture("com.mimecast.robin.audit")) {
+            runTrickled(trickle("EHLO example.com\r\n" +
+                            "MAIL FROM:<john@example.com>\r\n" +
+                            "RCPT TO:<jane@example.com>\r\n" +
+                            command + "\r\n" +
+                            "Subject: Slow\r\n\r\n" + "x".repeat(200), 10),
+                    new ListenerConfig().setMaxDataTimeoutSeconds(1).setMinDataRateBytesPerSecond(0));
+
+            String outcome = audit.getLog().lines()
+                    .filter(line -> line.startsWith("event=message_outcome ")).findFirst().orElse("");
+            assertTrue(outcome.contains(" outcome=temp_rejected smtp_status=421 "), audit.getLog());
+        }
     }
 
     @Test

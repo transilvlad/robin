@@ -138,6 +138,12 @@ public class ServerData extends ServerProcessor {
             // Unread DATA/BDAT bytes must not become SMTP commands.
             connection.refuseAndClose("451 4.7.0 Submission byte limit exceeded or unavailable");
             return false;
+        } catch (IOException e) {
+            // The receipt writes the reply once this is out, which is after the outcome is recorded.
+            if (connection.isReadTimeout(e) && connection.getSmtpAuditContext() != null) {
+                connection.getSmtpAuditContext().recordResponse(SmtpResponses.TIMEOUT_421.getBytes(StandardCharsets.US_ASCII));
+            }
+            throw e;
         } finally {
             if (terminalMessage) {
                 String successfulOutcome = envelope != null && envelope.isBlackholed()

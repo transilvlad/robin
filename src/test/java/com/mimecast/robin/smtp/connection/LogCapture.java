@@ -47,8 +47,17 @@ public final class LogCapture extends AbstractAppender implements AutoCloseable 
      * @param type Class whose logger to capture.
      */
     public LogCapture(Class<?> type) {
+        this(type.getName());
+    }
+
+    /**
+     * Constructs a new LogCapture instance for a logger that is not named after a class.
+     *
+     * @param name Name of the logger to capture.
+     */
+    public LogCapture(String name) {
         super("log-capture-" + COUNT.incrementAndGet(), null, null, true, Property.EMPTY_ARRAY);
-        logger = (Logger) LogManager.getLogger(type);
+        logger = (Logger) LogManager.getLogger(name);
         previousLevel = logger.getLevel();
         start();
         logger.addAppender(this);
