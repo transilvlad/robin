@@ -336,7 +336,7 @@ When a proxy rule matches:
    - Connection stored in session for reuse
 
 2. **DATA Phase** (ServerData):
-   - Email is read and temporarily stored locally
+   - Email is read, from DATA or from BDAT up to its last chunk, and temporarily stored locally
    - Storage processors validate the email
    - If accepted, email data is streamed to proxy server via DATA command
    - **Connection remains open** for reuse with next envelope

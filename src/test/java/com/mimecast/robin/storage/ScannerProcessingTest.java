@@ -126,14 +126,12 @@ class ScannerProcessingTest {
         long queuedBefore = PersistentQueue.getInstance().size();
         ConnectionMock connection = receipt(binary, antivirus ? "SIMULATED_VIRUS" : "spam");
         MessageEnvelope envelope = connection.getSession().getEnvelopes().getLast();
-        if (!binary) {
-            connection.getSession().getProxyConnections().put(new ProxyRule(Map.of("hosts", List.of("localhost"))), new ProxyEmailDelivery(connection.getSession(), envelope) {
-                @Override
-                public boolean isConnected() { return true; }
-                @Override
-                public boolean sendData() { proxyCalls.incrementAndGet(); return true; }
-            });
-        }
+        connection.getSession().getProxyConnections().put(new ProxyRule(Map.of("hosts", List.of("localhost"))), new ProxyEmailDelivery(connection.getSession(), envelope) {
+            @Override
+            public boolean isConnected() { return true; }
+            @Override
+            public boolean sendData() { proxyCalls.incrementAndGet(); return true; }
+        });
         try {
             assertTrue(new ServerData().process(connection, verb(binary, antivirus ? "SIMULATED_VIRUS" : "spam")));
             assertDiscarded(connection);

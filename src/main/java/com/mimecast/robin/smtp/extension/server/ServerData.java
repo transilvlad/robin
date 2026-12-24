@@ -99,7 +99,7 @@ public class ServerData extends ServerProcessor {
 
         long startedAt = System.nanoTime();
         boolean processed = false;
-        boolean proxying = verb.getKey().equals("data") && getActiveProxyConnection() != null;
+        boolean proxying = getActiveProxyConnection() != null;
         MessageEnvelope envelope = connection.getSession().getEnvelopes().isEmpty()
                 ? null
                 : connection.getSession().getEnvelopes().getLast();
@@ -283,11 +283,21 @@ public class ServerData extends ServerProcessor {
             return false;
         }
 
-        // Stream the email to the proxy server via DATA command.
         if (connection.getSession().getEnvelopes().getLast().isBlackholed()) {
             connection.write(String.format(SmtpResponses.RECEIVED_OK_250, connection.getSession().getUID()));
             return true;
         }
+        return proxyData(proxyDelivery);
+    }
+
+    /**
+     * Streams the stored email to its proxy server via DATA command and answers the client with the outcome.
+     *
+     * @param proxyDelivery Proxy connection of the current envelope.
+     * @return Boolean indicating success.
+     * @throws IOException Unable to communicate.
+     */
+    private boolean proxyData(ProxyEmailDelivery proxyDelivery) throws IOException {
         try {
             boolean proxySuccess = proxyDelivery.sendData();
 
@@ -557,6 +567,16 @@ public class ServerData extends ServerProcessor {
                     // A partial header block must not be passed to downstream content consumers.
                     if (!callRawWebhook()) {
                         return false;
+                    }
+
+                    // A proxied message the scanners kept is answered with its proxy server's outcome.
+                    ProxyEmailDelivery proxyDelivery = getActiveProxyConnection();
+                    if (proxyDelivery != null && !envelope.isBlackholed()) {
+                        if (!proxyData(proxyDelivery)) {
+                            return false;
+                        }
+                        releaseCompletedEnvelopeSource();
+                        return true;
                     }
                 }
             }

@@ -418,7 +418,7 @@ class ServerDataTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false,true", "false,false", "true,false"})
+    @CsvSource({"false,true", "true,true", "false,false", "true,false"})
     void onlyAMessageForAProxyServerIsSentToIt(boolean bdat, boolean proxied) throws IOException {
         String message = "Subject: Test\r\n\r\nBody";
         Map<String, Object> storage = Config.getServer().getStorage().getMap();
