@@ -447,16 +447,13 @@ public class MapDBQueueDatabase<T extends Serializable> implements QueueDatabase
 
     /**
      * {@inheritDoc}
-     * <p>Without copying the items, and with those quarantined, as their files may still be needed.
+     * <p>From the index of every item, without reading the items: one that cannot be read, and those
+     * stored beside it, exist all the same, and their files may still be needed.
      */
     @Override
     public synchronized Set<String> existingUIDs(Collection<String> uids) {
-        Set<String> existing = new HashSet<>();
-        for (String uid : uids) {
-            if (quarantinedUids.contains(uid) || items.containsKey(uid)) {
-                existing.add(uid);
-            }
-        }
+        Set<String> existing = new HashSet<>(createdIndex.values());
+        existing.retainAll(new HashSet<>(uids));
         return existing;
     }
 

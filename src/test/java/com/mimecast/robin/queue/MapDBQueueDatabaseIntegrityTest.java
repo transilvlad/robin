@@ -232,6 +232,8 @@ class MapDBQueueDatabaseIntegrityTest {
             assertEquals("corrupt", listed.getUid());
             assertEquals(100, listed.getCreatedAtEpochSeconds());
             assertTrue(listed.isUnreadable());
+            assertEquals(Set.of("corrupt"), database.existingUIDs(List.of("corrupt", "absent")),
+                    "Its files are still needed");
         } finally {
             database.close();
         }
