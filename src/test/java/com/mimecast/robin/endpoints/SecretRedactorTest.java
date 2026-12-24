@@ -37,6 +37,12 @@ class SecretRedactorTest {
     }
 
     @Test
+    void aSwitchUnderASecretNameIsShown() {
+        assertEquals(Map.of("auth", true), SecretRedactor.redact(Map.of("auth", true)));
+        assertEquals(Map.of("auth", SecretRedactor.REDACTED), SecretRedactor.redact(Map.of("auth", "key")));
+    }
+
+    @Test
     void namesAreJudgedByTheirLastWord() {
         for (String secret : new String[]{"auth", "authValue", "pass", "apiKey", "secretKey", "keyStorePassword",
                 "DB_PWD", "PGPASSWORD", "ROBIN_API_AUTH", "AWS_SECRET_ACCESS_KEY", "X-Api-Key", "Authorization", "token",

@@ -147,13 +147,14 @@ final class SecretRedactor {
     }
 
     /**
-     * Hides a value, leaving an unset or empty one as it is so it still shows as not configured.
+     * Hides a value, leaving an unset or empty one as it is so it still shows as not configured, and a
+     * switch, which is no secret: {@code auth} is a key in one file and whether to authenticate in others.
      *
      * @param value Value.
      * @return Replacement.
      */
     private static Object hide(Object value) {
-        if (value == null || (value instanceof String text && text.isEmpty())) {
+        if (value == null || value instanceof Boolean || (value instanceof String text && text.isEmpty())) {
             return value;
         }
         return REDACTED;
