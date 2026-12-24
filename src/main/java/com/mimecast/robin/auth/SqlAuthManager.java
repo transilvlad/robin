@@ -83,7 +83,7 @@ public final class SqlAuthManager {
         try {
             connection = ds.getConnection();
         } catch (SQLException e) {
-            if (refusedCredentials(e)) {
+            if (hasSqlState(e, "28")) {
                 log.error("SQL authentication database refused its credentials; check authSql user and password. "
                         + "Its queries are not checked, and AUTH gets a temporary failure until it accepts them: {}",
                         ExceptionUtils.getRootCauseMessage(e));
@@ -112,10 +112,12 @@ public final class SqlAuthManager {
     }
 
     // SQLSTATE class 28 is an invalid authorization: the database refused the user or password. The
-    // pool reports it as a connection timeout, caused by the driver's refusal.
-    private static boolean refusedCredentials(Throwable e) {
+    // pool reports it as a connection timeout, caused by the driver's refusal. Class 42 is a syntax
+    // error or access rule violation: the database refused the query.
+    private static boolean hasSqlState(Throwable e, String sqlStateClass) {
         for (Throwable cause : ExceptionUtils.getThrowableList(e)) {
-            if (cause instanceof SQLException sql && sql.getSQLState() != null && sql.getSQLState().startsWith("28")) {
+            if (cause instanceof SQLException sql && sql.getSQLState() != null
+                    && sql.getSQLState().startsWith(sqlStateClass)) {
                 return true;
             }
         }
@@ -124,16 +126,21 @@ public final class SqlAuthManager {
 
     /**
      * Logs that AUTH could not use the database, at ERROR at most once a minute, naming the
-     * credentials when the database refused them.
+     * credentials when the database refused them, and the queries when it refused one: they are not
+     * checked at a start the database was down for.
      *
      * @param e Failure of the AUTH.
      */
     public static void logUnavailable(Exception e) {
-        boolean due = UNAVAILABLE_LOG.due("unavailable");
+        boolean query = hasSqlState(e, "42");
+        boolean due = UNAVAILABLE_LOG.due(query ? "query" : "unavailable");
         String reason = ExceptionUtils.getRootCauseMessage(e);
         if (!due) {
             log.debug("SQL authentication unavailable: {}", reason);
-        } else if (refusedCredentials(e)) {
+        } else if (query) {
+            log.error("SQL authentication database refused a query; check the authSql queries. "
+                    + "AUTH gets a temporary failure until they are corrected: {}", reason);
+        } else if (hasSqlState(e, "28")) {
             log.error("SQL authentication database refused its credentials; check authSql user and password. "
                     + "AUTH gets a temporary failure until it accepts them: {}", reason);
         } else {

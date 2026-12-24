@@ -186,6 +186,18 @@ class SqlBackendFailureTest {
     }
 
     @Test
+    void anAuthFailingOnItsQueryIsLoggedAsTheQueryNotAsADatabaseThatIsDown() {
+        SqlAuthManager.close(); // Clears what was logged within the last minute.
+        List<LogEvent> events = logged(() -> SqlAuthManager.logUnavailable(new IllegalStateException(
+                "SQL authentication unavailable", new SQLException("column \"pass\" does not exist", "42703"))));
+
+        assertEquals(1, events.size(), events.toString());
+        String message = events.getFirst().getMessage().getFormattedMessage();
+        assertTrue(message.contains("check the authSql queries") && message.contains("does not exist"), message);
+        assertFalse(message.contains("database unavailable"), message);
+    }
+
+    @Test
     void startupFailsOnAQueryTheDatabaseRefusesWithoutPublishingProviders() throws Exception {
         Foundation.init("src/test/resources/cfg/");
         SqlAuthManager.close();
