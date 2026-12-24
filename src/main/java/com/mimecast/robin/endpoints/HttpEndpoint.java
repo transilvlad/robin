@@ -169,6 +169,17 @@ public abstract class HttpEndpoint {
     }
 
     /**
+     * Raises the JVM-wide request time limit to fit the bodies this endpoint will accept, before any
+     * endpoint is started: the first to start fixes the limit for them all.
+     *
+     * @param config Endpoint configuration.
+     * @param name   Endpoint name, for logs.
+     */
+    public void fitRequestTime(EndpointConfig config, String name) {
+        fitRequestTime(maxRequestBytes(config), name);
+    }
+
+    /**
      * Raises the JVM-wide request time limit to fit a body size, unless it was given on the command line.
      * <p>The JDK reads the limit when the first server is made, so a later endpoint that needs more is only warned.
      *

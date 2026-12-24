@@ -215,6 +215,11 @@ public class Server extends Foundation {
         // Start queued relay processing.
         RelayQueueService.run();
 
+        // The first endpoint to start fixes the request time limit of both, so it is fitted to the
+        // larger bodies of the API before the service endpoint starts.
+        ApiEndpoint apiEndpoint = new ApiEndpoint();
+        apiEndpoint.fitRequestTime(Config.getServer().getApi(), "API");
+
         // Start the service endpoint for monitoring.
         try {
             RobinServiceEndpoint serviceEndpoint = new RobinServiceEndpoint();
@@ -235,7 +240,7 @@ public class Server extends Foundation {
 
         // Start the API endpoint.
         try {
-            new ApiEndpoint().start(Config.getServer().getApi());
+            apiEndpoint.start(Config.getServer().getApi());
         } catch (IOException e) {
             log.error("Unable to start API endpoint: {}", e.getMessage());
         }
