@@ -22,6 +22,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -50,6 +52,12 @@ import java.util.Set;
  */
 public class QueueOperationsHandler {
     private static final Logger log = LogManager.getLogger(QueueOperationsHandler.class);
+
+    /**
+     * The query parameters that filter a queue listing.
+     */
+    private static final List<String> LIST_FILTERS = List.of("state", "protocol", "retryMin", "retryMax", "node",
+            "unowned", "search");
     private final Gson gson = new Gson();
     // Reports name every field, null or not.
     private final Gson reportGson = new GsonBuilder().serializeNulls().create();
@@ -527,7 +535,7 @@ public class QueueOperationsHandler {
             }
 
             // Build pagination controls using helper method.
-            String pagination = buildPaginationControls(page, totalPages, limit);
+            String pagination = buildPaginationControls(page, totalPages, limit, filterQuery(queryParams));
 
             String html = template
                     .replace("{{TOTAL}}", String.valueOf(total))
@@ -675,19 +683,37 @@ public class QueueOperationsHandler {
     }
 
     /**
-     * Builds pagination controls HTML.
+     * Builds the query of a listing's filters, which its page links keep so every page is
+     * filtered as the first.
      */
-    private String buildPaginationControls(int currentPage, int totalPages, int limit) {
+    private static String filterQuery(Map<String, String> queryParams) {
+        StringBuilder query = new StringBuilder();
+        for (String name : LIST_FILTERS) {
+            String value = queryParams.get(name);
+            if (value != null) {
+                query.append('&').append(name).append('=').append(URLEncoder.encode(value, StandardCharsets.UTF_8));
+            }
+        }
+        return query.toString();
+    }
+
+    /**
+     * Builds pagination controls HTML.
+     *
+     * @param filters The query of the listing's filters, see {@link #filterQuery}.
+     */
+    private String buildPaginationControls(int currentPage, int totalPages, int limit, String filters) {
         if (totalPages <= 1) {
             return "";
         }
+        String query = "&limit=" + limit + filters;
 
         StringBuilder pagination = new StringBuilder();
         pagination.append("<div class='pagination'>");
 
         // Previous button.
         if (currentPage > 1) {
-            pagination.append("<a href='?page=").append(currentPage - 1).append("&limit=").append(limit).append("'>&laquo; Previous</a> ");
+            pagination.append("<a href='?page=").append(currentPage - 1).append(query).append("'>&laquo; Previous</a> ");
         } else {
             pagination.append("<span class='disabled'>&laquo; Previous</span> ");
         }
@@ -697,7 +723,7 @@ public class QueueOperationsHandler {
         int endPage = Math.min(totalPages, currentPage + 4);
 
         if (startPage > 1) {
-            pagination.append("<a href='?page=1&limit=").append(limit).append("'>1</a> ");
+            pagination.append("<a href='?page=1").append(query).append("'>1</a> ");
             if (startPage > 2) {
                 pagination.append("<span>...</span> ");
             }
@@ -707,7 +733,7 @@ public class QueueOperationsHandler {
             if (p == currentPage) {
                 pagination.append("<span class='current'>").append(p).append("</span> ");
             } else {
-                pagination.append("<a href='?page=").append(p).append("&limit=").append(limit).append("'>").append(p).append("</a> ");
+                pagination.append("<a href='?page=").append(p).append(query).append("'>").append(p).append("</a> ");
             }
         }
 
@@ -715,12 +741,12 @@ public class QueueOperationsHandler {
             if (endPage < totalPages - 1) {
                 pagination.append("<span>...</span> ");
             }
-            pagination.append("<a href='?page=").append(totalPages).append("&limit=").append(limit).append("'>").append(totalPages).append("</a> ");
+            pagination.append("<a href='?page=").append(totalPages).append(query).append("'>").append(totalPages).append("</a> ");
         }
 
         // Next button.
         if (currentPage < totalPages) {
-            pagination.append("<a href='?page=").append(currentPage + 1).append("&limit=").append(limit).append("'>Next &raquo;</a>");
+            pagination.append("<a href='?page=").append(currentPage + 1).append(query).append("'>Next &raquo;</a>");
         } else {
             pagination.append("<span class='disabled'>Next &raquo;</span>");
         }

@@ -483,6 +483,23 @@ class ApiEndpointQueueControlsTest {
     }
 
     @Test
+    void testQueueListPageLinksKeepTheListingsFilters() throws Exception {
+        PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+        for (int i = 1; i <= 5; i++) {
+            queue.enqueue(new RelaySession(new Session().setUID("o'neil&co-" + i)));
+        }
+
+        String html = httpClient.send(HttpRequest.newBuilder()
+                .uri(URI.create(BASE_URL + "/client/queue/list?limit=2&state=ready,dead&search=o%27neil%26co&other=%27%3E"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString()).body();
+
+        assertTrue(html.contains("Total items: <strong>5</strong>"), "The filters match the items");
+        assertTrue(html.contains("<a href='?page=2&limit=2&state=ready%2Cdead&search=o%27neil%26co'>2</a>"), html);
+        assertTrue(html.contains("<a href='?page=3&limit=2&state=ready%2Cdead&search=o%27neil%26co'>3</a>"), html);
+        assertFalse(html.contains("other="), "Only the filters of a listing are kept");
+    }
+
+    @Test
     void testQueueDeleteWithInvalidPayload() throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(BASE_URL + "/client/queue/delete"))
