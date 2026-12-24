@@ -845,6 +845,8 @@ public class ServerConfig extends ConfigFoundation {
         validateSection("", "", this::getIpv6PrefixLength);
         validateSection("scanners", "", this::getScanners);
         validateSection("queue", "", this::getQueueMaxDeliverySeconds);
+        validateSection("queue", "", () -> getQueue().getStringProperty("nodeId", ""));
+        validateSection("queue", "retry", () -> new RetryConfig(getQueue().getMapProperty("retry")));
         validateSection("clamav", "", this::getClamAVScanAttachmentsTimeout);
         validateSection("smtpConfig", "", () -> getSmtpConfig().getProxyProtocolTrusted());
         validateSection("secureConfig", "", () -> getSecureConfig().getProxyProtocolTrusted());

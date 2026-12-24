@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
@@ -194,6 +195,23 @@ class ConfigReloadTest {
         var error = assertThrows(IllegalArgumentException.class,
                 () -> Config.initServer(directory.resolve("server.json5").toString()));
         assertEquals("queue.json5 queueRedis: timeoutMillis must be between 50 and 30000", error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{nodeId:3}|queue.json5: nodeId must be text: 3.0",
+            "{retry:{growthFactor:0.5}}|queue.json5 retry: Invalid queue retry configuration",
+            "{retry:{firstWaitMinutes:'five'}}|queue.json5 retry: firstWaitMinutes must be a number: five"})
+    void aQueueSettingThatCannotBeUsedRefusesStartupAndTheReload(String queue, String message) throws Exception {
+        var originalServer = Config.getServer();
+        Files.writeString(directory.resolve("queue.json5"), queue);
+
+        var reload = assertThrows(IllegalStateException.class, Config::triggerReload);
+        assertSame(originalServer, Config.getServer());
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> Config.initServer(directory.resolve("server.json5").toString()));
+        assertEquals(message, error.getMessage());
+        assertEquals(message, reload.getCause().getMessage());
     }
 
     @Test
