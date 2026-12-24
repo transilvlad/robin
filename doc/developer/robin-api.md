@@ -557,7 +557,8 @@ Response:
 `POST /store/{domain}/{user}/drafts`
 
 Body:
-- Raw draft bytes (`message/rfc822`, `application/octet-stream`, etc.)
+- Raw draft bytes, sent as `message/rfc822` or `application/octet-stream`, or as the file of a
+  `multipart/form-data` body. A `text/plain` or form-encoded body is answered with 415.
 
 Response:
 - `200`: `{"r":1,"draftId":"draft-<uuid>.eml","msg":"mail successfully saved."}`
@@ -584,7 +585,8 @@ Response:
 `POST /store/{domain}/{user}/drafts/{draftId}/attachments?filename=<name.ext>`
 
 Body:
-- Raw binary attachment bytes (recommended: `application/octet-stream`)
+- Raw binary attachment bytes, sent as `application/octet-stream` whatever the attachment's own
+  type: a `text/plain` or form-encoded body is answered with 415.
 
 Query:
 - `filename` (optional, backend normalizes and falls back if omitted)

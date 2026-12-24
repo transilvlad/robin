@@ -220,7 +220,8 @@ public interface QueueDatabase<T extends Serializable> extends Closeable {
      * the rows this node may deliver, whose files are on its disk.
      *
      * @return The removed items, so their files can be removed too; one whose payload cannot be
-     * read is removed and returned without it.
+     * read is removed and returned without it, except by MapDB, which keeps it: it stores state and
+     * payload as one record, so it cannot tell that such an item is dead.
      */
     List<QueueItem<T>> purgeDead(long deadBeforeEpochSeconds, int limit);
 
