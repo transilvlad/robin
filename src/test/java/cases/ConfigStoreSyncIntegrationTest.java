@@ -178,6 +178,16 @@ public class ConfigStoreSyncIntegrationTest {
             assertEquals(2525, parseJsonLenient(Files.readString(dir.resolve("server.json5"), StandardCharsets.UTF_8))
                     .getAsJsonObject().get("smtpPort").getAsInt());
 
+            // One that changes no file and cannot write its record has synchronized all the same.
+            Path record = dir.resolve(".robin-config-sync.json");
+            Files.delete(record);
+            Files.createDirectories(record.resolve("blocked"));
+            assertDoesNotThrow(ConfigStoreSyncManager::syncIfEnabled);
+            assertNull(ConfigStoreSyncManager.getStatus().toMap().get("lastError"));
+            Files.delete(record.resolve("blocked"));
+            Files.delete(record);
+            ConfigStoreSyncManager.syncIfEnabled();
+
             // A synchronization that fails while writing files leaves none to start from.
             Files.delete(dir.resolve("server.json5"));
             Files.createDirectories(dir.resolve("server.json5").resolve("blocked"));

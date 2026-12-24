@@ -159,7 +159,12 @@ public final class ConfigStoreSyncManager {
             }
 
             long successMillis = System.currentTimeMillis();
-            writeAtomically(root.resolve(SYNC_RECORD), GSON.toJson(SyncRecord.of(cfg, successMillis)));
+            try {
+                writeAtomically(root.resolve(SYNC_RECORD), GSON.toJson(SyncRecord.of(cfg, successMillis)));
+            } catch (IOException e) {
+                // The files are those of the store all the same; only a later start while it is down needs the record.
+                log.warn("Config store sync not recorded, {} could not be written: {}", SYNC_RECORD, e.getMessage());
+            }
             log.info("Config store sync complete: applied={}, skipped={}, table={}, serverId={}", applied.size(), skipped.size(), cfg.tableName(), cfg.serverId());
             status = new ConfigStoreSyncStatus(true, attemptMillis, successMillis, null, applied, skipped);
         } catch (Exception e) {
@@ -376,9 +381,6 @@ public final class ConfigStoreSyncManager {
         var base = readServerRows(c, tableName, DEFAULT_SERVER_ID);
         var overrides = readServerRows(c, tableName, serverId);
 
-        // Files written from here on are no longer the last recorded synchronization until it completes.
-        Files.deleteIfExists(root.resolve(SYNC_RECORD));
-
         for (Row row : base) {
             String fileName = row.fileName();
             JsonElement merged = row.json();
@@ -403,6 +405,9 @@ public final class ConfigStoreSyncManager {
                 }
             }
 
+            // Files written from here on are no longer the last recorded synchronization until it
+            // completes. One that changes no file keeps its record.
+            Files.deleteIfExists(root.resolve(SYNC_RECORD));
             writeAtomically(target, canonical);
             applied.add(fileName);
         }
