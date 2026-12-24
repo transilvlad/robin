@@ -1,6 +1,5 @@
 package com.mimecast.robin.storage;
 
-import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.Session;
@@ -223,8 +222,11 @@ class LmtpConnectionPoolTest {
                     var in = new BufferedReader(new InputStreamReader(accepted.getInputStream(), StandardCharsets.UTF_8));
                     out.write("220 Ready\r\n".getBytes(StandardCharsets.UTF_8));
                     out.flush();
-                    // LHLO is read and not answered; the next read ends once the client closes.
+                    // LHLO is answered with a reply that ends before its last line; the next read ends once the client closes.
                     in.readLine();
+                    out.write("250-Hello\r\n".getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    accepted.shutdownOutput();
                     closed.set(in.readLine() == null);
                 } catch (Exception ignored) {
                     // The test fails on its own assertions.
@@ -232,13 +234,8 @@ class LmtpConnectionPoolTest {
             });
             lmtp.start();
 
-            Factories.setSession(() -> new Session().setTimeout(500));
-            try {
-                var pool = new LmtpConnectionPool(4, 1, 60, 60, 10, List.of("127.0.0.1"), server.getLocalPort(), false);
-                assertNull(pool.createNewConnection(envelope()));
-            } finally {
-                Factories.setSession(null);
-            }
+            var pool = new LmtpConnectionPool(4, 1, 60, 60, 10, List.of("127.0.0.1"), server.getLocalPort(), false);
+            assertNull(pool.createNewConnection(envelope()));
             lmtp.join();
             assertTrue(closed.get(), "A connection that is not pooled is closed, not left open");
         }
