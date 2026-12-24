@@ -215,6 +215,7 @@ class RelayOutcomeCleanupTest {
             assertNull(queue.getByUID(item.getUid()));
             assertFalse(Files.exists(message), "The delivered message's file is removed");
             assertTrue(cleanups.isEmpty());
+            assertNull(metrics.find("robin.queue.outcome.discarded").counter(), "It was applied, not discarded");
         } finally {
             restoreQueue();
         }

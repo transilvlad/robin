@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -815,10 +816,8 @@ public class RelayQueueService {
                               List<PendingCleanup> pendingCleanupPaths, QueueMutationBatch<RelaySession> batch,
                               CommitFailures failures) {
         Set<String> stale = batch.isEmpty() ? Set.of() : relayQueue.applyMutations(batch);
-        if (!stale.isEmpty()) {
-            log.warn("Discarded queue outcomes the queue did not apply, their claim expired or the item was set aside: uids={}", stale);
-            QueueMetrics.incrementDiscardedOutcomes(stale.size());
-        }
+        // Those found stale because an earlier commit of theirs, which failed, had applied them.
+        Set<String> applied = new HashSet<>();
         Set<QueueMutation<RelaySession>> outcomes = Collections.newSetFromMap(new IdentityHashMap<>());
         outcomes.addAll(batch.mutations());
         for (var iterator = pendingCleanupPaths.iterator(); iterator.hasNext(); ) {
@@ -829,12 +828,18 @@ public class RelayQueueService {
             if (cleanup.outcome() != null && (batch.isEmpty() || stale.contains(cleanup.outcome().item().getUid()))) {
                 // The item may be claimed again, or was set aside, and still needs its files.
                 // The discarded outcome's notifications were not queued.
-                deletePaths(cleanup.uncertain() ? uncertainCleanupPaths(relayQueue, cleanup)
+                deletePaths(cleanup.uncertain() ? uncertainCleanupPaths(relayQueue, cleanup, applied)
                         : cleanup.notificationPaths());
             } else {
                 deletePaths(cleanup.paths());
             }
             iterator.remove();
+        }
+        Set<String> discarded = new HashSet<>(stale);
+        discarded.removeAll(applied);
+        if (!discarded.isEmpty()) {
+            log.warn("Discarded queue outcomes the queue did not apply, their claim expired or the item was set aside: uids={}", discarded);
+            QueueMetrics.incrementDiscardedOutcomes(discarded.size());
         }
         mutationBuilder.remove(batch);
         batch.mutations().forEach(failures.failedAlone::remove);
@@ -933,7 +938,7 @@ public class RelayQueueService {
             PendingCleanup cleanup = iterator.next();
             if (cleanup.outcome() == outcome) {
                 // A failed commit may still have been applied.
-                deletePaths(cleanup.uncertain() ? uncertainCleanupPaths(relayQueue, cleanup)
+                deletePaths(cleanup.uncertain() ? uncertainCleanupPaths(relayQueue, cleanup, new HashSet<>())
                         : cleanup.notificationPaths());
                 iterator.remove();
             }
@@ -955,15 +960,21 @@ public class RelayQueueService {
      * Gets the files to delete for an outcome found stale after an earlier commit of it failed:
      * those of an applied outcome when that commit was applied, else those of a discarded one.
      *
+     * @param applied Gets the item's UID when that commit was applied, so the outcome is not reported discarded.
      * @return No files when the queue cannot tell, so neither the item nor its notifications lose theirs.
      */
-    private static List<Path> uncertainCleanupPaths(PersistentQueue<RelaySession> relayQueue, PendingCleanup cleanup) {
+    private static List<Path> uncertainCleanupPaths(PersistentQueue<RelaySession> relayQueue, PendingCleanup cleanup,
+                                                    Set<String> applied) {
         QueueMutation<RelaySession> outcome = cleanup.outcome();
         try {
-            boolean applied = outcome.derivedItems().isEmpty()
+            boolean stored = outcome.derivedItems().isEmpty()
                     ? isStoredAsLeftBy(outcome, relayQueue.getByUID(outcome.item().getUid()))
                     : outcome.derivedItems().stream().anyMatch(item -> relayQueue.getByUID(item.getUID()) != null);
-            return applied ? cleanup.paths() : cleanup.notificationPaths();
+            if (stored) {
+                applied.add(outcome.item().getUid());
+                log.info("Queue outcome was applied by the commit that failed: uid={}", outcome.item().getUid());
+            }
+            return stored ? cleanup.paths() : cleanup.notificationPaths();
         } catch (RuntimeException e) {
             log.warn("Kept the files of queue item {}, not knowing whether its outcome was applied: {}",
                     outcome.item().getUid(), e.getMessage());
