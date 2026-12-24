@@ -193,8 +193,8 @@ When authentication is configured:
 ### How Connection Reuse Works
 
 1. **First Envelope**: Connection established → EHLO/LHLO → STARTTLS → AUTH → MAIL → RCPT(s) → DATA
-2. **Second Envelope**: Connection reused → MAIL → RCPT(s) → DATA (no reconnection!)
-3. **Third Envelope**: Connection reused → MAIL → RCPT(s) → DATA
+2. **Second Envelope**: Connection reused → RSET → MAIL → RCPT(s) → DATA (no reconnection!)
+3. **Third Envelope**: Connection reused → RSET → MAIL → RCPT(s) → DATA
 4. **Session End**: All connections closed in EmailReceipt finally block
 
 ### Benefits
@@ -344,7 +344,7 @@ When a proxy rule matches:
 
 3. **Next Envelope** (Connection Reuse):
    - Same rule matches → Retrieve existing connection from session
-   - Connection prepared for new envelope → MAIL FROM sent
+   - Connection prepared for new envelope → RSET and MAIL FROM sent
    - RCPT TO commands forwarded to proxy server
    - DATA streamed → Connection remains open again
 
@@ -553,6 +553,7 @@ Client behaviour for proxy connections.
 
 Methods:
 - `process(connection)`: Executes EHLO, STARTTLS, AUTH, MAIL FROM
+- `resume(connection)`: Executes RSET, MAIL FROM for a later envelope
 - `sendRcpt(recipient)`: Sends single RCPT TO
 - `sendData()`: Sends DATA command and streams email
 - `sendQuit()`: Closes connection
@@ -561,8 +562,8 @@ Methods:
 Wrapper for proxy email delivery with connection reuse support.
 
 Methods:
-- `connect()`: Establishes connection and sends MAIL FROM (or reuses existing)
-- `prepareForEnvelope(envelope)`: Prepares connection for new envelope
+- `connect()`: Establishes connection and sends MAIL FROM
+- `prepareForEnvelope(envelope)`: Prepares connection for new envelope, sending RSET and MAIL FROM once connected
 - `isForCurrentEnvelope(envelope)`: Checks if handling given envelope
 - `sendRcpt(recipient)`: Sends RCPT TO for recipient
 - `sendData()`: Sends DATA command

@@ -16,7 +16,7 @@ import java.io.IOException;
  * <ul>
  *     <li>Connection established on first matching recipient</li>
  *     <li>After DATA, connection remains open for next envelope</li>
- *     <li>Each new envelope calls prepareForEnvelope() to reset state</li>
+ *     <li>Each new envelope calls prepareForEnvelope() to reset state and send its MAIL FROM</li>
  *     <li>Connection closed only when session ends (EmailReceipt finally block)</li>
  *     <li>Significantly improves performance by avoiding connection overhead</li>
  * </ul>
@@ -56,14 +56,25 @@ public class ProxyEmailDelivery extends EmailDelivery {
     /**
      * Prepares the connection for a new envelope.
      * <p>This method must be called when reusing the connection for a subsequent envelope.
-     * <p>It resets the ProxyBehaviour state to send MAIL FROM for the new envelope.
+     * <p>It resets the ProxyBehaviour state and, once connected, sends MAIL FROM for the new envelope.
      *
      * @param envelope The new envelope to proxy.
+     * @throws IOException Unable to communicate.
      */
-    public void prepareForEnvelope(MessageEnvelope envelope) {
+    public void prepareForEnvelope(MessageEnvelope envelope) throws IOException {
         if (envelope != this.currentEnvelope) {
             this.currentEnvelope = envelope;
             this.behaviour = new ProxyBehaviour(envelope);
+            if (connected) {
+                log.debug("Reusing existing proxy connection");
+                try {
+                    behaviour.resume(connection);
+                } catch (IOException e) {
+                    log.warn("Error sending MAIL FROM on existing connection: {}", e.getMessage());
+                    connected = false;
+                    throw e;
+                }
+            }
             log.debug("Prepared proxy connection for new envelope");
         }
     }
@@ -81,23 +92,13 @@ public class ProxyEmailDelivery extends EmailDelivery {
     /**
      * Connects and executes SMTP exchange up to MAIL FROM.
      * <p>This establishes the connection and sends EHLO, STARTTLS, AUTH, and MAIL FROM.
-     * <p>If already connected (from previous envelope), skips connection and just sends MAIL FROM.
+     * <p>If already connected, does nothing: prepareForEnvelope() starts each later envelope.
      *
      * @return Self.
      * @throws IOException Unable to communicate.
      */
     public ProxyEmailDelivery connect() throws IOException {
-        // If already connected, just prepare for new envelope.
         if (connected) {
-            log.debug("Reusing existing proxy connection");
-            try {
-                behaviour.process(connection);
-                log.debug("Proxy MAIL FROM sent for new envelope");
-            } catch (IOException e) {
-                log.warn("Error sending MAIL FROM on existing connection: {}", e.getMessage());
-                connected = false;
-                throw e;
-            }
             return this;
         }
 

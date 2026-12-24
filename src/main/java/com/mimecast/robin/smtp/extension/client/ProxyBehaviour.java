@@ -53,6 +53,21 @@ public class ProxyBehaviour extends DefaultBehaviour {
     }
 
     /**
+     * Starts the envelope on a connection an earlier envelope was proxied over.
+     * <p>RSET first ends a transaction that envelope left open.
+     *
+     * @param connection Connection instance.
+     * @throws IOException Unable to communicate.
+     */
+    public void resume(Connection connection) throws IOException {
+        this.connection = connection;
+
+        if (process("rset", connection)) {
+            mail();
+        }
+    }
+
+    /**
      * Executes MAIL FROM.
      *
      * @throws IOException Unable to communicate.

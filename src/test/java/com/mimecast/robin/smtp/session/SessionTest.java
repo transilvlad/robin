@@ -245,7 +245,7 @@ class SessionTest {
     }
 
     @Test
-    void testConnectionReuseAcrossEnvelopes() {
+    void testConnectionReuseAcrossEnvelopes() throws IOException {
         Session session = new Session();
         ProxyRule rule = createProxyRule("relay.example.com", 25);
 

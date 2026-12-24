@@ -270,13 +270,11 @@ public class ServerRcpt extends ServerMail {
             return false;
         }
 
-        // Prepare connection for this envelope if it's a new envelope.
-        if (!connection.getSession().getEnvelopes().isEmpty()) {
-            proxyConnection.prepareForEnvelope(connection.getSession().getEnvelopes().getLast());
-        }
-
-        // Send RCPT TO to proxy server.
         try {
+            // Prepare connection for this envelope if it's a new envelope.
+            proxyConnection.prepareForEnvelope(connection.getSession().getEnvelopes().getLast());
+
+            // Send RCPT TO to proxy server.
             String proxyResponse = proxyConnection.sendRcpt(getAddress().getAddress());
             log.debug("Proxy RCPT response: {}", proxyResponse);
 

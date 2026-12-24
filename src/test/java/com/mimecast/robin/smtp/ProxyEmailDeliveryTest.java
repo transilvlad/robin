@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import javax.naming.ConfigurationException;
 import java.io.IOException;
 import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -74,7 +75,7 @@ class ProxyEmailDeliveryTest {
     }
 
     @Test
-    void testPrepareForEnvelope() {
+    void testPrepareForEnvelope() throws IOException {
         Session session = createProxySession();
         MessageEnvelope envelope1 = createEnvelope();
         MessageEnvelope envelope2 = createEnvelope();
@@ -89,7 +90,7 @@ class ProxyEmailDeliveryTest {
     }
 
     @Test
-    void testPrepareForSameEnvelope() {
+    void testPrepareForSameEnvelope() throws IOException {
         Session session = createProxySession();
         MessageEnvelope envelope = createEnvelope();
 
@@ -142,7 +143,7 @@ class ProxyEmailDeliveryTest {
     }
 
     @Test
-    void testConnectionReuse() {
+    void testConnectionReuse() throws IOException {
         Session session = createProxySession();
         MessageEnvelope envelope1 = createEnvelope();
         MessageEnvelope envelope2 = createEnvelope();
@@ -159,7 +160,7 @@ class ProxyEmailDeliveryTest {
     }
 
     @Test
-    void testMultipleEnvelopePreparation() {
+    void testMultipleEnvelopePreparation() throws IOException {
         Session session = createProxySession();
         MessageEnvelope envelope1 = createEnvelope();
         MessageEnvelope envelope2 = createEnvelope();
@@ -173,5 +174,46 @@ class ProxyEmailDeliveryTest {
 
         delivery.prepareForEnvelope(envelope3);
         assertTrue(delivery.isForCurrentEnvelope(envelope3));
+    }
+
+    @Test
+    void aLaterEnvelopeStartsItsOwnTransactionOnTheConnection() throws IOException {
+        try (SmtpMockServer server = new SmtpMockServer()) {
+            Session session = createProxySession();
+            session.setMx(Collections.singletonList("127.0.0.1"));
+            session.setPort(server.getPort());
+            ProxyEmailDelivery delivery = new ProxyEmailDelivery(session, createEnvelope()).connect();
+            try {
+                assertTrue(delivery.sendRcpt("recipient@example.com").startsWith("250"));
+
+                delivery.prepareForEnvelope(new MessageEnvelope().setMail("later@example.com").addRcpt("other@example.com"));
+
+                assertTrue(delivery.isConnected());
+                assertTrue(delivery.sendRcpt("other@example.com").startsWith("250"));
+                assertEquals(List.of("EHLO test.example.com", "MAIL FROM:<sender@example.com>",
+                        "RCPT TO:<recipient@example.com>", "RSET", "MAIL FROM:<later@example.com>",
+                        "RCPT TO:<other@example.com>"), server.getCommands());
+            } finally {
+                delivery.close();
+            }
+            assertEquals("QUIT", server.getCommands().getLast());
+        }
+    }
+
+    @Test
+    void aConnectionLostBeforeALaterEnvelopeRefusesItAndStillCloses() throws IOException {
+        Session session = createProxySession();
+        session.setMx(Collections.singletonList("127.0.0.1"));
+        ProxyEmailDelivery delivery;
+        try (SmtpMockServer server = new SmtpMockServer()) {
+            session.setPort(server.getPort());
+            delivery = new ProxyEmailDelivery(session, createEnvelope()).connect();
+        }
+
+        assertThrows(IOException.class, () -> {
+            delivery.prepareForEnvelope(createEnvelope());
+            delivery.sendRcpt("recipient@example.com");
+        });
+        assertDoesNotThrow(delivery::close);
     }
 }
