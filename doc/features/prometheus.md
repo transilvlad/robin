@@ -160,6 +160,10 @@ Robin's own DKIM signing (`dkimSigning` in `rspamd.json5`) exports these, as scr
   - `signer_failed` - Rspamd or the native signer failed or timed out; the message is deferred
   - `lookup_failed` - the signing lookup's database, or Robin Admin, did not answer; the message is deferred
 
+  `key_unauthorized` and `lookup_failed` come before a signing domain is known and are counted under the sender
+  domain. As that is whatever `MAIL FROM` gives, the first 1000 sender domains are named and failures for any
+  further one are counted together, as `domain="other"`.
+
 `domain` is the signing domain, or the sender domain for `key_unauthorized` and `lookup_failed`, which fail before a
 signing domain is known. Each failure counts once per attempt, so a deferred message counts again when its sender
 retries it. Alert on any `key_missing`, `key_unauthorized` or `signer_declined`: mail of that domain is going out unsigned and may fail

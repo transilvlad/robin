@@ -3,6 +3,8 @@ package com.mimecast.robin.signing;
 import com.mimecast.robin.smtp.metrics.SmtpMetrics;
 
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * DKIM signing Micrometer metrics.
@@ -54,6 +56,18 @@ public final class DkimSigningMetrics {
         }
     }
 
+    /**
+     * Most sender domains the failures counter is tagged with.
+     */
+    static final int MAX_SENDER_DOMAINS = 1000;
+
+    /**
+     * The {@code domain} tag of failures for sender domains beyond {@link #MAX_SENDER_DOMAINS}.
+     */
+    static final String OTHER_DOMAINS = "other";
+
+    private static final Set<String> SENDER_DOMAINS = ConcurrentHashMap.newKeySet();
+
     private DkimSigningMetrics() {
     }
 
@@ -70,13 +84,34 @@ public final class DkimSigningMetrics {
     /**
      * Counts a signature that could not be made.
      *
-     * @param domain Signing domain, or the sender domain when the failure came before one was known.
+     * @param domain Signing domain.
      * @param reason Why it could not be made.
      */
     public static void incrementFailure(String domain, Reason reason) {
         SmtpMetrics.incrementTaggedCounter(FAILURES,
                 "Number of DKIM signatures Robin could not make, per domain and reason",
                 "DKIM signing failure counter", "domain", normalize(domain), "reason", reason.getTag());
+    }
+
+    /**
+     * Counts a signature that could not be made before a signing domain was known, under the sender domain.
+     * <p>A sender domain is whatever MAIL FROM gives, so the counter is tagged with the first
+     * {@value #MAX_SENDER_DOMAINS} of them; failures for any further one are counted together, as
+     * {@value #OTHER_DOMAINS}, so that the counter cannot grow without bound.
+     *
+     * @param senderDomain Sender domain.
+     * @param reason       Why it could not be made.
+     */
+    public static void incrementSenderFailure(String senderDomain, Reason reason) {
+        String domain = normalize(senderDomain);
+        if (!SENDER_DOMAINS.contains(domain)) {
+            if (SENDER_DOMAINS.size() >= MAX_SENDER_DOMAINS) {
+                domain = OTHER_DOMAINS;
+            } else {
+                SENDER_DOMAINS.add(domain);
+            }
+        }
+        incrementFailure(domain, reason);
     }
 
     private static String normalize(String domain) {

@@ -115,7 +115,7 @@ public final class DkimSigningHelper {
             try {
                 signingKeys = keySource.lookup(senderDomain);
             } catch (DkimLookupException e) {
-                DkimSigningMetrics.incrementFailure(senderDomain, e.getReason());
+                DkimSigningMetrics.incrementSenderFailure(senderDomain, e.getReason());
                 if (e.getReason() == Reason.KEY_UNAUTHORIZED) {
                     // Only an administrator can fix it, as a missing key: held, the message would only bounce later.
                     log.error("Sending without DKIM signatures for sender domain={} (selector unknown),"

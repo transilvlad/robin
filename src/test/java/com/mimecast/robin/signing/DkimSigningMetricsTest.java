@@ -55,6 +55,25 @@ class DkimSigningMetricsTest {
     }
 
     @Test
+    void failuresBeforeASigningDomainIsKnownNameABoundedNumberOfSenderDomains() {
+        // A sender domain is whatever MAIL FROM gives.
+        for (int i = 0; i < DkimSigningMetrics.MAX_SENDER_DOMAINS + 5; i++) {
+            DkimSigningMetrics.incrementSenderFailure("Sender" + i + ".example", Reason.LOOKUP_FAILED);
+        }
+        DkimSigningMetrics.incrementSenderFailure("sender0.example", Reason.KEY_UNAUTHORIZED);
+
+        String scrape = registry.scrape();
+        assertTrue(scrape.contains("robin_dkim_signing_failures_total{domain=\"sender0.example\",reason=\"lookup_failed\"} 1.0"),
+                "The first domains are named");
+        assertTrue(scrape.contains("robin_dkim_signing_failures_total{domain=\"sender0.example\",reason=\"key_unauthorized\"} 1.0"),
+                "A domain that is named stays named");
+        assertTrue(registry.find(DkimSigningMetrics.FAILURES).tag("reason", "lookup_failed").counters().size()
+                <= DkimSigningMetrics.MAX_SENDER_DOMAINS + 1, "The rest share one series");
+        assertTrue(registry.find(DkimSigningMetrics.FAILURES).tag("domain", DkimSigningMetrics.OTHER_DOMAINS)
+                .tag("reason", "lookup_failed").counter().count() >= 5);
+    }
+
+    @Test
     void nothingIsRecordedWithoutARegistry() {
         MetricsRegistry.register(null, null);
 
