@@ -9,6 +9,7 @@ import javax.naming.ConfigurationException;
 import javax.naming.LimitExceededException;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.List;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -70,6 +71,21 @@ class SmtpFoundationTest {
             assertFalse(log.contains("AHRvbnkAc3Rhcms="), log);
             assertFalse(log.contains("dG9ueQ=="), log);
             assertFalse(log.contains("c3Rhcms="), log);
+        }
+    }
+
+    @Test
+    void authCredentialsAreMaskedInEveryFormTheServerTakesAsAuth() {
+        // The server trims a command and splits it on spaces, colons and equals signs.
+        for (String line : List.of(" AUTH PLAIN AHRvbnkAc3Rhcms=\r\n", "\tAUTH PLAIN AHRvbnkAc3Rhcms=\r\n",
+                "AUTH PLAIN=AHRvbnkAc3Rhcms=\r\n", "AUTH PLAIN:AHRvbnkAc3Rhcms=\r\n",
+                "AUTH=PLAIN AHRvbnkAc3Rhcms=\r\n", "auth:plain AHRvbnkAc3Rhcms=\r\n")) {
+            assertFalse(SmtpFoundation.mask(line).contains("AHRvbnk"), line);
+            assertTrue(SmtpFoundation.mask(line).contains(SmtpFoundation.MASK), line);
+        }
+        for (String line : List.of("AUTH LOGIN\r\n", "250-AUTH PLAIN LOGIN\r\n", "250 AUTH=PLAIN LOGIN\r\n",
+                "MAIL FROM:<tony@example.com> AUTH=<>\r\n")) {
+            assertEquals(line, SmtpFoundation.mask(line));
         }
     }
 

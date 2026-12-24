@@ -172,10 +172,12 @@ public abstract class SmtpFoundation {
     public static final String MASK = "****";
 
     /**
-     * AUTH command with an initial response, which carries credentials.
+     * AUTH command with an initial response, which carries credentials, in every form the server
+     * takes as one: it trims a command and splits it on spaces, colons and equals signs.
      */
     private static final Pattern AUTH_INITIAL_RESPONSE =
-            Pattern.compile("^(AUTH\\s+\\S+)\\s+\\S.*", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+            Pattern.compile("^([\\x00-\\x20]*AUTH[\\s:=]+[^\\s:=]+)[\\s:=]+[^\\s:=].*",
+                    Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
     /**
      * @param timeout Time in milliseconds.
