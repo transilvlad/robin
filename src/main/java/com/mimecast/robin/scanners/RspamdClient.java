@@ -39,8 +39,8 @@ public class RspamdClient {
      * Resolves the Rspamd host for new connections.
      * <p>New connections go to each address of the host name in turn, and move on to the next
      * address when one does not connect within its equal share of the connect timeout, at least a
-     * second, so one name can front several Rspamd daemons. An address that did not connect or whose
-     * scan timed out is tried last for a minute.
+     * second, so one name can front several Rspamd daemons. An address that did not connect in time
+     * or whose scan timed out is tried last for a minute.
      */
     private static final SpreadDns SHARED_DNS = new SpreadDns();
 

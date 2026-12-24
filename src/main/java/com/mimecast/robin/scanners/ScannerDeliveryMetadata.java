@@ -40,7 +40,7 @@ public final class ScannerDeliveryMetadata {
     private static final Logger log = LogManager.getLogger(ScannerDeliveryMetadata.class);
 
     /**
-     * Mailbox folder holding the references, named so it cannot be taken for a Maildir folder.
+     * Mailbox folder holding the references, which the store API neither lists nor serves.
      */
     public static final String DIRECTORY = ".scanner-metadata";
 

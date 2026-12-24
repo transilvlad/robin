@@ -422,8 +422,8 @@ public class StalwartApiClient {
 
     private static OkHttpClient buildClient(StalwartConfig config, boolean allowSelfSigned) {
         // New connections go to each address of the host name in turn, each with an equal share of the
-        // connect timeout, so one name can front several servers; an address that did not connect or whose
-        // request timed out is tried last for a minute, and a request that
+        // connect timeout, so one name can front several servers; an address that did not connect in
+        // time or whose request timed out is tried last for a minute, and a request that
         // times out closes the idle connections, so none kept to a server that stopped answering is reused.
         OkHttpClient.Builder builder = new SpreadDns().clientBuilder(new ConnectionPool())
                 .connectTimeout(config.getConnectTimeoutSeconds(), TimeUnit.SECONDS)
