@@ -278,8 +278,10 @@ public class ServerRcpt extends ServerMail {
             String proxyResponse = proxyConnection.sendRcpt(getAddress().getAddress());
             log.debug("Proxy RCPT response: {}", proxyResponse);
 
-            // Add recipient to local envelope for tracking.
-            connection.getSession().getEnvelopes().getLast().addRcpt(getAddress().getAddress());
+            // Add recipient to local envelope for tracking, unless the proxy server refused it.
+            if (proxyResponse.startsWith("250")) {
+                connection.getSession().getEnvelopes().getLast().addRcpt(getAddress().getAddress());
+            }
 
             // Forward the proxy server's response to client.
             connection.write(proxyResponse + " [" + connection.getSession().getUID() + "]");

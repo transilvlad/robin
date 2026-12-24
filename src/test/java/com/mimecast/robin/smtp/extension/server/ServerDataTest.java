@@ -10,6 +10,7 @@ import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.ProxyEmailDelivery;
 import com.mimecast.robin.smtp.RefCountedFileMessageSource;
+import com.mimecast.robin.smtp.SmtpMockServer;
 import com.mimecast.robin.smtp.SmtpResponses;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
 import com.mimecast.robin.smtp.session.EmailDirection;
@@ -459,6 +460,56 @@ class ServerDataTest {
             assertEquals(proxied ? 1 : 0, sent.get());
             assertEquals(1, connection.getOutput().lines().filter(line -> line.startsWith("250 ")).count());
         } finally {
+            Factories.setStorageProcessors(originalProcessors);
+            storage.clear();
+            storage.putAll(originalStorage);
+            connection.getSession().close();
+        }
+    }
+
+    @Test
+    void messagesForAProxyServerShareItsConnection() throws IOException {
+        String first = "Subject: First\r\n\r\nBody";
+        String second = "Subject: Second\r\n\r\nBody";
+        Map<String, Object> server = Config.getServer().getMap();
+        Object originalProxy = server.get("proxy");
+        Map<String, Object> storage = Config.getServer().getStorage().getMap();
+        Map<String, Object> originalStorage = new HashMap<>(storage);
+        List<Callable<StorageProcessor>> originalProcessors = new ArrayList<>(Factories.getStorageProcessors());
+        ConnectionMock connection = new ConnectionMock(new StringBuilder(first + "\r\n.\r\n" + second));
+        try (SmtpMockServer target = new SmtpMockServer()) {
+            server.put("proxy", Map.of("enabled", true, "rules", List.of(Map.of(
+                    "rcpt", ".*@proxied\\.example", "hosts", List.of("127.0.0.1"), "port", target.getPort()))));
+            storage.put("path", tempDirectory.toString());
+            storage.put("enabled", true);
+            Factories.setStorageProcessors(List.of());
+            connection.setSocket(new Socket());
+
+            connection.getSession().addEnvelope(new MessageEnvelope().setMail("first@example.com"));
+            assertTrue(new ServerRcpt().process(connection, new Verb("RCPT TO:<user@proxied.example>")));
+            assertTrue(new ServerData().process(connection, new Verb("DATA")));
+
+            connection.getSession().addEnvelope(new MessageEnvelope().setMail("second@example.com"));
+            assertTrue(new ServerRcpt().process(connection, new Verb("RCPT TO:<user@proxied.example>")));
+            assertFalse(new ServerRcpt().process(connection, new Verb("RCPT TO:<refused@proxied.example>")));
+            assertTrue(new ServerData().process(connection, new Verb("BDAT " + second.length() + " LAST")));
+            connection.getSession().closeProxyConnections();
+
+            assertEquals(List.of("user@proxied.example"), connection.getSession().getEnvelopes().getLast().getRcpts(),
+                    "A recipient the proxy server refused is not one of the message");
+            assertEquals(List.of("MAIL FROM:<first@example.com>", "RCPT TO:<user@proxied.example>", "DATA", "RSET",
+                    "MAIL FROM:<second@example.com>", "RCPT TO:<user@proxied.example>",
+                    "RCPT TO:<refused@proxied.example>", "DATA", "QUIT"),
+                    target.getCommands().subList(1, target.getCommands().size()));
+            assertEquals(2, target.getMessages().size());
+            assertTrue(target.getMessages().get(0).endsWith(first + "\r\n"), target.getMessages().get(0).replace("\r", "<CR>").replace("\n", "<LF>"));
+            assertTrue(target.getMessages().get(1).endsWith(second + "\r\n"), target.getMessages().get(1));
+        } finally {
+            if (originalProxy != null) {
+                server.put("proxy", originalProxy);
+            } else {
+                server.remove("proxy");
+            }
             Factories.setStorageProcessors(originalProcessors);
             storage.clear();
             storage.putAll(originalStorage);
