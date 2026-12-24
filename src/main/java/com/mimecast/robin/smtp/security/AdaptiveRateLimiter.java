@@ -63,9 +63,9 @@ public class AdaptiveRateLimiter {
     private static ListenerConfig buildReducedConfig(ListenerConfig base, double factor) {
         Map<String, Object> newMap = new HashMap<>(base.getMap());
 
-        int reducedPerIp = Math.max(1, (int) (base.getMaxConnectionsPerIp() * factor));
-        int reducedPerWindow = Math.max(1, (int) (base.getMaxConnectionsPerWindow() * factor));
-        int reducedCommandsPerMin = Math.max(1, (int) (base.getMaxCommandsPerMinute() * factor));
+        int reducedPerIp = reduce(base.getMaxConnectionsPerIp(), factor);
+        int reducedPerWindow = reduce(base.getMaxConnectionsPerWindow(), factor);
+        int reducedCommandsPerMin = reduce(base.getMaxCommandsPerMinute(), factor);
 
         newMap.put("maxConnectionsPerIp", (long) reducedPerIp);
         newMap.put("maxConnectionsPerWindow", (long) reducedPerWindow);
@@ -75,5 +75,16 @@ public class AdaptiveRateLimiter {
                 reducedPerIp, reducedPerWindow, reducedCommandsPerMin);
 
         return new ListenerConfig(newMap);
+    }
+
+    /**
+     * Reduces a limit by the given factor, to no less than 1. A limit that is off stays off.
+     *
+     * @param limit  The limit, 0 for none.
+     * @param factor The reduction factor to apply (e.g., 0.5 to halve the limit).
+     * @return The reduced limit.
+     */
+    public static int reduce(int limit, double factor) {
+        return limit > 0 ? Math.max(1, (int) (limit * factor)) : limit;
     }
 }

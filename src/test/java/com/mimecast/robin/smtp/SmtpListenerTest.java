@@ -329,6 +329,20 @@ class SmtpListenerTest {
     }
 
     @Test
+    void perIpLimitsThatAreOffStayOffForAGeoIpLimitedClient() {
+        ConnectionTracker.setStore(new LocalConnectionStore());
+        var config = new ListenerConfig(Map.of("maxTotalConnections", 100L, "maxConnectionsPerIp", 0L,
+                "maxConnectionsPerWindow", 0L));
+        var listener = new SmtpListener(0, "127.0.0.1", config, false, false);
+        try {
+            assertTrue(listener.admitConnection(new Socket(), "10.0.0.1", true, config));
+            assertTrue(listener.admitConnection(new Socket(), "10.0.0.1", true, config));
+        } finally {
+            ConnectionTracker.setStore(new LocalConnectionStore());
+        }
+    }
+
+    @Test
     void connectionsPastTheGlobalLimitAreToldTheNodeIsBusy() throws Exception {
         withListener(new LocalConnectionStore(), Map.of("maxTotalConnections", 1L), port -> {
             try (Socket held = new Socket("127.0.0.1", port)) {

@@ -133,4 +133,19 @@ class AdaptiveRateLimiterTest {
         assertEquals(1, result.getMaxConnectionsPerWindow(), "Minimum limit should be 1, not 0");
         assertEquals(1, result.getMaxCommandsPerMinute(), "Minimum limit should be 1, not 0");
     }
+
+    @Test
+    void aLimitThatIsOffStaysOffUnderHighLoad() {
+        ListenerConfig base = baseConfig(100, 0, 0, 0);
+        AdaptiveRateConfig adaptive = adaptiveConfig(true, 0.8, 0.3, 0.5);
+        for (int i = 0; i < 90; i++) {
+            ConnectionTracker.recordConnection("10.0.0." + (i % 254 + 1));
+        }
+
+        ListenerConfig result = AdaptiveRateLimiter.applyAdaptiveLimits(base, adaptive);
+
+        assertEquals(0, result.getMaxConnectionsPerIp());
+        assertEquals(0, result.getMaxConnectionsPerWindow());
+        assertEquals(0, result.getMaxCommandsPerMinute());
+    }
 }

@@ -583,7 +583,7 @@ public class SmtpListener {
 
     private static int maxPerIp(ListenerConfig effective, boolean geoLimited) {
         return geoLimited
-                ? Math.max(1, effective.getMaxConnectionsPerIp() / 2)
+                ? AdaptiveRateLimiter.reduce(effective.getMaxConnectionsPerIp(), 0.5)
                 : effective.getMaxConnectionsPerIp();
     }
 
@@ -615,7 +615,7 @@ public class SmtpListener {
 
         // Check connection rate limit (halved for GeoIP-limited countries).
         int maxPerWindow = geoLimited
-                ? Math.max(1, effective.getMaxConnectionsPerWindow() / 2)
+                ? AdaptiveRateLimiter.reduce(effective.getMaxConnectionsPerWindow(), 0.5)
                 : effective.getMaxConnectionsPerWindow();
         int windowSeconds = effective.getRateLimitWindowSeconds();
         if (maxPerWindow > 0 && windowSeconds > 0) {
