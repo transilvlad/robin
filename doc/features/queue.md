@@ -402,7 +402,10 @@ next start. To start without waiting, build the indexes before upgrading, with
 the queue table's name in place of `queue`; startup then finds them. A name
 longer than the database takes, 63 characters on PostgreSQL and 64 on MariaDB,
 keeps as much of the table's name as fits, then a hash of the whole name: take
-it from the startup log, which names each index it builds.
+it from the startup log, which names each index it builds. Indexes an earlier
+version made for a table with so long a name, under names the database cut
+short, are not removed: the new ones are built beside them, so drop the old ones
+once the node has started.
 
 ```sql
 -- PostgreSQL

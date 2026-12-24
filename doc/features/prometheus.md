@@ -152,7 +152,7 @@ See [Queue metrics](queue.md#queue-metrics) for how to read them across several 
 
 ### DKIM Signing Metrics
 Robin's own DKIM signing (`dkimSigning` in `rspamd.json5`) exports these, as scraped from `/metrics/prometheus`:
-- `robin_dkim_signed_total` - Messages signed, tagged by signing `domain` (`d=`); a message signed twice for one domain counts once
+- `robin_dkim_signed_total` - Copies signed, one for each relay session a message is sent in, tagged by signing `domain` (`d=`); a copy signed twice for one domain counts once
 - `robin_dkim_signing_failures_total` - Signatures not made, tagged by `domain` and `reason`:
   - `key_missing` - the key is missing, unreadable or invalid; the message is sent without that signature
   - `key_unauthorized` - Robin Admin refused Robin's API key (401 or 403); the message is sent without the domain's signature

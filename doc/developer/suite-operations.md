@@ -619,7 +619,9 @@ no copy of the primary's local one.
    reached, it takes minutes after each start before it streams. On the
    standby's host, run preflight with `--standby-host` and no database or
    runtime evidence: it checks the standby alone, and that nothing else of the
-   suite, above all no `suite-postgres`, runs there.
+   suite, above all no `suite-postgres`, runs there. Render the Compose model it
+   reads with `--profile remote-standby`, the profile the standby's service is
+   in, and give `suite-postgres-standby` a version in the image lock.
 
 When the primary's host is lost, promote the standby and run PostgreSQL there.
 Docker restarts the old primary's containers when its host comes back, so first

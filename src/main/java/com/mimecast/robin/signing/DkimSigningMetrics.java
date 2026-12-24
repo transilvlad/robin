@@ -72,12 +72,13 @@ public final class DkimSigningMetrics {
     }
 
     /**
-     * Counts a message signed for a domain, once per message and domain however many selectors signed it.
+     * Counts a copy of a message signed for a domain, once per relay session the message is sent in
+     * and domain, however many selectors signed it.
      *
      * @param domain Signing domain ({@code d=}).
      */
     public static void incrementSigned(String domain) {
-        SmtpMetrics.incrementTaggedCounter(SIGNED, "Number of messages Robin signed, per signing domain",
+        SmtpMetrics.incrementTaggedCounter(SIGNED, "Number of message copies Robin signed, per signing domain",
                 "DKIM signed counter", "domain", normalize(domain));
     }
 

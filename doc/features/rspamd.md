@@ -238,7 +238,8 @@ retry schedule; it is held in memory, so a restart drops it. A missing key or
 a refused API key queues it without that signature at once, as it does other
 outbound mail.
 
-Robin counts the messages it signs as `robin_dkim_signed_total{domain}` and each
+Robin counts the copies it signs, one for each relay session a message is sent
+in, as `robin_dkim_signed_total{domain}` and each
 signature it cannot make as `robin_dkim_signing_failures_total{domain,reason}`;
 see [DKIM signing metrics](prometheus.md#dkim-signing-metrics).
 
