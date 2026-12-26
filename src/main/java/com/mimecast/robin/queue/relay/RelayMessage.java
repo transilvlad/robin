@@ -79,8 +79,11 @@ public class RelayMessage {
         final List<Session> sessions = new ArrayList<>();
         final List<Session> mxSessions = new ArrayList<>();
 
+        // Bot addresses have no mailbox at a relay host, and aliases resolved here may be unknown there.
+        boolean hasRecipients = !connection.getSession().getEnvelopes().getLast().getResolvedRecipients().isEmpty();
+
         // Check if parser given and relay header if not disabled.
-        if (parser != null) {
+        if (parser != null && hasRecipients) {
             Optional<MimeHeader> optional = parser.getHeaders().get("x-robin-relay");
             if (!relayConfig.getBooleanProperty("disableRelayHeader")) {
                 optional.ifPresent(header -> sessions.add(getRelaySession(header, connection.getSession().getEnvelopes().getLast())));
@@ -93,7 +96,7 @@ public class RelayMessage {
         // queued). Reusing "enabled" here relayed every inbound message to the
         // configured host and, worse, cloned its envelope without ever releasing
         // the reference, leaking the spool file on every message.
-        if (connection.getSession().isInbound() && relayConfig.getBooleanProperty("inboundEnabled")) {
+        if (connection.getSession().isInbound() && hasRecipients && relayConfig.getBooleanProperty("inboundEnabled")) {
             sessions.add(getRelaySession(relayConfig, connection.getSession().getEnvelopes().getLast()));
         }
 
@@ -105,9 +108,8 @@ public class RelayMessage {
             if (relayConfig.getBooleanProperty("outboundMxEnabled")) {
                 // Persist all recipient domains before DNS can fail.
                 MessageEnvelope currentEnvelope = connection.getSession().getEnvelopes().getLast().clone();
-                if (managedRouting) {
-                    currentEnvelope.setRcpts(currentEnvelope.getRoutedRecipients(false));
-                }
+                currentEnvelope.setRcpts(managedRouting
+                        ? currentEnvelope.getRoutedRecipients(false) : currentEnvelope.getRelayRecipients());
                 Session current = new Session().setDirection(connection.getSession().getDirection())
                         .addEnvelope(currentEnvelope);
                 try {
@@ -224,7 +226,7 @@ public class RelayMessage {
         // Clone so every relay session owns its envelope copy, consistent with the
         // config/MX overloads. The clone's reference is released after enqueue.
         Session session = Factories.getSession()
-                .addEnvelope(envelope.clone());
+                .addEnvelope(envelope.clone().setRcpts(envelope.getResolvedRecipients()));
 
         if (header.getValue().contains(":")) {
             String[] splits = header.getValue().split(":");
@@ -252,8 +254,8 @@ public class RelayMessage {
                 .setUID(connection.getSession().getUID())
                 .setMx(Collections.singletonList(relayConfig.getStringProperty("host")))
                 .setPort(Math.toIntExact(relayConfig.getLongProperty("port")))
-                .setTls(relayConfig.getBooleanProperty("tls"))
-                .addEnvelope(envelope.clone());
+                .setTlsRequired(relayConfig.getBooleanProperty("tls"))
+                .addEnvelope(envelope.clone().setRcpts(envelope.getResolvedRecipients()));
 
         if (relayConfig.getStringProperty("protocol").equalsIgnoreCase("smtp")) {
             session.setHelo(Config.getServer().getHostname());

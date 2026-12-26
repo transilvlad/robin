@@ -4,6 +4,7 @@ import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Extensions;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
+import com.mimecast.robin.smtp.connection.SmtpException;
 import com.mimecast.robin.smtp.extension.Extension;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -71,6 +72,7 @@ public class DefaultBehaviour implements Behaviour {
 
     /**
      * Executes AUTH.
+     * <p>With TLS configured the credentials are not sent before it is active, unless AUTH is configured to come first.
      *
      * @return Boolean.
      * @throws IOException Unable to communicate.
@@ -79,6 +81,13 @@ public class DefaultBehaviour implements Behaviour {
     boolean auth() throws IOException {
         // Authenticate if configured.
         if (connection.getSession().isAuth()) {
+            if (connection.getSession().isTls() && !connection.getSession().isStartTls()
+                    && !connection.getSession().isAuthBeforeTls()) {
+                String error = "TLS is configured but the server does not offer STARTTLS, so AUTH is not sent";
+                log.error(error);
+                connection.getSession().getSessionTransactionList().addTransaction("AUTH", "REFUSED", error, true);
+                throw new SmtpException(error);
+            }
             if (!process("auth", connection)) return false;
 
             // Start TLS if specifically configured to do after AUTH.

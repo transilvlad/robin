@@ -4,10 +4,13 @@ import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.verb.Verb;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
+import javax.mail.internet.InternetAddress;
 import javax.naming.ConfigurationException;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -19,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@Isolated
 class ServerRcptTest {
 
     @BeforeAll
@@ -102,6 +106,49 @@ class ServerRcptTest {
                 server.remove("proxy");
             }
             connection.getSession().closeProxyConnections();
+        }
+    }
+
+    @Test
+    void aRecipientLocalStorageHasNoMailboxForIsRefusedAlone() throws IOException {
+        Map<String, Object> storage = Config.getServer().getStorage().getMap();
+        Object originalLocalMailbox = storage.get("localMailbox");
+        List<String> unplaceable = List.of("postmaster", "Postmaster", "user@..", "..@example.com",
+                "x".repeat(256) + "@example.com", "bad\u0000name@example.com");
+        try {
+            for (boolean localMailbox : new boolean[]{true, false}) {
+                storage.put("localMailbox", localMailbox);
+                ConnectionMock connection = new ConnectionMock(new StringBuilder());
+                connection.getSession().setDirection(EmailDirection.INBOUND)
+                        .addEnvelope(new MessageEnvelope().setMail("sender@example.com"));
+
+                assertTrue(new ServerRcpt().process(connection, new Verb("RCPT TO:<user@example.com>")));
+                for (String recipient : unplaceable) {
+                    ServerRcpt rcpt = new ServerRcpt();
+                    rcpt.address = new InternetAddress();
+                    rcpt.address.setAddress(recipient);
+                    assertEquals(!localMailbox, rcpt.process(connection, new Verb("RCPT TO:<" + recipient + ">")), recipient);
+                }
+
+                assertEquals(localMailbox ? List.of("user@example.com") : 1 + unplaceable.size(),
+                        localMailbox ? connection.getSession().getEnvelopes().getLast().getRcpts()
+                                : connection.getSession().getEnvelopes().getLast().getRcpts().size());
+                assertEquals(localMailbox ? unplaceable.size() : 0,
+                        connection.getOutput().lines().filter(line -> line.startsWith("550 5.1.1 ")).count());
+            }
+
+            // The sender's outbox has the only copy of a submitted message.
+            storage.put("localMailbox", true);
+            ConnectionMock submission = new ConnectionMock(new StringBuilder());
+            submission.getSession().setDirection(EmailDirection.OUTBOUND)
+                    .addEnvelope(new MessageEnvelope().setMail("sender@example.com"));
+            assertTrue(new ServerRcpt().process(submission, new Verb("RCPT TO:<postmaster>")));
+        } finally {
+            if (originalLocalMailbox != null) {
+                storage.put("localMailbox", originalLocalMailbox);
+            } else {
+                storage.remove("localMailbox");
+            }
         }
     }
 

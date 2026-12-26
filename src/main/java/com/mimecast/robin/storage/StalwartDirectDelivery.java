@@ -19,10 +19,11 @@ import java.util.Map;
 public class StalwartDirectDelivery {
     private static final Logger log = LogManager.getLogger(StalwartDirectDelivery.class);
 
+    // Null for the shared client, looked up for each delivery so that it follows configuration reloads.
     private final StalwartApiClient client;
 
     public StalwartDirectDelivery() {
-        this(StalwartApiClient.shared());
+        this(null);
     }
 
     public StalwartDirectDelivery(StalwartApiClient client) {
@@ -60,8 +61,9 @@ public class StalwartDirectDelivery {
 
         Map<String, String> failures;
         try {
-            failures = client.deliverToRecipients(rawMessage, envelope.getRcpts());
-        } catch (IOException e) {
+            failures = (client != null ? client : StalwartApiClient.shared()).deliverToRecipients(rawMessage, envelope.getRcpts());
+        } catch (IOException | RuntimeException e) {
+            // Also for an answer that is not JMAP: without an error the queue takes the message as delivered.
             markAllRecipientsFailed(envelopeTransactions, envelope.getRcpts(), "451 4.4.0 Stalwart direct delivery failed: " + e.getMessage());
             envelopeTransactions.addTransaction("DATA", "451 4.4.0 Stalwart direct delivery failed", true);
             return false;

@@ -46,7 +46,7 @@ Configuration (`dovecot.json5`)
     enabled: true,
     servers: ["127.0.0.1"],
     port: 24,
-    tls: false
+    tls: false // Only deliver over verified TLS, by STARTTLS.
   },
   saveLda: {
     enabled: false,
@@ -313,7 +313,24 @@ This ensures that even if the RCPT TO accepted the alias address, delivery uses 
 When SQL user lookup is enabled, LMTP delivery is limited to recipients that resolve to a local
 mailbox user. External recipients of outbound messages are relayed and never offered to the
 mailbox server, so servers that create mailboxes on first delivery only create them for real users.
-If the lookup itself fails the recipient is kept and the mailbox server decides.
+A message to both keeps both: the local recipients go to the mailbox server and the others to the relay.
+An alias and its real address in one message are one mailbox, which gets one copy, and so are
+addresses that differ in case only. For external recipients only the case of the domain is ignored.
+If the lookup itself fails, a submitted message is refused with a temporary error, as delivering and relaying it
+could send it twice. The recipients of an incoming message are kept and the mailbox server decides.
+
+Each recipient is handled once: delivered, queued for another attempt, or relayed. The same holds for Stalwart. An
+alias of an external address is relayed to that address. A bot address is only given to its bot, never
+to the mailbox server or a relay. Inbound relaying, when enabled, gets every recipient that is not a bot, with aliases resolved.
+Stalwart is not offered submitted mail without managed routing; all of it is relayed. Its aliases are resolved
+first all the same, so while that lookup fails a submitted message is refused with a temporary error here too.
+With both Dovecot and Stalwart enabled, aliases are resolved once and both get the same recipients.
+
+A failure notice goes to the sender of the message that failed, also when one session
+sends several. A message without a sender gets none.
+
+Without SQL user lookup Robin cannot tell local recipients from external ones, so with outbound relaying
+every recipient is both offered to the mailbox server and relayed.
 
 ### Mail Proxy Authentication
 

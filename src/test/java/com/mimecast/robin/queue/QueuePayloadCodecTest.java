@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -131,6 +132,26 @@ class QueuePayloadCodecTest {
         assertEquals("1", restoredEnvelope.getHeaders().get("X-Test"));
         assertTrue(restoredEnvelope.isPrependHeaders());
         assertEquals(4096, restoredEnvelope.getChunkSize());
+    }
+
+    @Test
+    void theTlsRequirementOfAConfiguredServerIsKeptInTheQueue() {
+        for (boolean required : new boolean[]{false, true}) {
+            RelaySession relaySession = new RelaySession(new Session().setTlsRequired(required));
+
+            RelaySession restored = QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(relaySession));
+
+            assertEquals(required, restored.getSession().isTlsRequired());
+            assertEquals(required, restored.getSession().isTls());
+            assertNull(restored.getOwedNotificationError());
+
+            relaySession.owesNotifications("550 5.1.1 Refused", 2, List.of(new RelaySession.OwedRecipient(0, "a@example.com", "Refused")));
+            restored = QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(relaySession));
+
+            assertEquals(required, restored.getSession().isTlsRequired());
+            assertEquals("550 5.1.1 Refused", restored.getOwedNotificationError());
+            assertEquals(1, restored.getOwedRecipients().size());
+        }
     }
 
     @Test

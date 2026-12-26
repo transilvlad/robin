@@ -3,6 +3,7 @@
   inline: true,
 
   // A host name with several addresses spreads deliveries across them and skips those that are down.
+  // With https:// the certificate must name the host and be trusted by the truststore of server.json5.
   baseUrl: "http://127.0.0.1:8080",
   managementBaseUrl: "",
 

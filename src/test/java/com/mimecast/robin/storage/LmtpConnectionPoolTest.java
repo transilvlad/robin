@@ -19,6 +19,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -238,6 +239,64 @@ class LmtpConnectionPoolTest {
             assertNull(pool.createNewConnection(envelope()));
             lmtp.join();
             assertTrue(closed.get(), "A connection that is not pooled is closed, not left open");
+        }
+    }
+
+    @Test
+    void idleConnectionsToAServerThatHangsDoNotOutlastTheBorrowTimeout() throws Exception {
+        List<Socket> accepted = new CopyOnWriteArrayList<>();
+        AtomicBoolean hangs = new AtomicBoolean();
+        try (ServerSocket server = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))) {
+            Thread.ofVirtual().start(() -> {
+                try {
+                    while (true) {
+                        Socket socket = server.accept();
+                        accepted.add(socket);
+                        Thread.ofVirtual().start(() -> answer(socket, hangs));
+                    }
+                } catch (Exception ignored) {
+                    // The test is over.
+                }
+            });
+
+            var pool = new LmtpConnectionPool(3, 3, 60, 60, 10, List.of("127.0.0.1"), server.getLocalPort(), false);
+            List<LmtpConnectionPool.PooledLmtpConnection> borrowed = List.of(pool.borrow(envelope()), pool.borrow(envelope()), pool.borrow(envelope()));
+            borrowed.forEach(pool::returnConnection);
+            assertEquals(3, pool.getIdleCount());
+
+            // The read timeout is 30 s, which each connection would wait for RSET and again for QUIT. New ones are answered.
+            hangs.set(true);
+            LmtpConnectionPool.PooledLmtpConnection fresh =
+                    assertTimeoutPreemptively(Duration.ofSeconds(20), () -> pool.borrow(envelope()));
+            assertNotNull(fresh);
+            assertFalse(borrowed.contains(fresh));
+            assertEquals(3, pool.getResetFailureCount());
+            assertEquals(1, pool.getTotalConnections());
+            borrowed.forEach(pooled -> assertTrue(pooled.getConnection().isClosed()));
+            fresh.getConnection().close();
+        } finally {
+            for (Socket socket : accepted) {
+                socket.close();
+            }
+        }
+    }
+
+    /**
+     * Greets a client and answers its commands, only the first one once the server hangs.
+     */
+    private static void answer(Socket socket, AtomicBoolean hangs) {
+        try {
+            OutputStream out = socket.getOutputStream();
+            var in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            out.write("220 Ready\r\n".getBytes(StandardCharsets.UTF_8));
+            String line;
+            while ((line = in.readLine()) != null) {
+                if (!hangs.get() || line.startsWith("LHLO")) {
+                    out.write("250 OK\r\n".getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        } catch (Exception ignored) {
+            // The client left.
         }
     }
 

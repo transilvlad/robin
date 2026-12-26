@@ -87,7 +87,8 @@ final class QueuePayloadCodec {
             output.writeLong(relaySession.getLastRetryTime());
             writeSession(output, relaySession.getSession());
             // Optional, so earlier versions, which ignore what follows the session, still read it.
-            if (relaySession.getOwedNotificationError() != null) {
+            boolean tlsRequired = relaySession.getSession() != null && relaySession.getSession().isTlsRequired();
+            if (relaySession.getOwedNotificationError() != null || tlsRequired) {
                 writeString(output, relaySession.getOwedNotificationError());
                 output.writeInt(relaySession.getNotificationAttempts());
                 output.writeInt(relaySession.getOwedRecipients().size());
@@ -96,6 +97,7 @@ final class QueuePayloadCodec {
                     writeString(output, owed.recipient());
                     writeString(output, owed.reason());
                 }
+                output.writeBoolean(tlsRequired);
             }
             output.flush();
             return bos.toByteArray();
@@ -122,6 +124,9 @@ final class QueuePayloadCodec {
                 owed.add(new RelaySession.OwedRecipient(input.readInt(), readString(input), readString(input)));
             }
             relaySession.owesNotifications(error, attempts, owed);
+            if (session != null && input.available() > 0) {
+                session.setTlsRequired(input.readBoolean());
+            }
         }
         return relaySession;
     }

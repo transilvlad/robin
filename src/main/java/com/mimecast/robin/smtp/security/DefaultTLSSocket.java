@@ -177,6 +177,11 @@ public class DefaultTLSSocket implements TLSSocket {
             SSLParameters parameters = sslSocket.getSSLParameters();
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
             sslSocket.setSSLParameters(parameters);
+        } else if (client && securityPolicy == null && !Config.getServer().isAllowSelfSigned()) {
+            // A server configured by name, such as a relay or a proxy: its certificate must be for that name.
+            SSLParameters parameters = sslSocket.getSSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            sslSocket.setSSLParameters(parameters);
         }
 
         // Allowed TLS protocols and supported cipher suites.
@@ -268,6 +273,16 @@ public class DefaultTLSSocket implements TLSSocket {
     }
 
     /**
+     * Resets the cached client SSL context, whose trust manager keeps the settings it was made with.
+     * <p>The server one stays, as the keystore may be half renewed at this time.
+     */
+    public static void resetClientContext() {
+        synchronized (CONTEXT_LOCK) {
+            clientContext = null;
+        }
+    }
+
+    /**
      * Gets the cached server SSL context, rebuilding it if the keystore configuration changed.
      *
      * @return CachedContext instance.
@@ -351,7 +366,7 @@ public class DefaultTLSSocket implements TLSSocket {
      * @return SSLContext instance.
      * @throws Exception Problems with TrustManager.
      */
-    private SSLContext getClientContext() throws Exception {
+    public static SSLContext getClientContext() throws Exception {
         SSLContext cached = clientContext;
         if (cached != null) {
             return cached;

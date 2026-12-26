@@ -17,6 +17,8 @@ import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.smtp.verb.MailVerb;
 import com.mimecast.robin.smtp.verb.Verb;
+import com.mimecast.robin.storage.LocalStorageProcessor;
+import com.mimecast.robin.util.Magic;
 
 import javax.mail.internet.InternetAddress;
 import java.io.IOException;
@@ -199,6 +201,13 @@ public class ServerRcpt extends ServerMail {
                     }
                 }
             }
+            // Refused for this recipient alone, as the message could only be refused for all of them.
+            if (!blackholedRecipient && Config.getServer().getStorage().getBooleanProperty("localMailbox")
+                    && !LocalStorageProcessor.hasMailbox(recipientAddress)) {
+                log.info("No local mailbox can be named after the recipient: {}", recipientAddress);
+                connection.write(String.format(SmtpResponses.UNKNOWN_MAILBOX_550, connection.getSession().getUID()));
+                return false;
+            }
             // Note: Scenarios are checked early (before SQL validation) so no need for
             // separate scenario handling here - they've already been processed above.
         }
@@ -316,23 +325,19 @@ public class ServerRcpt extends ServerMail {
             proxySession.setEhlo(Config.getServer().getHostname());
         }
 
-        // Set TLS if configured.
-        if (rule.isTls()) {
-            proxySession.setStartTls(true);
-        }
-
-        // Set authentication if configured.
-        if (rule.hasAuth()) {
-            proxySession.setAuth(true);
-            proxySession.setUsername(rule.getAuthUsername());
-            proxySession.setPassword(rule.getAuthPassword());
-        }
+        proxySession.setTlsRequired(rule.isTls());
 
         // Create proxy delivery and connect.
         ProxyEmailDelivery proxyConnection = new ProxyEmailDelivery(proxySession, connection.getSession().getEnvelopes().getLast());
         try {
+            // Set authentication if configured.
+            if (rule.hasAuth()) {
+                proxySession.setAuth(true);
+                proxySession.setUsername(Magic.configMagicReplace(rule.getAuthUsername(), proxySession));
+                proxySession.setPassword(Magic.configMagicReplace(rule.getAuthPassword(), proxySession));
+            }
             proxyConnection.connect();
-        } catch (IOException e) {
+        } catch (IOException | IllegalStateException e) {
             // Kept unconnected, so that the session's later matches are refused without connecting again.
             log.error("Failed to connect to proxy {}:{}: {}", rule.getHost(), rule.getPort(), e.getMessage());
         }

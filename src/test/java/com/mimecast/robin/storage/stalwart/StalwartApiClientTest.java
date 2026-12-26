@@ -2,6 +2,13 @@ package com.mimecast.robin.storage.stalwart;
 
 import com.mimecast.robin.config.StalwartConfig;
 import com.mimecast.robin.http.SpreadDns;
+import com.mimecast.robin.main.Config;
+import com.mimecast.robin.main.Foundation;
+import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.security.DefaultTLSSocket;
+import com.mimecast.robin.smtp.security.TestCertificate;
+import com.mimecast.robin.smtp.session.Session;
+import com.mimecast.robin.storage.StalwartDirectDelivery;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.mockwebserver.Dispatcher;
@@ -10,10 +17,16 @@ import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -27,15 +40,129 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@Isolated
 class StalwartApiClientTest {
+    @TempDir
+    Path directory;
+    private Map<String, Object> server;
+    private Map<String, Object> original;
+    private Map<String, Object> stalwart;
+    private Map<String, Object> originalStalwart;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Foundation.init("src/test/resources/cfg/");
+        server = Config.getServer().getMap();
+        stalwart = Config.getServer().getStalwart().getMap();
+        original = new HashMap<>(server);
+        originalStalwart = new HashMap<>(stalwart);
+        DefaultTLSSocket.resetClientContext();
+    }
 
     @AfterEach
     void tearDown() {
         StalwartApiClient.resetSharedForTest();
+        server.clear();
+        server.putAll(original);
+        stalwart.clear();
+        stalwart.putAll(originalStalwart);
+        DefaultTLSSocket.resetClientContext();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // Certificate in the truststore, host, self-signed allowed, delivered.
+            "true, localhost, false, true", "true, 127.0.0.1, false, false",
+            "false, localhost, false, false", "false, 127.0.0.1, true, true"
+    })
+    void anHttpsStalwartMustPresentACertificateTheTruststoreTrustsForItsHostName(boolean trusted, String host,
+            boolean allowSelfSigned, boolean delivered) throws Exception {
+        TestCertificate certificate = new TestCertificate(directory);
+        server.put("allowSelfSigned", allowSelfSigned);
+        server.put("truststore", "");
+        if (trusted) server.putAll(certificate.trustStore());
+        try (MockWebServer endpoint = stalwart(certificate)) {
+            StalwartApiClient client = new StalwartApiClient(config("https://" + host + ":" + endpoint.getPort(), "secret", "0"));
+
+            if (delivered) {
+                assertEquals(Map.of(), client.deliverToRecipients(new byte[0], List.of("user@example.com")));
+            } else {
+                assertThrows(javax.net.ssl.SSLException.class,
+                        () -> client.deliverToRecipients(new byte[0], List.of("user@example.com")));
+                assertEquals(0, endpoint.getRequestCount(), "No credentials are sent to a server that is not trusted");
+            }
+        }
     }
 
     @Test
-    void connectionsSpreadAcrossTheAddressesOfTheHost() {
+    void aTruststoreThatCannotBeReadDefersTheMailUntilAReloadBringsOneThatCan() throws Exception {
+        TestCertificate certificate = new TestCertificate(directory);
+        server.put("allowSelfSigned", false);
+        server.putAll(certificate.trustStore());
+        server.put("truststore", directory.resolve("missing.p12").toString());
+        try (MockWebServer endpoint = stalwart(certificate)) {
+            stalwart.putAll(config("https://localhost:" + endpoint.getPort(), "secret", "0").getMap());
+            StalwartDirectDelivery delivery = new StalwartDirectDelivery();
+            Session session = new Session().addEnvelope(new MessageEnvelope().setMail("sender@example.com")
+                    .addRcpt("user@example.com").setBytes("Subject: Test\r\n\r\nBody\r\n".getBytes(StandardCharsets.UTF_8)));
+
+            assertFalse(delivery.deliver(session, 1, 0));
+            String error = session.getSessionTransactionList().getEnvelopes().getFirst().getErrors().getFirst().getResponse();
+            assertTrue(error.startsWith("451 4.4.0 Stalwart direct delivery failed: TLS trust configuration unavailable"), error);
+            assertEquals(0, endpoint.getRequestCount());
+
+            server.putAll(certificate.trustStore());
+            DefaultTLSSocket.resetClientContext();
+            assertTrue(delivery.deliver(session, 1, 0));
+
+            // Trust that a later reload takes away ends too, though the settings of Stalwart are the same.
+            server.put("truststore", "");
+            DefaultTLSSocket.resetClientContext();
+            assertFalse(delivery.deliver(session, 1, 0));
+        }
+    }
+
+    @Test
+    void anAnswerThatIsNotJmapIsATemporaryFailure() throws Exception {
+        try (MockWebServer proxy = new MockWebServer()) {
+            proxy.enqueue(new MockResponse().setBody("{ maintenance"));
+            proxy.start();
+            StalwartDirectDelivery delivery = new StalwartDirectDelivery(new StalwartApiClient(
+                    config(proxy.url("/").toString(), "secret", "0")));
+            Session session = new Session().addEnvelope(new MessageEnvelope().setMail("sender@example.com")
+                    .addRcpt("user@example.com").setBytes("Subject: Test\r\n\r\nBody\r\n".getBytes(StandardCharsets.UTF_8)));
+
+            assertFalse(delivery.deliver(session, 1, 0));
+            var errors = session.getSessionTransactionList().getEnvelopes().getFirst().getErrors();
+            assertTrue(errors.getFirst().getResponse().startsWith("451 4.4.0 "), errors.toString());
+        }
+    }
+
+    /**
+     * Starts a Stalwart with the certificate, that takes any message.
+     */
+    private static MockWebServer stalwart(TestCertificate certificate) throws Exception {
+        MockWebServer stalwart = new MockWebServer();
+        stalwart.useHttps(certificate.serverContext().getSocketFactory(), false);
+        stalwart.setDispatcher(new Dispatcher() {
+            @Override
+            public MockResponse dispatch(RecordedRequest request) {
+                return switch (request.getPath()) {
+                    case "/jmap/session" -> json("{\"apiUrl\": \"/jmap/api\", \"uploadUrl\": \"/jmap/upload/{accountId}\"}");
+                    case "/jmap/api" -> json(request.getBody().readUtf8().contains("Principal/query")
+                            ? "{\"methodResponses\": [[\"Principal/query\", {\"ids\": [\"acc-1\"]}, \"q\"]]}"
+                            : "{\"methodResponses\": [[\"Email/import\", {}, \"i\"]]}");
+                    default -> json("{\"blobId\": \"blob-1\"}");
+                };
+            }
+        });
+        stalwart.start();
+        return stalwart;
+    }
+
+    @Test
+    void connectionsSpreadAcrossTheAddressesOfTheHost() throws Exception {
+        server.put("truststore", "");
         for (boolean allowSelfSigned : new boolean[]{false, true}) {
             var http = new StalwartApiClient(new StalwartConfig(Map.of("baseUrl", "https://stalwart")), allowSelfSigned)
                     .httpClientForTest();
@@ -94,7 +221,7 @@ class StalwartApiClientTest {
     }
 
     @Test
-    void sharedClientRefreshesWhenConfigChanges() {
+    void sharedClientRefreshesWhenConfigChanges() throws Exception {
         StalwartApiClient first = StalwartApiClient.shared(config("http://127.0.0.1:8080", "secret-one", "0"), false);
         StalwartApiClient second = StalwartApiClient.shared(config("http://127.0.0.1:8080", "secret-one", "0"), false);
         StalwartApiClient third = StalwartApiClient.shared(config("http://127.0.0.1:8080", "secret-two", "0"), false);

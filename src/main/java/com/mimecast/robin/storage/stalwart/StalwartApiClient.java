@@ -9,6 +9,7 @@ import com.mimecast.robin.config.StalwartConfig;
 import com.mimecast.robin.http.SpreadDns;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
+import com.mimecast.robin.smtp.security.DefaultTLSSocket;
 import okhttp3.ConnectionPool;
 import okhttp3.Credentials;
 import okhttp3.MediaType;
@@ -20,7 +21,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -28,6 +28,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -57,12 +58,18 @@ public class StalwartApiClient {
 
     private volatile StalwartSession session;
 
-    public static StalwartApiClient shared() {
+    /**
+     * Gets the shared client, making a new one once its settings or those of outbound TLS changed.
+     *
+     * @return StalwartApiClient instance.
+     * @throws IOException If the trust manager of outbound TLS cannot be used; Stalwart is not called then.
+     */
+    public static StalwartApiClient shared() throws IOException {
         return shared(Config.getServer().getStalwart(), Config.getServer().isAllowSelfSigned());
     }
 
-    static StalwartApiClient shared(StalwartConfig config, boolean allowSelfSigned) {
-        SharedClientKey desiredKey = SharedClientKey.from(config, allowSelfSigned);
+    static StalwartApiClient shared(StalwartConfig config, boolean allowSelfSigned) throws IOException {
+        SharedClientKey desiredKey = SharedClientKey.from(config, allowSelfSigned, getTlsContext(config));
         StalwartApiClient current = shared;
         if (current != null && desiredKey.equals(sharedKey)) {
             return current;
@@ -80,11 +87,11 @@ public class StalwartApiClient {
         return current;
     }
 
-    public StalwartApiClient(StalwartConfig config) {
+    public StalwartApiClient(StalwartConfig config) throws IOException {
         this(config, Config.getServer().isAllowSelfSigned());
     }
 
-    StalwartApiClient(StalwartConfig config, boolean allowSelfSigned) {
+    StalwartApiClient(StalwartConfig config, boolean allowSelfSigned) throws IOException {
         this.config = Objects.requireNonNull(config, "config");
         this.authHeader = config.getApiKey() == null || config.getApiKey().isBlank()
                 ? Credentials.basic(config.getUsername(), config.getPassword(), StandardCharsets.UTF_8)
@@ -420,7 +427,21 @@ public class StalwartApiClient {
         return trimmedBase + "/" + discoveredUrl;
     }
 
-    private static OkHttpClient buildClient(StalwartConfig config, boolean allowSelfSigned) {
+    /**
+     * Gets the TLS context of outbound TLS, which trusts the truststore, or null if Stalwart is not reached by HTTPS.
+     */
+    private static SSLContext getTlsContext(StalwartConfig config) throws IOException {
+        if (config.getBaseUrl() == null || !config.getBaseUrl().trim().toLowerCase(Locale.ROOT).startsWith("https:")) {
+            return null;
+        }
+        try {
+            return DefaultTLSSocket.getClientContext();
+        } catch (Exception e) {
+            throw new IOException("TLS trust configuration unavailable: " + e.getMessage(), e);
+        }
+    }
+
+    private static OkHttpClient buildClient(StalwartConfig config, boolean allowSelfSigned) throws IOException {
         // New connections go to each address of the host name in turn, each with an equal share of the
         // connect timeout, so one name can front several servers; an address that did not connect in
         // time or whose request timed out is tried last for a minute, and a request that
@@ -432,15 +453,15 @@ public class StalwartApiClient {
                 .followRedirects(true)
                 .followSslRedirects(true);
 
-        if (allowSelfSigned) {
+        SSLContext tlsContext = getTlsContext(config);
+        if (tlsContext != null) {
             try {
-                X509TrustManager trustManager = Factories.getTrustManager();
-                SSLContext sslContext = SSLContext.getInstance("TLS");
-                sslContext.init(null, new javax.net.ssl.TrustManager[]{trustManager}, null);
-                builder.sslSocketFactory(sslContext.getSocketFactory(), trustManager);
-                builder.hostnameVerifier((hostname, session) -> true);
+                builder.sslSocketFactory(tlsContext.getSocketFactory(), Factories.getTrustManager());
             } catch (Exception e) {
-                log.warn("Failed to configure permissive TLS for Stalwart direct ingest: {}", e.getMessage());
+                throw new IOException("TLS trust configuration unavailable: " + e.getMessage(), e);
+            }
+            if (allowSelfSigned) {
+                builder.hostnameVerifier((hostname, session) -> true);
             }
         }
 
@@ -479,9 +500,11 @@ public class StalwartApiClient {
             int lookupCacheMaxEntries,
             int maxConcurrentRequests,
             String inboxMailboxId,
-            boolean allowSelfSigned
+            boolean allowSelfSigned,
+            // The one of outbound TLS, which a configuration reload replaces.
+            SSLContext tlsContext
     ) {
-        private static SharedClientKey from(StalwartConfig config, boolean allowSelfSigned) {
+        private static SharedClientKey from(StalwartConfig config, boolean allowSelfSigned, SSLContext tlsContext) {
             return new SharedClientKey(
                     config.isEnabled(),
                     config.getBaseUrl(),
@@ -495,7 +518,8 @@ public class StalwartApiClient {
                     config.getLookupCacheMaxEntries(),
                     config.getMaxConcurrentRequests(),
                     config.getInboxMailboxId(),
-                    allowSelfSigned
+                    allowSelfSigned,
+                    tlsContext
             );
         }
     }

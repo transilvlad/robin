@@ -123,7 +123,8 @@ public class LmtpConnectionPool {
         }
 
         // First, try to get an idle connection
-        PooledLmtpConnection pooled = tryGetIdleConnection();
+        long deadline = borrowDeadline();
+        PooledLmtpConnection pooled = tryGetIdleConnection(deadline);
         if (pooled != null) {
             prepareForReuse(pooled, envelope);
             borrowedCount.incrementAndGet();
@@ -143,13 +144,13 @@ public class LmtpConnectionPool {
             }
             // No server took a new connection, so only a borrowed one coming back can serve this delivery.
             refused = true;
+            deadline = borrowDeadline(); // Connecting has a time limit of its own.
         }
 
         // Wait for an idle connection
         try {
             log.debug("Pool exhausted, waiting for idle connection (max={}, borrowed={})",
                     maxSize, borrowedCount.get());
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(borrowTimeoutSeconds);
             long remaining;
             while ((remaining = deadline - System.nanoTime()) > 0) {
                 // With none borrowed, waiting would only delay the failure.
@@ -160,7 +161,7 @@ public class LmtpConnectionPool {
                 if (pooled == null) {
                     continue;
                 }
-                if (validateConnection(pooled) && resetConnection(pooled)) {
+                if (validateConnection(pooled) && resetWithin(pooled, deadline)) {
                     prepareForReuse(pooled, envelope);
                     borrowedCount.incrementAndGet();
                     return pooled;
@@ -250,16 +251,49 @@ public class LmtpConnectionPool {
      * Each candidate is reset with RSET before reuse, which also confirms the
      * server is still there; connections the server closed while they were idle
      * (for example after a restart) are discarded.
+     *
+     * @param deadline Time the borrower waits until, from {@link System#nanoTime()}.
      */
-    private PooledLmtpConnection tryGetIdleConnection() {
+    private PooledLmtpConnection tryGetIdleConnection(long deadline) {
         PooledLmtpConnection pooled;
         while ((pooled = idleConnections.poll()) != null) {
-            if (validateConnection(pooled) && resetConnection(pooled)) {
+            if (validateConnection(pooled) && resetWithin(pooled, deadline)) {
                 return pooled;
             }
             closeConnection(pooled);
         }
         return null;
+    }
+
+    private long borrowDeadline() {
+        return System.nanoTime() + TimeUnit.SECONDS.toNanos(borrowTimeoutSeconds);
+    }
+
+    /**
+     * Resets an idle connection within half of the time the borrower has left, so connections to a server
+     * that hangs never take more than that time together and leave some of it for those that answer.
+     *
+     * @param pooled   The idle connection.
+     * @param deadline Time the borrower waits until, from {@link System#nanoTime()}.
+     * @return True when the server replied 250.
+     */
+    private boolean resetWithin(PooledLmtpConnection pooled, long deadline) {
+        Connection connection = pooled.getConnection();
+        int timeout = connection.getSession().getTimeout();
+        long wait = Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()) / 2);
+        boolean reset = false;
+        try {
+            connection.setTimeout((int) Math.min(timeout, wait));
+            reset = resetConnection(pooled);
+            connection.setTimeout(timeout);
+        } catch (IOException e) {
+            log.debug("Connection closed before RSET: {}", e.getMessage());
+            reset = false;
+        }
+        if (!reset) {
+            pooled.invalidate();
+        }
+        return reset;
     }
 
     /**
@@ -335,7 +369,7 @@ public class LmtpConnectionPool {
                     .setMx(order)
                     .setConnectTimeout(FailoverOrder.connectTimeout(CONNECT_BUDGET_MILLIS, order.size()))
                     .setPort(port)
-                    .setTls(tls)
+                    .setTlsRequired(tls)
                     .setLhlo(Config.getServer().getHostname());
 
             // Add envelope
@@ -358,6 +392,15 @@ public class LmtpConnectionPool {
                 log.error("LHLO handshake failed for new connection");
                 connection.close();
                 return null;
+            }
+            try {
+                if (!behaviour.startTls(connection)) {
+                    throw new IOException("LHLO refused after STARTTLS");
+                }
+            } catch (IOException e) {
+                // Another server of the pool may have its TLS in order.
+                serverOrder.failed(connection.getServer());
+                throw e;
             }
 
             String serverKey = connection.getServer() + ":" + port;
@@ -411,15 +454,20 @@ public class LmtpConnectionPool {
     }
 
     /**
-     * Closes a pooled connection gracefully with QUIT and decrements counter.
+     * Closes a pooled connection and decrements counter.
+     * <p>A connection still valid is sent QUIT first, which nobody waits for: a server that hangs would
+     * hold a delivery for the read timeout.
      */
     protected void closeConnection(PooledLmtpConnection pooled) {
         totalConnections.decrementAndGet();
-        // Send QUIT before closing to be polite to the server
-        if (pooled.isConnected()) {
-            new LmtpBehaviour().quit(pooled.getConnection());
+        if (pooled.isValid() && pooled.isConnected()) {
+            Thread.ofVirtual().start(() -> {
+                new LmtpBehaviour().quit(pooled.getConnection());
+                pooled.close();
+            });
+        } else {
+            pooled.close();
         }
-        pooled.close();
     }
 
     /**

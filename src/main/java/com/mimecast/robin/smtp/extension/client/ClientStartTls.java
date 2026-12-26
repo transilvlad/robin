@@ -13,6 +13,11 @@ import java.io.IOException;
  * <p>Per RFC 7672 and RFC 8461, TLS is MANDATORY when DANE or MTA-STS policies are active.
  * <br>If the server doesn't advertise STARTTLS but a security policy requires it, the connection MUST fail.
  *
+ * <p>TLS is also mandatory for a server configured with it, such as a relay, a proxy or an LMTP server.
+ *
+ * <p>Failing to get mandatory TLS is recorded as a temporary error, whatever the server answered, so the mail waits
+ * for the server to be fixed.
+ *
  * @see <a href="https://tools.ietf.org/html/rfc7672">RFC 7672 - DANE for SMTP</a>
  * @see <a href="https://tools.ietf.org/html/rfc8461">RFC 8461 - MTA-STS</a>
  */
@@ -42,18 +47,15 @@ public class ClientStartTls extends ClientProcessor {
         if (tlsMandatory) {
             log.info("Security policy {} requires mandatory TLS for {}",
                     securityPolicy.getType(), securityPolicy.getMxHostname());
+        }
 
-            if (!tlsAdvertised) {
-                String error = String.format(
-                        "Security policy %s requires TLS but server does not advertise STARTTLS (RFC %s violation)",
-                        securityPolicy.getType(),
-                        securityPolicy.isDane() ? "7672" : "8461"
-                );
-                log.error(error);
-                connection.getSession().getSessionTransactionList()
-                        .addTransaction("STARTTLS", "REQUIRED", error, true);
-                throw new SmtpException(error);
-            }
+        // A server configured with TLS gets nothing in clear text either, not even without credentials.
+        String requirement = tlsMandatory
+                ? "Security policy " + securityPolicy.getType() + " requires TLS for " + securityPolicy.getMxHostname()
+                : connection.getSession().isTlsRequired()
+                ? "TLS is configured for " + connection.getServer() + ":" + connection.getSession().getPort() : null;
+        if (requirement != null && !tlsAdvertised && (tlsMandatory || !tlsAlreadyActive)) {
+            throw failure(connection, "STARTTLS", "REQUIRED", requirement + " but the server does not offer STARTTLS");
         }
 
         // Proceed with STARTTLS if configured and advertised.
@@ -63,16 +65,13 @@ public class ClientStartTls extends ClientProcessor {
 
             String read = connection.read("220");
 
+            if (requirement != null && !read.startsWith("220")) {
+                throw failure(connection, write, write, requirement + " but STARTTLS was refused: "
+                        + (read.isBlank() ? "no reply" : read.trim()));
+            }
+
             connection.getSession().getSessionTransactionList().addTransaction(write, write, read, !read.startsWith("220"));
             if (!read.startsWith("220")) {
-                if (tlsMandatory) {
-                    String error = String.format(
-                            "Security policy %s requires TLS but STARTTLS failed: %s",
-                            securityPolicy.getType(), read
-                    );
-                    log.error(error);
-                    throw new SmtpException(error);
-                }
                 throw new SmtpException("STARTTLS");
             }
 
@@ -91,23 +90,34 @@ public class ClientStartTls extends ClientProcessor {
                 log.info("TLS negotiation successful: {}", tlsInfo);
             } catch (SmtpException e) {
                 String message = e.getCause() != null ? e.getCause().getMessage() : e.getMessage();
-                connection.getSession().getSessionTransactionList().addTransaction("TLS", "", message, true);
-
-                if (tlsMandatory) {
-                    log.error("TLS negotiation failed with mandatory security policy {}: {}",
-                            securityPolicy.getType(), message);
+                if (requirement != null) {
+                    throw failure(connection, "TLS", "", requirement + " but its negotiation failed: " + message);
                 }
+                connection.getSession().getSessionTransactionList().addTransaction("TLS", "", message, true);
                 throw e;
             }
 
             connection.getSession().setStartTls(true);
             connection.buildStreams();
             connection.getSession().setEhloLog("SHLO");
-        } else if (tlsMandatory && !tlsAdvertised) {
-            // This should have been caught above, but double-check.
-            throw new SmtpException("TLS required by security policy but not available");
         }
 
         return true;
+    }
+
+    /**
+     * Records that required TLS cannot be had, as a temporary error: a 5xx refuses TLS, not the recipients.
+     *
+     * @param connection Connection instance.
+     * @param command    Command that failed.
+     * @param payload    Payload to record.
+     * @param reason     What requires TLS and why there is none.
+     * @return Exception to end the delivery with.
+     */
+    private static SmtpException failure(Connection connection, String command, String payload, String reason) {
+        String error = "451 4.7.4 " + reason;
+        log.error(error);
+        connection.getSession().getSessionTransactionList().addTransaction(command, payload, error, true);
+        return new SmtpException(error);
     }
 }

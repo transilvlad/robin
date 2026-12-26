@@ -22,7 +22,7 @@ import java.util.Optional;
  * </ul>
  * <p>
  * LMTP (RFC 2033) uses LHLO instead of EHLO and is designed for local mail delivery
- * where authentication and TLS are typically not required.
+ * where authentication is typically not required. STARTTLS is used when TLS is configured.
  */
 public class LmtpBehaviour implements Behaviour {
     private static final Logger log = LogManager.getLogger(LmtpBehaviour.class);
@@ -62,6 +62,17 @@ public class LmtpBehaviour implements Behaviour {
         }
         log.error("No LHLO hostname configured");
         return false;
+    }
+
+    /**
+     * Encrypts a new connection when TLS is configured, then sends LHLO again as STARTTLS requires.
+     *
+     * @param connection Connection instance.
+     * @return False if LHLO was refused after STARTTLS, true otherwise.
+     * @throws IOException If communication fails, or TLS is configured but cannot be used.
+     */
+    public boolean startTls(Connection connection) throws IOException {
+        return process("starttls", connection) && (!connection.getSession().isStartTls() || lhlo(connection));
     }
 
     /**

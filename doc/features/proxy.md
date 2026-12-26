@@ -35,7 +35,7 @@ The proxy feature is configured in `proxy.json5`:
       hosts: ["relay.example.com", "backup-relay.example.com"],  // SMTP server hostnames or IPs
       port: 25,                    // SMTP server port (default: 25)
       protocol: "esmtp",           // Protocol: smtp, esmtp, or lmtp (default: esmtp)
-      tls: false,                  // Use TLS connection (default: false)
+      tls: false,                  // Only send over verified TLS, by STARTTLS (default: false)
 
       // Direction filtering (default: both)
       direction: "both",           // Direction: both, inbound, or outbound
@@ -108,7 +108,7 @@ All pattern fields (ip, ehlo, mail, rcpt) support regular expressions:
 ## Supported Protocols
 
 ### SMTP
-Basic SMTP protocol without ESMTP extensions.
+The same as `esmtp`: Robin greets the server with EHLO, so STARTTLS and AUTH work with it too.
 
 ```json5
 {
@@ -173,7 +173,7 @@ Currently supported authentication mechanism:
 
 When authentication is configured:
 1. Proxy connection establishes and sends EHLO/LHLO
-2. If TLS is enabled, STARTTLS is executed
+2. If TLS is enabled, STARTTLS is executed, and EHLO/LHLO is sent again
 3. AUTH command is sent with the specified mechanism
 4. Username and password are transmitted
 5. If authentication succeeds, MAIL FROM is sent
@@ -181,8 +181,10 @@ When authentication is configured:
 
 ### Security Best Practices
 
-- **Always use TLS** (`tls: true`) when authenticating to protect credentials
-- Store passwords securely (consider using HashiCorp Vault with `${vault:secret/path}` syntax)
+- **Always use TLS** (`tls: true`) when authenticating to protect credentials. Robin then never sends them, or the mail, in clear text: if the server does not offer STARTTLS, or it fails, the connection is given up, an error in the log names the server, and the recipient is refused with a temporary error. The same holds without authentication, and for LMTP
+- With `tls: true` the server's certificate must be trusted and name the configured host. Put a private certificate authority in the `truststore` of `server.json5`; `allowSelfSigned: true` there turns the check off and is for development only. See the upgrade note in [Server configuration](../user/server.md)
+- `tls: true` means STARTTLS; a port that expects TLS from the first byte, such as 465, is not supported
+- Store passwords securely (as a `{$secret:NAME}` reference, or in [HashiCorp Vault](vault.md) as `{$vault.proxy.password}`)
 - Use strong, unique passwords for each proxy destination
 - Limit authentication to trusted networks when possible
 

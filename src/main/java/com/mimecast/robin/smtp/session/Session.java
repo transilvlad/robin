@@ -199,6 +199,11 @@ public class Session implements Serializable, Cloneable {
     private boolean tls = false;
 
     /**
+     * Is TLS required.
+     */
+    private boolean tlsRequired = false;
+
+    /**
      * TLS result.
      */
     private boolean startTls = false;
@@ -1059,6 +1064,27 @@ public class Session implements Serializable, Cloneable {
      */
     public Session setTls(boolean tls) {
         this.tls = tls;
+        return this;
+    }
+
+    /**
+     * Is TLS required, so that nothing is delivered in clear text when the server does not offer it.
+     *
+     * @return TLS required.
+     */
+    public boolean isTlsRequired() {
+        return tlsRequired;
+    }
+
+    /**
+     * Sets TLS required, for a server that is configured with TLS rather than found by its MX.
+     *
+     * @param tlsRequired Requirement, which also enables TLS.
+     * @return Self.
+     */
+    public Session setTlsRequired(boolean tlsRequired) {
+        this.tlsRequired = tlsRequired;
+        this.tls |= tlsRequired;
         return this;
     }
 
