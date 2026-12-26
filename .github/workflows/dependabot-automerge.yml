@@ -1,13 +1,18 @@
 name: Dependabot auto-merge
 
+# Each of these ends on its own, and the branch rules require only the Maven build, so every run
+# checks that all have passed before it merges. A new workflow for pull requests belongs in both lists.
 on:
   workflow_run:
     workflows:
       - Java CI with Maven
+      - Integration tests
+      - Suite tests
     types:
       - completed
 
 permissions:
+  actions: read
   contents: write
   pull-requests: write
 
@@ -30,6 +35,16 @@ jobs:
         run: |
           set -euo pipefail
           # Never check out or execute PR code in this privileged workflow.
+          for workflow in "Java CI with Maven" "Integration tests" "Suite tests"; do
+            conclusion=$(WORKFLOW="$workflow" gh api \
+              "repos/$GH_REPO/actions/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" \
+              --jq '[.workflow_runs[] | select(.name == env.WORKFLOW)] | max_by(.run_number) | .conclusion // "pending"')
+            if [ "$conclusion" != "success" ]; then
+              echo "$workflow: $conclusion. Not merging; its next successful run checks again."
+              exit 0
+            fi
+          done
+
           number=$(gh pr list --head "$HEAD_BRANCH" --base master \
             --author 'app/dependabot' --state open --json number,headRefOid \
             --jq '.[] | select(.headRefOid == env.HEAD_SHA) | .number')

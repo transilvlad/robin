@@ -1,0 +1,76 @@
+name: Suite tests
+
+# The deployment suite's own tests (.suite/tests): scripts, Compose files, and isolated containers
+# for PostgreSQL, Redis, the scanners and both mailbox servers, on a native Linux Docker Engine.
+
+on:
+  push:
+    branches: [ "master" ]
+    paths-ignore: [ "doc/**", "**.md" ]
+  pull_request:
+    branches: [ "master" ]
+    paths-ignore: [ "doc/**", "**.md" ]
+  schedule:
+    # Nightly, to catch drift in the latest service images.
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: suite-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Docker Compose the suite supports (doc/developer/robin-suite.md) and a current one.
+        include:
+          - compose: v2.38.2
+            sha256: 486b3ffc0f806ca2efbc430cef89955386011662f0c76bad17c103d059cfa9cf
+          - compose: v5.8.1
+            sha256: cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install the Python packages the tests import
+        run: python -m pip install --requirement .suite/tests/requirements.txt
+
+      # For every user, ahead of the runner's own: the tests run as root.
+      - name: Install Docker Compose ${{ matrix.compose }}
+        env:
+          VERSION: ${{ matrix.compose }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/docker-compose" \
+              "https://github.com/docker/compose/releases/download/$VERSION/docker-compose-linux-x86_64"
+          echo "$SHA256  $RUNNER_TEMP/docker-compose" | sha256sum --check
+          sudo install -D --mode 0755 "$RUNNER_TEMP/docker-compose" /usr/local/lib/docker/cli-plugins/docker-compose
+          test "$(sudo docker compose version --short)" = "${VERSION#v}"
+
+      # The tests never pull: they run what is here.
+      - name: Pull and build the images under test
+        run: |
+          for image in postgres:18 postgres:18-alpine redis:alpine clamav/clamav:latest rspamd/rspamd:latest \
+              dovecot/dovecot:latest roundcube/roundcubemail:latest nginx:alpine alpine:3.23 python:3.13-slim; do
+            docker pull --quiet "$image"
+          done
+          docker build --tag robin-suite-cyrus:local .suite/cyrus
+          docker build --tag robin:suite-test --build-arg INCLUDE_CFG=false .
+
+      # Root, like an operator's installation: file owners decide which service reads a secret.
+      - name: Run suite tests
+        env:
+          ROBIN_SUITE_DOCKER_TEST: "1"
+          ROBIN_TEST_ROBIN_IMAGE: robin:suite-test
+        run: sudo --preserve-env "$(command -v python)" -m unittest discover --start-directory .suite/tests --verbose

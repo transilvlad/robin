@@ -15,7 +15,9 @@ names mean that merely adding `-p` to the real suite is not isolation.
 
 ```powershell
 # Windows local Docker; Linux uses python3 and ROBIN_SUITE_DOCKER_TEST=1.
+py -m pip install -r .suite\tests\requirements.txt
 $env:ROBIN_SUITE_DOCKER_TEST='1'
+py -m unittest discover -s .suite\tests -p test_first_start.py -v
 py -m unittest discover -s .suite\tests -p test_mail_policy.py -v
 py -m unittest discover -s .suite\tests -p test_mailbox.py -v
 py -m unittest discover -s .suite\tests -p test_preflight.py -v
@@ -31,9 +33,16 @@ On Linux/WSL, run the Docker acceptance commands as root (for example with
 the runner needs permission to prepare and remove those files. For file-backed
 fixture secrets, it matches the numeric image worker UID without widening the
 secret's mode. This applies only to generated fixture files after the isolation
-check, never to the running suite's secrets. Production Linux deployments must
-likewise provision file-backed secrets for their reviewed image's worker UID;
-Compose file mounts do not translate host ownership.
+check, never to the running suite's secrets. For a deployment,
+`init-secrets.sh` gives each file to the user that reads it, as Compose file
+mounts do not translate host ownership; `test_first_start.py` checks who can read
+each file, and starts PostgreSQL on the suite's own entrypoint, scripts and
+secret files.
+
+The **Suite tests** workflow (`.github/workflows/suite.yml`) runs all of
+`.suite/tests` as root on a Linux runner for every change, including the mail flow
+with both mailbox backends. Tests that need a separately built image (the
+combined Robin/Dovecot image, Radicale) skip there.
 
 Pre-pull reviewed `postgres:18-alpine`, `dovecot/dovecot:latest` and `alpine:3.23`
 fixture images, or set `ROBIN_TEST_POSTGRES_IMAGE` / `ROBIN_TEST_DOVECOT_IMAGE`
@@ -370,12 +379,13 @@ removes the stack again, keeping the suite's exit code.
 ROBIN_IMAGE=robin:candidate .integration/ci.sh
 ```
 
-GitHub Actions runs it in two places:
+GitHub Actions runs it in two places, and the deployment suite's own tests in `suite.yml`:
 
 | Workflow | Trigger | What it tests |
 |---|---|---|
 | `integration.yml` | Pushes and pull requests to `master` (except docs-only changes), nightly, manual | The image built from that commit. The nightly run catches breakage from new `latest` service images. Reports and logs are uploaded as the `integration-reports` artifact. |
-| `docker-publish.yml` | `v*` tags | Builds the release image once, runs the suite against it, and pushes that same image only if the suite passes. |
+| `suite.yml` | As `integration.yml` | The deployment suite's own tests (`.suite/tests`) on a Linux Docker Engine, as root, with both mailbox backends, once with the oldest supported Docker Compose and once with a current one. |
+| `docker-publish.yml` | `v*` tags | Runs the unit tests, builds the release image once, runs the suite against it, and pushes that same image only if both pass. `latest`, and the major and minor tags, move only to the highest release they cover. |
 
 The nightly run matters because the stack uses `latest` tags for Dovecot, Rspamd and
 ClamAV. For example, Dovecot 2.4.5 dropped the `dovecot` group the configuration relied on.
