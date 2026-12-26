@@ -23,21 +23,22 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
-def output(*args):
-    return run(*args, stdout=subprocess.PIPE, text=True).stdout
+def output(*args, **kwargs):
+    return run(*args, stdout=subprocess.PIPE, text=True, **kwargs).stdout
 
 
 def compose(suite, *args):
+    """Run it with cwd=suite: Compose looks up COMPOSE_FILE's relative names in the current directory."""
     return ["docker", "compose", "--project-directory", str(suite), "--profile", "*", *args]
 
 
 def configuration(suite, resolve_environment=True):
     options = [] if resolve_environment else ["--no-env-resolution"]
-    return json.loads(output(*compose(suite, "config", *options, "--format", "json")))
+    return json.loads(output(*compose(suite, "config", *options, "--format", "json"), cwd=suite))
 
 
 def containers(suite):
-    ids = output(*compose(suite, "ps", "--all", "--quiet")).split()
+    ids = output(*compose(suite, "ps", "--all", "--quiet"), cwd=suite).split()
     return json.loads(output("docker", "inspect", *ids)) if ids else []
 
 
@@ -321,7 +322,8 @@ def require_no_writers(all_mounts, extra_sources=()):
 
 
 def require_matching_configuration(records, suite):
-    hashes = dict(line.split() for line in output(*compose(suite, "config", "--hash", "*")).splitlines())
+    hashes = dict(line.split() for line in
+                  output(*compose(suite, "config", "--hash", "*"), cwd=suite).splitlines())
     for record in records:
         labels = record["Config"]["Labels"]
         service = labels["com.docker.compose.service"]
@@ -398,7 +400,7 @@ def backup(suite, destination, helper):
     running = [record["Config"]["Labels"]["com.docker.compose.service"]
                for record in records if record["State"]["Running"]]
     if running:
-        run(*compose(suite, "stop", "--timeout", "120", *running))
+        run(*compose(suite, "stop", "--timeout", "120", *running), cwd=suite)
     if any(record["State"]["Running"] for record in containers(suite)):
         raise ValueError("Containers are still running; no snapshot was taken")
     require_no_writers(all_mounts, (mount["Source"] for record in records for mount in record["Mounts"]))

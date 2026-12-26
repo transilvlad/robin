@@ -345,7 +345,7 @@ class RecoveryInputArchiveTest(unittest.TestCase):
         mocked["containers"] = stack.enter_context(patch.object(
             recovery, "containers", side_effect=[[record], [stopped]]))
 
-        def output(*arguments):
+        def output(*arguments, **_):
             return "synthetic-data\n" if arguments[:3] == ("docker", "volume", "ls") else "a" * 40
 
         mocked["output"] = stack.enter_context(patch.object(recovery, "output", side_effect=output))

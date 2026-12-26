@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -155,6 +156,25 @@ class RecoveryTest(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("ROBIN_RECOVERY_DOCKER_TEST") == "1",
                      "Opt in to a disposable local-Docker recovery drill")
 class DockerRecoveryTest(unittest.TestCase):
+    def test_compose_files_named_in_the_env_file_are_found_from_another_folder(self):
+        with tempfile.TemporaryDirectory(prefix="robin-recovery-") as directory:
+            suite = Path(directory) / ".suite"
+            suite.mkdir()
+            project = "robin-recovery-" + uuid.uuid4().hex[:12]
+            (suite / ".env").write_text("COMPOSE_FILE=docker-compose.yaml:docker-compose.extra.yaml\n")
+            (suite / "docker-compose.yaml").write_text(json.dumps(
+                {"name": project, "services": {"mail": {"image": "unused"}}}))
+            (suite / "docker-compose.extra.yaml").write_text(json.dumps(
+                {"services": {"extra": {"image": "unused"}}}))
+            record = {"Config": {"Labels": {"com.docker.compose.service": "extra",
+                                            "com.docker.compose.config-hash": "another"}}}
+            for folder in (suite.parent, suite):
+                with self.subTest(folder=folder), contextlib.chdir(folder):
+                    self.assertEqual({"mail", "extra"}, set(recovery.configuration(suite)["services"]))
+                    self.assertEqual([], recovery.containers(suite))
+                    with self.assertRaisesRegex(ValueError, "differs from current Compose inputs: extra"):
+                        recovery.require_matching_configuration([record], suite)
+
     def test_cold_postgres_queue_and_mailbox_restore(self):
         with tempfile.TemporaryDirectory(prefix="robin-recovery-") as directory:
             root = Path(directory)
@@ -169,23 +189,31 @@ class DockerRecoveryTest(unittest.TestCase):
                         "environment": {"POSTGRES_PASSWORD": "disposable-test-only"},
                         "volumes": ["database:/var/lib/postgresql"],
                         "healthcheck": {"test": ["CMD-SHELL", "pg_isready -U postgres"],
-                                        "interval": "1s", "timeout": "5s", "retries": 30}},
+                                        "interval": "1s", "timeout": "5s", "retries": 30}}},
+                "volumes": {"database": {}}}
+            overlay = {
+                "services": {
                     "mail": {"image": recovery.HELPER_IMAGE,
                              "command": ["sleep", "infinity"],
                              "volumes": ["payloads:/queue", "../mailboxes:/mailboxes",
                                          "./settings:/settings:ro"]}},
-                "volumes": {"database": {}, "payloads": {}}}
+                "volumes": {"payloads": {}}}
             (suite / "docker-compose.yaml").write_text(json.dumps(config))
+            (suite / "docker-compose.mail.yaml").write_text(json.dumps(overlay))
             (suite / "settings").write_text("test configuration")
-            (suite / ".env").write_text("TEST_SECRET=disposable-test-only\n")
+            (suite / ".env").write_text("TEST_SECRET=disposable-test-only\n"
+                                        "COMPOSE_FILE=docker-compose.yaml:docker-compose.mail.yaml\n")
             (root / "mailboxes").mkdir()
             (root / "mailboxes" / "message").write_bytes(b"mailbox contents")
             recovery.run("git", "init", "--quiet", str(root))
             recovery.run("git", "-C", str(root), "add", ".suite")
             recovery.run("git", "-C", str(root), "-c", "user.name=Recovery test",
                          "-c", "user.email=recovery@example.invalid", "commit", "--quiet", "-m", "fixture")
-            command = recovery.compose(suite)
+            files = [suite / "docker-compose.yaml", suite / "docker-compose.mail.yaml"]
+            command = [*recovery.compose(suite), *(part for file in files for part in ("-f", str(file)))]
             snapshot = root / "snapshot"
+            # Run from the checkout, as documented, not from the folder COMPOSE_FILE's names are in.
+            self.enterContext(contextlib.chdir(root))
             try:
                 recovery.run(*command, "up", "-d", "--wait", "--wait-timeout", "90")
                 recovery.run(*command, "exec", "-T", "suite-postgres", "psql", "-U", "postgres",
@@ -209,8 +237,7 @@ class DockerRecoveryTest(unittest.TestCase):
                 self.assertEqual([], recovery.containers(suite))
                 self.assertEqual(b"mailbox contents", (root / "mailboxes" / "message").read_bytes())
                 self.assertEqual(5000, (root / "mailboxes" / "message").stat().st_uid)
-                locked = [*command, "-f", str(suite / "docker-compose.yaml"),
-                          "-f", str(snapshot / "images.yaml")]
+                locked = [*command, "-f", str(snapshot / "images.yaml")]
                 recovery.run(*locked, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90")
                 rows = recovery.output(*command, "exec", "-T", "suite-postgres", "psql",
                                        "-U", "postgres", "-Atc", "SELECT uid || ':' || body FROM queue_test")
@@ -222,6 +249,9 @@ class DockerRecoveryTest(unittest.TestCase):
                     recovery.restore(suite, snapshot, recovery.HELPER_IMAGE)
             finally:
                 recovery.run(*command, "down", "--volumes", stdout=subprocess.DEVNULL)
+                # Compose 5 leaves the volumes the restore made: they are not labelled as its own.
+                recovery.run("docker", "volume", "rm", "--force", f"{project}_database", f"{project}_payloads",
+                             stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":
