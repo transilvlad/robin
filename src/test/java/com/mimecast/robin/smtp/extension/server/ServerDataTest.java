@@ -2,6 +2,7 @@ package com.mimecast.robin.smtp.extension.server;
 
 import com.mimecast.robin.config.server.ListenerConfig;
 import com.mimecast.robin.config.server.ProxyRule;
+import com.mimecast.robin.config.server.WebhookConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.main.Foundation;
@@ -12,10 +13,13 @@ import com.mimecast.robin.smtp.ProxyEmailDelivery;
 import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 import com.mimecast.robin.smtp.SmtpMockServer;
 import com.mimecast.robin.smtp.SmtpResponses;
+import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
 import com.mimecast.robin.smtp.connection.LogCapture;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.verb.Verb;
+import com.mimecast.robin.smtp.webhook.WebhookCaller;
+import com.mimecast.robin.smtp.webhook.WebhookResponse;
 import com.mimecast.robin.storage.LocalStorageClient;
 import com.mimecast.robin.storage.StorageProcessor;
 import com.mimecast.robin.util.Sleep;
@@ -54,6 +58,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Isolated
@@ -421,6 +426,52 @@ class ServerDataTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"false, 500", "true, 500", "false, 200", "true, 200"})
+    void aRawWebhookDoesNotChangeTheReply(boolean bdat, int status) throws IOException {
+        String message = "Subject: Test\r\n\r\nBody";
+        Map<String, Object> server = Config.getServer().getMap();
+        Object originalWebhooks = server.get("webhooks");
+        Map<String, Object> storage = Config.getServer().getStorage().getMap();
+        Map<String, Object> originalStorage = new HashMap<>(storage);
+        List<Callable<StorageProcessor>> originalProcessors = new ArrayList<>(Factories.getStorageProcessors());
+        AtomicInteger called = new AtomicInteger();
+        ConnectionMock connection = new ConnectionMock(new StringBuilder(message + (bdat ? "" : "\r\n.\r\n")));
+        try {
+            storage.put("path", tempDirectory.toString());
+            storage.put("enabled", true);
+            server.put("webhooks", Map.of("raw", Map.of("enabled", true, "url", "http://webhook.test/raw", "ignoreErrors", false)));
+            Factories.setStorageProcessors(List.of());
+            Factories.setWebhookCaller(() -> new WebhookCaller() {
+                @Override
+                public WebhookResponse callRaw(WebhookConfig config, Connection connection) {
+                    called.incrementAndGet();
+                    return new WebhookResponse(status, "{\"smtpResponse\": \"451 4.7.1 Try again later\"}", status == 200);
+                }
+            });
+            connection.setSocket(new Socket());
+            connection.getSession().addEnvelope(new MessageEnvelope().setMail("sender@example.com").addRcpt("user@example.com"));
+
+            assertTrue(new ServerData().process(connection, new Verb(bdat ? "BDAT " + message.length() + " LAST" : "DATA")));
+
+            assertEquals(1, called.get());
+            // Its recipients have the message, so a refusal would make the client deliver it again.
+            assertEquals(1, connection.getOutput().lines().filter(line -> line.startsWith("250 ")).count(), connection.getOutput());
+            assertFalse(connection.getOutput().contains("451 "), connection.getOutput());
+        } finally {
+            Factories.setWebhookCaller(null);
+            Factories.setStorageProcessors(originalProcessors);
+            if (originalWebhooks == null) {
+                server.remove("webhooks");
+            } else {
+                server.put("webhooks", originalWebhooks);
+            }
+            storage.clear();
+            storage.putAll(originalStorage);
+            connection.getSession().close();
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({"false,true", "true,true", "false,false", "true,false"})
     void onlyAMessageForAProxyServerIsSentToIt(boolean bdat, boolean proxied) throws IOException {
         String message = "Subject: Test\r\n\r\nBody";
@@ -432,6 +483,7 @@ class ServerDataTest {
         try {
             storage.put("path", tempDirectory.toString());
             storage.put("enabled", true);
+            storage.put("messageBufferMaxBytes", 1);
             Factories.setStorageProcessors(List.of());
             connection.setSocket(new Socket());
             MessageEnvelope earlier = new MessageEnvelope().setMail("sender@example.com").addRcpt("user@proxied.example");
@@ -460,6 +512,10 @@ class ServerDataTest {
             assertTrue(new ServerData().process(connection, new Verb(bdat ? "BDAT " + message.length() + " LAST" : "DATA")));
 
             assertEquals(proxied ? 1 : 0, sent.get());
+            assertNull(envelope.getMessageSource(), "The message is not kept until the connection ends");
+            try (var files = Files.walk(tempDirectory)) {
+                assertEquals(List.of(), files.filter(Files::isRegularFile).toList());
+            }
             assertEquals(1, connection.getOutput().lines().filter(line -> line.startsWith("250 ")).count());
         } finally {
             Factories.setStorageProcessors(originalProcessors);

@@ -30,7 +30,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -202,9 +201,7 @@ public class ServerData extends ServerProcessor {
             }
 
             // Call RAW webhook after successful storage.
-            if (!callRawWebhook()) {
-                return false;
-            }
+            callRawWebhook();
         }
 
         // Send scenario response or accept message.
@@ -284,16 +281,17 @@ public class ServerData extends ServerProcessor {
         }
 
         // Call RAW webhook after successful storage.
-        if (!callRawWebhook()) {
-            // Don't close - connection may be reused for next envelope.
-            return false;
-        }
+        callRawWebhook();
 
-        if (connection.getSession().getEnvelopes().getLast().isBlackholed()) {
-            connection.write(String.format(SmtpResponses.RECEIVED_OK_250, connection.getSession().getUID()));
-            return true;
+        try {
+            if (connection.getSession().getEnvelopes().getLast().isBlackholed()) {
+                connection.write(String.format(SmtpResponses.RECEIVED_OK_250, connection.getSession().getUID()));
+                return true;
+            }
+            return proxyData(proxyDelivery);
+        } finally {
+            releaseCompletedEnvelopeSource();
         }
-        return proxyData(proxyDelivery);
     }
 
     /**
@@ -397,6 +395,10 @@ public class ServerData extends ServerProcessor {
             return false;
         } finally {
             connection.setTimeout(connection.getSession().getTimeout());
+        }
+
+        if (refuseLoop(storageClient)) {
+            return false;
         }
 
         if (!storageClient.save()) {
@@ -583,6 +585,9 @@ public class ServerData extends ServerProcessor {
                     log.debug("Last chunk received, {} bytes in total.", bytesReceived);
                     envelope.setPendingReceipt(null);
                     connection.resetSmtpResponseSent();
+                    if (refuseLoop(receipt.storageClient())) {
+                        return false;
+                    }
                     if (!receipt.storageClient().save()) {
                         if (!connection.isSmtpResponseSent()) {
                             connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
@@ -591,18 +596,16 @@ public class ServerData extends ServerProcessor {
                     }
 
                     // A partial header block must not be passed to downstream content consumers.
-                    if (!callRawWebhook()) {
-                        return false;
-                    }
+                    callRawWebhook();
 
                     // A proxied message the scanners kept is answered with its proxy server's outcome.
                     ProxyEmailDelivery proxyDelivery = getActiveProxyConnection();
                     if (proxyDelivery != null && !envelope.isBlackholed()) {
-                        if (!proxyData(proxyDelivery)) {
-                            return false;
+                        try {
+                            return proxyData(proxyDelivery);
+                        } finally {
+                            releaseCompletedEnvelopeSource();
                         }
-                        releaseCompletedEnvelopeSource();
-                        return true;
                     }
                 }
             }
@@ -671,6 +674,26 @@ public class ServerData extends ServerProcessor {
         connection.setTimeout(connection.getSession().getExtendedTimeout());
         ListenerConfig config = getListenerConfig();
         connection.setReadDeadline(config != null ? config.getReadDeadline(config.getMaxDataTimeoutSeconds()) : 0);
+    }
+
+    /**
+     * Refuses a complete message that went through more servers than any route has (RFC 5321 6.3).
+     *
+     * @param storageClient Receipt of the message, discarded if it is refused.
+     * @return True if it was refused.
+     * @throws IOException Unable to communicate.
+     */
+    private boolean refuseLoop(StorageClient storageClient) throws IOException {
+        ListenerConfig config = getListenerConfig();
+        int limit = config != null ? config.getReceivedHeadersLimit() : new ListenerConfig().getReceivedHeadersLimit();
+        int received = headerFraming().getReceivedHeaders();
+        if (limit <= 0 || received <= limit) {
+            return false;
+        }
+        log.warn("Message refused, mail loop suspected: receivedHeaders={}, limit={}", received, limit);
+        abortReceipt(storageClient, new IOException("Too many Received headers"));
+        connection.write(String.format(SmtpResponses.TOO_MANY_HOPS_554, connection.getSession().getUID()));
+        return true;
     }
 
     private HeaderFraming headerFraming() {
@@ -758,56 +781,30 @@ public class ServerData extends ServerProcessor {
 
     /**
      * Calls RAW webhook if configured.
-     *
-     * @return Boolean indicating whether to continue processing.
-     * @throws IOException Unable to communicate.
+     * <p>The message is stored, delivered and queued by now, or about to be proxied, so neither a failure
+     * nor the response changes the reply to the client: a refusal would make it send again what its
+     * recipients already have.
      */
-    private boolean callRawWebhook() throws IOException {
-        if (!connection.getSession().getEnvelopes().isEmpty()
-                && connection.getSession().getEnvelopes().getLast().isBlackholed()) {
-            return true;
+    private void callRawWebhook() {
+        MessageEnvelope envelope = connection.getSession().getEnvelopes().isEmpty() ? null
+                : connection.getSession().getEnvelopes().getLast();
+        if (envelope == null || envelope.isBlackholed()
+                || envelope.getFile() == null || envelope.getFile().isEmpty()) {
+            return;
         }
+
         try {
-            Map<String, WebhookConfig> webhooks = Config.getServer().getWebhooks();
-
-            String filePath = connection.getSession().getEnvelopes().isEmpty() ? null :
-                    connection.getSession().getEnvelopes().getLast().getFile();
-
-            if (filePath == null || filePath.isEmpty()) {
-                return true;
-            }
-
-            if (webhooks.containsKey("raw")) {
-                WebhookConfig rawCfg = webhooks.get("raw");
-                if (rawCfg.isEnabled()) {
-                    log.debug("Calling RAW webhook");
-                    WebhookResponse response = Factories.getWebhookCaller().callRaw(rawCfg, connection);
-                    String smtpResponse = Factories.getWebhookCaller().extractSmtpResponse(response.getBody());
-                    if (smtpResponse != null) {
-                        connection.write(smtpResponse + " [" + connection.getSession().getUID() + "]");
-                        return !smtpResponse.startsWith("4") && !smtpResponse.startsWith("5"); // Stop processing, webhook provided response.
-                    }
-
-                    if (!response.isSuccess()) {
-                        WebhookConfig config = webhooks.get("raw");
-                        if (config.isIgnoreErrors()) {
-                            log.warn("RAW webhook failed but ignoring errors: {}", response.getStatusCode());
-                            return true; // Continue processing despite error.
-                        } else {
-                            // Send 451 temporary error.
-                            connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
-                            return false; // Stop processing.
-                        }
-                    }
+            WebhookConfig config = Config.getServer().getWebhooks().get("raw");
+            if (config != null && config.isEnabled()) {
+                log.debug("Calling RAW webhook");
+                WebhookResponse response = Factories.getWebhookCaller().callRaw(config, connection);
+                if (!response.isSuccess()) {
+                    log.warn("RAW webhook failed, the reply to the client does not change: {}", response.getStatusCode());
                 }
             }
         } catch (Exception e) {
-            log.error("Error calling RAW webhook: {}", e.getMessage());
-            connection.write(String.format(SmtpResponses.INTERNAL_ERROR_451, connection.getSession().getUID()));
-            return false;
+            log.error("Error calling RAW webhook, the reply to the client does not change: {}", e.getMessage());
         }
-
-        return true;
     }
 
     /**

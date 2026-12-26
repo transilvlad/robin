@@ -1,5 +1,6 @@
 package com.mimecast.robin.smtp.extension.server;
 
+import com.mimecast.robin.config.server.ListenerConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.main.Foundation;
@@ -22,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -111,6 +113,51 @@ class HeaderReceiptTest {
             byte[] stored = raw.toByteArray();
             assertArrayEquals(bytes, java.util.Arrays.copyOfRange(stored, stored.length - bytes.length,
                     stored.length));
+            assertFalse(connection.getSocket().isClosed());
+        } finally {
+            connection.close();
+            Factories.setStorageClient(null);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // BDAT, limit (none for the default), Received headers, refused.
+            "false, , 100, false", "false, , 101, true", "true, , 100, false", "true, , 101, true",
+            "false, 2, 2, false", "false, 2, 3, true", "true, 2, 3, true", "false, 0, 300, false"})
+    void aMessageThatWentThroughTooManyServersIsRefusedAndTheSessionGoesOn(boolean bdat, Long limit, int received,
+                                                                           boolean refused) throws Exception {
+        String message = "Received: from hop.example\r\n".repeat(received) + "Subject: Received\r\n\r\nReceived: body\r\n";
+        AtomicBoolean saved = new AtomicBoolean();
+        AtomicBoolean discarded = new AtomicBoolean();
+        Factories.setStorageClient(() -> new LocalStorageClient() {
+            @Override
+            public OutputStream getStream() {
+                return new ByteArrayOutputStream();
+            }
+
+            @Override
+            public boolean save() {
+                saved.set(true);
+                return true;
+            }
+
+            @Override
+            public void abort() {
+                discarded.set(true);
+            }
+        });
+        ConnectionMock connection = connection(message + (bdat ? "" : ".\r\n"),
+                new MessageEnvelope().addRcpt("recipient@example.test"));
+        ServerData data = new ServerData();
+        data.setListenerConfig(new ListenerConfig(limit == null ? Map.of() : Map.of("receivedHeadersLimit", limit)));
+        try {
+            assertEquals(!refused, data.process(connection,
+                    new Verb(bdat ? "BDAT " + message.length() + " LAST" : "DATA")));
+
+            assertEquals(!refused, saved.get());
+            assertEquals(refused, discarded.get());
+            assertEquals(refused, connection.getOutput().contains("554 5.4.6 "), connection.getOutput());
             assertFalse(connection.getSocket().isClosed());
         } finally {
             connection.close();

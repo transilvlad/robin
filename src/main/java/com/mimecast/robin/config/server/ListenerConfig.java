@@ -120,6 +120,16 @@ public class ListenerConfig extends ConfigFoundation {
     }
 
     /**
+     * Gets Received headers limit.
+     * <p>This defines how many servers a message may have gone through before it is refused as looping (RFC 5321 6.3).
+     *
+     * @return Received headers limit, or 0 for none.
+     */
+    public int getReceivedHeadersLimit() {
+        return Math.toIntExact(getLongProperty("receivedHeadersLimit", 100L));
+    }
+
+    /**
      * Gets skip MAIL FROM validation flag.
      * <p>When true, skip {@code InternetAddress.validate()} for the MAIL FROM address.
      * Command syntax and {@code InternetAddress} parsing are still enforced.

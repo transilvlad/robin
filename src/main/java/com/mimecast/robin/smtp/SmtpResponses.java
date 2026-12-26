@@ -162,6 +162,11 @@ public final class SmtpResponses {
     public static final String INVALID_HEADER_FRAMING_554 = "554 5.6.0 Invalid message header framing";
 
     /**
+     * 554 Message with more Received headers than a mail loop is assumed at.
+     */
+    public static final String TOO_MANY_HOPS_554 = "554 5.4.6 Too many hops, mail loop suspected [%s]";
+
+    /**
      * 554 Lone dot line next to a bare CR or LF, which lenient servers take as the end of DATA.
      */
     public static final String BARE_LINE_ENDING_DOT_554 = "554 5.6.0 Bare CR or LF next to a lone dot line";

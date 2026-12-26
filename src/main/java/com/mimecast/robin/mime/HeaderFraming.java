@@ -9,11 +9,17 @@ import java.util.Objects;
 /**
  * Constant-state validation of raw header line endings and controls, without rewriting bytes.
  * Validation stops at the first empty LF or CRLF line; body bytes are opaque.
+ * The Received headers are counted on the way, for a mail loop to be noticed.
  */
 public final class HeaderFraming {
+    private static final String RECEIVED = "received";
+
     private boolean pendingCr;
     private boolean lineHasData;
     private boolean complete;
+    // How many characters of a Received name the line has so far, or -1 once it is another line.
+    private int nameMatched;
+    private int receivedHeaders;
     private InvalidHeaderException failure;
 
     /**
@@ -56,12 +62,33 @@ public final class HeaderFraming {
         if (value == '\n') {
             if (!lineHasData) complete = true;
             lineHasData = false;
+            nameMatched = 0;
         } else {
             if ((value < 0x20 && value != '\t') || value == 0x7f) {
                 throw fail("Prohibited control byte in message headers");
             }
             lineHasData = true;
+            if (nameMatched >= 0) matchReceived(value);
         }
+    }
+
+    private void matchReceived(int value) {
+        if (nameMatched < RECEIVED.length()) {
+            nameMatched = Character.toLowerCase(value) == RECEIVED.charAt(nameMatched) ? nameMatched + 1 : -1;
+        } else if (value != ' ' && value != '\t') {
+            // Spaces before the colon are obsolete syntax that is still to be read (RFC 5322 4.5).
+            if (value == ':') receivedHeaders++;
+            nameMatched = -1;
+        }
+    }
+
+    /**
+     * Gets how many Received headers the message has so far, which is how many servers it went through.
+     *
+     * @return Number of headers.
+     */
+    public int getReceivedHeaders() {
+        return receivedHeaders;
     }
 
     /**

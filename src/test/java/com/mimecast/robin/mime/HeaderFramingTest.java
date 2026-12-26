@@ -51,6 +51,20 @@ class HeaderFramingTest {
     }
 
     @Test
+    void onlyReceivedHeadersAreCountedAtAnyChunkBoundary() throws Exception {
+        byte[] raw = ("Received: from a\r\n\tby b; Received: c\r\nRECEIVED:from d\nreceived \t: from e\r\n"
+                + "X-Received: f\r\nReceived-SPF: pass\r\nReceive: g\r\nReceived\r\n Received: h\r\n\r\nReceived: body\r\n")
+                .getBytes(StandardCharsets.US_ASCII);
+        for (int cut = 0; cut <= raw.length; cut++) {
+            HeaderFraming framing = new HeaderFraming();
+            framing.accept(raw, 0, cut);
+            framing.accept(raw, cut, raw.length - cut);
+            framing.finish();
+            assertEquals(3, framing.getReceivedHeaders());
+        }
+    }
+
+    @Test
     void incompleteChunkIsNotAnIncompleteMessageAndCloseIsNotAnEndMarker() throws Exception {
         HeaderFraming framing = new HeaderFraming();
         try (var first = framing.receivingStream(new ByteArrayOutputStream())) {
