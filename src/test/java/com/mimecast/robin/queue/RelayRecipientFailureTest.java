@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
@@ -79,6 +80,34 @@ class RelayRecipientFailureTest {
 
     private String report(RelaySession bounce) throws Exception {
         return new String(bounce.getSession().getEnvelopes().getFirst().readMessageBytes(), StandardCharsets.UTF_8);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // The delivery's protocol, what the server was sent and answered, what becomes of the message.
+            "mx, SMTP, 554 5.7.1 No service here, RESCHEDULE", "mx, EHLO, 550 5.7.1 Go away, RESCHEDULE",
+            "mx, STARTTLS, 502 5.5.1 Unrecognized command, RESCHEDULE", "mx, SHLO, 554 5.7.0 Go away, RESCHEDULE",
+            "esmtp, SMTP, 554 5.7.1 No service here, RESCHEDULE", "esmtp, AUTH, 535 5.7.8 Bad credentials, RESCHEDULE",
+            "mx, SMTP, 421 4.3.2 Try later, RESCHEDULE", "mx, SMTP, 101 Connection refused, RESCHEDULE",
+            "mx, DNS, 550 5.1.2 Domain accepts no mail, DEAD", "mx, DNS, 451 4.4.3 No reachable MX address, RESCHEDULE",
+            "mx, MAIL, 550 5.7.1 Sender refused, DEAD", "mx, MAIL, 451 4.7.1 Greylisted, RESCHEDULE"
+    })
+    void aServersRefusalBeforeMailOnlyDefersIt(String protocol, String command, String reply, QueueMutationType outcome)
+            throws Exception {
+        var relay = relay(envelope("author@example.com", "user@destination.test")).setProtocol(protocol);
+        var result = process(relay, item -> {
+            var transactions = item.getSession().getSessionTransactionList();
+            if (command.equals("MAIL")) {
+                var envelope = new EnvelopeTransactionList();
+                envelope.addTransaction("MAIL", "MAIL FROM:<author@example.com>", reply, true);
+                transactions.addEnvelope(envelope);
+            } else {
+                transactions.addTransaction(command, reply, true);
+            }
+        });
+        assertEquals(outcome, result.mutation().type());
+        assertEquals(reply, result.mutation().lastError());
+        assertEquals(outcome == QueueMutationType.DEAD ? 1 : 0, result.newItems().size());
     }
 
     @Test

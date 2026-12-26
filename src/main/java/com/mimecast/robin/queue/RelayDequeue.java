@@ -174,8 +174,11 @@ public class RelayDequeue {
         List<RecipientFailure> failures = new ArrayList<>();
         var session = relay.getSession();
         var globalErrors = session.getSessionTransactionList().getErrors();
+        // Only a domain that takes no mail fails for good before MAIL: a server's refusal there, of the
+        // connection, EHLO, STARTTLS or AUTH, is about the server, which another one or a later try may not repeat.
         boolean globalPermanent = !globalErrors.isEmpty()
-                && globalErrors.stream().allMatch(error -> error.getResponseCode().startsWith("5"));
+                && globalErrors.stream().allMatch(error -> error.getCommand().equalsIgnoreCase("DNS")
+                && error.getResponseCode().startsWith("5"));
         var transactions = session.getSessionTransactionList().getEnvelopes();
         for (int i = 0; i < session.getEnvelopes().size(); i++) {
             var envelope = session.getEnvelopes().get(i);
@@ -628,16 +631,8 @@ public class RelayDequeue {
         return bounces;
     }
 
-    RelaySession createBounceSession(RelaySession originalSession, String recipient) {
-        return persistBounce(new BounceMessageGenerator(originalSession, recipient));
-    }
-
     RelaySession createBounceSession(RelaySession originalSession, MessageEnvelope envelope, List<String> recipients) {
-        return persistBounce(new BounceMessageGenerator(originalSession, envelope, recipients));
-    }
-
-    private RelaySession persistBounce(BounceMessageGenerator bounce) {
-        RelaySession bounceSession = bounce.toRelaySession();
+        RelaySession bounceSession = new BounceMessageGenerator(originalSession, envelope, recipients).toRelaySession();
         if (bounceSession == null) {
             return null;
         }
@@ -646,37 +641,6 @@ public class RelayDequeue {
             throw new IllegalStateException("Failed to persist delivery status notification before enqueue");
         }
         return bounceSession;
-    }
-
-    /**
-     * Checks if all errors are permanent 5xx SMTP failures (ESMTP protocol only).
-     * When true, the item should be marked dead without retry.
-     *
-     * @param relaySession The relay session to check.
-     * @return True if all failures are permanent 5xx.
-     */
-    boolean hasPermanentFailuresOnly(RelaySession relaySession) {
-        if (!"esmtp".equalsIgnoreCase(relaySession.getProtocol())
-                && !"mx".equalsIgnoreCase(relaySession.getProtocol())) {
-            return false;
-        }
-        boolean hasErrors = false;
-        for (Transaction error : relaySession.getSession().getSessionTransactionList().getErrors()) {
-            hasErrors = true;
-            if (!error.getResponseCode().startsWith("5")) {
-                return false;
-            }
-        }
-        for (EnvelopeTransactionList txList :
-                relaySession.getSession().getSessionTransactionList().getEnvelopes()) {
-            for (Transaction error : txList.getErrors()) {
-                hasErrors = true;
-                if (!error.getResponseCode().startsWith("5")) {
-                    return false;
-                }
-            }
-        }
-        return hasErrors;
     }
 
     private void logSessionInfo(RelaySession relaySession) {

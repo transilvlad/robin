@@ -35,7 +35,12 @@ Within SMTP/MX and LMTP queue attempts, permanent 5xx recipients leave retry sta
 their persisted DSN enqueue in the same queue mutation batch. Confirmed deliveries
 are removed separately; temporary 4xx and unconfirmed DATA recipients retain the
 original retry content. Explicitly disabled notifications and null reverse paths
-still suppress DSNs. If preparing any notification fails, already-prepared
+still suppress DSNs. A server that refuses the session before MAIL, by a 5xx greeting or a 5xx reply to
+EHLO, STARTTLS or AUTH, refuses itself, not the message: the next MX host is tried and,
+with none left, the message is deferred like after a connection error, and only bounces
+once its retries or age run out. A 5xx reply to MAIL, RCPT or DATA is
+final and no other host is tried, and so is a domain that does not exist or accepts no mail
+(null MX). If preparing any notification fails, already-prepared
 notification files are cleaned and no queue mutation is returned.
 When delivery of an item has ended, by permanent failures, retries or age, but
 a notification cannot be prepared, as when the store cannot be written, the
@@ -166,7 +171,9 @@ began is treated as hung: its claim is no longer extended, so once it expires
 another worker can deliver the item. An SMTP or MX delivery's connection is
 closed then, and its attempt fails with `101 Delivery time limit reached`, so a
 server that answers a byte at a time, or stops reading the message, does not
-hold the worker either; no further MX is tried. If it was trying a destination that does
+hold the worker either; no further MX is tried. A server that takes none of the
+message for as long as the connection's read timeout has its connection closed
+before that, and the attempt fails. If it was trying a destination that does
 not answer, it is treated as failed, and the next attempt to that destination
 tries it instead of being suspended. A delivery still waiting that long for a
 free worker, as when the workers hang, is not started, and its claim is left to

@@ -10,10 +10,18 @@ import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.smtp.transaction.EnvelopeTransactionList;
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -75,6 +83,97 @@ class MXDeliveryTest {
         assertEquals(1, attempts.get());
         assertEquals(1, queued.getSessionTransactionList().getEnvelopes().size());
         assertEquals(List.of("destination.invalid"), queued.getMx());
+    }
+
+    @Test
+    void aHostThatRefusesTheTlsItsPolicyRequiresIsPassedOverForTheNextOne() throws Exception {
+        List<String> commands = new CopyOnWriteArrayList<>();
+        try (ServerSocket listener = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> refuseStartTls(listener, commands));
+            MXResolver resolver = new MXResolver() {
+                @Override
+                public List<SecureMxRecord> resolveDeliveryMx(String domain) {
+                    return List.of(
+                            new SecureMxRecord(new SimpleDnsRecord("mx1.test", 10), SecurityPolicy.mtaSts("mx1.test", "enforce")),
+                            new SecureMxRecord(new SimpleDnsRecord("mx2.test", 20), SecurityPolicy.mtaSts("mx2.test", "enforce")));
+                }
+            };
+            List<String> tried = new ArrayList<>();
+            Session queued = queued();
+
+            new MXDelivery(resolver, mx -> List.of("127.0.0.1"), attempt -> {
+                tried.add(attempt.getSecurityPolicy().getMxHostname());
+                new EmailDelivery(attempt.setPort(listener.getLocalPort())).send();
+            }).deliver(queued);
+
+            assertEquals(List.of("mx1.test", "mx2.test"), tried);
+            assertTrue(commands.stream().noneMatch(command -> command.startsWith("MAIL")), commands.toString());
+            var errors = queued.getSessionTransactionList().getErrors();
+            assertEquals(1, errors.size());
+            assertEquals("451 4.7.4 Security policy MTA_STS requires TLS for mx2.test but STARTTLS was refused: "
+                    + "502 5.5.1 Unrecognized command", errors.getFirst().getResponse());
+        }
+    }
+
+    @Test
+    void aHostThatRefusesBeforeMailIsPassedOverForTheNextOne() throws Exception {
+        List<String> commands = new CopyOnWriteArrayList<>();
+        try (ServerSocket listener = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> refuseStartTls(listener, commands));
+            MXResolver resolver = new MXResolver() {
+                @Override
+                public List<SecureMxRecord> resolveDeliveryMx(String domain) {
+                    return List.of(
+                            new SecureMxRecord(new SimpleDnsRecord("greeting.test", 10), SecurityPolicy.opportunistic("greeting.test")),
+                            new SecureMxRecord(new SimpleDnsRecord("starttls.test", 20), SecurityPolicy.opportunistic("starttls.test")),
+                            new SecureMxRecord(new SimpleDnsRecord("mail.test", 30), SecurityPolicy.opportunistic("mail.test")),
+                            new SecureMxRecord(new SimpleDnsRecord("last.test", 40), SecurityPolicy.opportunistic("last.test")));
+                }
+            };
+            List<String> tried = new ArrayList<>();
+            Session queued = queued();
+
+            new MXDelivery(resolver, mx -> List.of("127.0.0.1"), attempt -> {
+                String host = attempt.getSecurityPolicy().getMxHostname();
+                tried.add(host);
+                switch (host) {
+                    case "greeting.test" -> attempt.getSessionTransactionList().addTransaction("SMTP", "554 5.7.1 No", true);
+                    case "starttls.test" -> new EmailDelivery(attempt.setPort(listener.getLocalPort())).send();
+                    default -> {
+                        EnvelopeTransactionList envelope = new EnvelopeTransactionList();
+                        envelope.addTransaction("MAIL", "550 5.7.1 Sender refused", true);
+                        attempt.getSessionTransactionList().addEnvelope(envelope);
+                    }
+                }
+            }).deliver(queued);
+
+            assertEquals(List.of("greeting.test", "starttls.test", "mail.test"), tried, "A refusal of MAIL is final");
+            assertTrue(commands.contains("STARTTLS"), commands.toString());
+            assertTrue(commands.stream().noneMatch(command -> command.startsWith("MAIL")), commands.toString());
+            assertEquals(List.of(), queued.getSessionTransactionList().getErrors());
+            assertEquals(1, queued.getSessionTransactionList().getEnvelopes().size());
+        }
+    }
+
+    private static void refuseStartTls(ServerSocket listener, List<String> commands) {
+        while (!listener.isClosed()) {
+            try (Socket socket = listener.accept();
+                 BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))) {
+                String reply = "220 mx.test ESMTP";
+                do {
+                    socket.getOutputStream().write((reply + "\r\n").getBytes(StandardCharsets.UTF_8));
+                    String command = in.readLine();
+                    if (command == null) {
+                        break;
+                    }
+                    commands.add(command);
+                    reply = command.startsWith("EHLO") ? "250-mx.test\r\n250 STARTTLS"
+                            : command.equals("STARTTLS") ? "502 5.5.1 Unrecognized command" : "250 2.0.0 OK";
+                } while (true);
+            } catch (IOException e) {
+                // Closed, or the client left.
+            }
+        }
     }
 
     @Test

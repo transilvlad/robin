@@ -4,6 +4,8 @@ import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
 import java.io.IOException;
@@ -31,6 +33,17 @@ class ClientEhloTest {
         assertTrue(process);
         assertTrue(connection.getSession().getSessionTransactionList().getLast("EHLO").getPayload().startsWith("EHLO "));
 
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SIZE unlimited", "SIZE 99999999999999999999", "SIZE 1 2"})
+    void aMalformedSizeIsIgnored(String size) throws IOException {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder("250-smtp.example.com\r\n250-" + size + "\r\n250 STARTTLS\r\n"));
+
+        assertTrue(new ClientEhlo().process(connection));
+
+        assertEquals(-1L, connection.getSession().getEhloSize());
+        assertTrue(connection.getSession().isEhloTls(), "What follows is still read");
     }
 
     @Test

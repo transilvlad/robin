@@ -14,7 +14,7 @@ class BounceMessageGeneratorTest {
     @Test
     void failureNotificationTargetsOriginalReversePathAndUsesNullSender() throws Exception {
         RelaySession original = original("sender@example.test");
-        RelaySession bounce = new BounceMessageGenerator(original, "missing@destination.test").toRelaySession();
+        RelaySession bounce = generator(original).toRelaySession();
 
         assertNotNull(bounce);
         assertEquals("mx", bounce.getProtocol());
@@ -33,15 +33,15 @@ class BounceMessageGeneratorTest {
 
     @Test
     void nullReversePathSuppressesBounceOnBounce() {
-        assertNull(new BounceMessageGenerator(original(""), "missing@destination.test").toRelaySession());
-        assertNull(new BounceMessageGenerator(original("<>"), "missing@destination.test").toRelaySession());
-        assertNull(new BounceMessageGenerator(original(null), "missing@destination.test").toRelaySession());
+        assertNull(generator(original("")).toRelaySession());
+        assertNull(generator(original("<>")).toRelaySession());
+        assertNull(generator(original(null)).toRelaySession());
     }
 
     @Test
     void unroutableReversePathSuppressesNotificationInsteadOfFailing() {
-        assertNull(new BounceMessageGenerator(original("postmaster"), "missing@destination.test").toRelaySession());
-        assertNull(new BounceMessageGenerator(original("sender@"), "missing@destination.test").toRelaySession());
+        assertNull(generator(original("postmaster")).toRelaySession());
+        assertNull(generator(original("sender@")).toRelaySession());
     }
 
     @Test
@@ -61,7 +61,7 @@ class BounceMessageGeneratorTest {
                 "Message-ID:\r\n <abc123@example.test>\r\nSubject: Quarterly report\r\n\r\nSecret body\r\n")
                 .getBytes(StandardCharsets.US_ASCII));
 
-        String message = new String(new BounceMessageGenerator(original, "missing@destination.test")
+        String message = new String(generator(original)
                 .toRelaySession().getSession().getEnvelopes().getFirst().readMessageBytes(), StandardCharsets.UTF_8);
 
         assertTrue(message.contains("In-Reply-To: <abc123@example.test>"), message);
@@ -73,7 +73,7 @@ class BounceMessageGeneratorTest {
 
     @Test
     void notificationWithoutAReadableOriginalHasNoReferences() throws Exception {
-        String message = new String(new BounceMessageGenerator(original("sender@example.test"), "missing@destination.test")
+        String message = new String(generator(original("sender@example.test"))
                 .toRelaySession().getSession().getEnvelopes().getFirst().readMessageBytes(), StandardCharsets.UTF_8);
 
         assertFalse(message.contains("In-Reply-To:"), message);
@@ -89,10 +89,14 @@ class BounceMessageGeneratorTest {
                 line.repeat(BounceMessageGenerator.MAX_ORIGINAL_HEADER_BYTES / line.length() + 10)
                         .getBytes(StandardCharsets.US_ASCII));
 
-        byte[] headers = new BounceMessageGenerator(original, "missing@destination.test").originalHeaders();
+        byte[] headers = generator(original).originalHeaders();
 
         assertTrue(headers.length <= BounceMessageGenerator.MAX_ORIGINAL_HEADER_BYTES + 2);
         assertTrue(new String(headers, StandardCharsets.US_ASCII).endsWith("x\r\n\r\n"));
+    }
+
+    private static BounceMessageGenerator generator(RelaySession original) {
+        return new BounceMessageGenerator(original, original.getSession().getEnvelopes().getFirst(), "missing@destination.test");
     }
 
     private RelaySession original(String reversePath) {

@@ -17,6 +17,7 @@ import javax.net.ssl.SSLSocket;
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Socket;
@@ -710,9 +711,12 @@ public abstract class SmtpFoundation {
      */
     @SuppressWarnings("java:S3776")
     public void write(byte[] bytes, boolean chunkWrite, int slowBytes, int slowWait) throws IOException {
-        OutputStream outStream = slowBytes >= 1 && slowWait >= 100 ? new SlowOutputStream(out, slowBytes, slowWait) : out;
+        ContentOutputStream content = new ContentOutputStream(out);
+        OutputStream outStream = slowBytes >= 1 && slowWait >= 100 ? new SlowOutputStream(content, slowBytes, slowWait) : content;
 
+        ScheduledFuture<?> watchdog = null;
         try {
+            watchdog = watchContent(content);
             int totalBytes = bytes.length;
 
             // Chunk payload into multiple uneven length writes.
@@ -755,6 +759,56 @@ public abstract class SmtpFoundation {
         } catch (IOException e) {
             log.info("Error writing: {}", e.getMessage());
             throw e;
+        } finally {
+            cancel(watchdog);
+        }
+    }
+
+    /**
+     * Closes the connection if the peer stops taking message content for the socket timeout, as a write
+     * has no timeout. Only a write that waits counts, however long the whole message takes.
+     *
+     * @param content Stream the content is written to.
+     * @return Future to cancel once the content is written, null if the socket has no timeout.
+     * @throws IOException Unable to read the socket timeout.
+     */
+    private ScheduledFuture<?> watchContent(ContentOutputStream content) throws IOException {
+        int timeout = socket != null && !socket.isClosed() ? socket.getSoTimeout() : 0;
+        return timeout > 0 ? closeFrom(System.currentTimeMillis() + timeout, () -> content.isStalled(timeout),
+                () -> "Peer did not take message content within " + timeout + " ms, closing its connection") : null;
+    }
+
+    /**
+     * Writes message content in pieces, keeping since when the one being written waits for the peer.
+     */
+    private static final class ContentOutputStream extends FilterOutputStream {
+        private static final int PIECE = 8192;
+        private volatile long waitingSince;
+
+        private ContentOutputStream(OutputStream out) {
+            super(out);
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            write(new byte[]{(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            for (int written = 0; written < length; written += PIECE) {
+                waitingSince = System.nanoTime() | 1; // Never 0, which is for no write.
+                try {
+                    out.write(bytes, offset + written, Math.min(PIECE, length - written));
+                } finally {
+                    waitingSince = 0;
+                }
+            }
+        }
+
+        private boolean isStalled(long millis) {
+            long since = waitingSince;
+            return since != 0 && System.nanoTime() - since >= TimeUnit.MILLISECONDS.toNanos(millis);
         }
     }
 
@@ -781,30 +835,36 @@ public abstract class SmtpFoundation {
      * @throws IOException Unable to communicate.
      */
     public void stream(LineInputStream inputStream, int slowBytes, int slowWait) throws IOException {
+        ContentOutputStream content = new ContentOutputStream(out);
         OutputStream outStream = slowBytes >= 1 && slowWait >= 100
-                ? new SlowOutputStream(out, slowBytes, slowWait) : new BufferedOutputStream(out);
+                ? new SlowOutputStream(content, slowBytes, slowWait) : new BufferedOutputStream(content);
 
-        byte[] bytes;
-        boolean lineStart = true;
-        boolean bareCr = false;
-        while ((bytes = inputStream.readLine()) != null) {
-            // Dot stuffing (RFC 5321 4.5.2), only at a line start: a bare CR does not end a line.
-            // A lone dot after a bare CR is stuffed as well: a server that ends lines at a bare CR
-            // would take it as the end of the message and read what follows it as commands.
-            if (bytes.length > 0 && bytes[0] == '.' && (lineStart || bareCr && isLoneDot(bytes))) {
-                outStream.write('.');
+        ScheduledFuture<?> watchdog = watchContent(content);
+        try {
+            byte[] bytes;
+            boolean lineStart = true;
+            boolean bareCr = false;
+            while ((bytes = inputStream.readLine()) != null) {
+                // Dot stuffing (RFC 5321 4.5.2), only at a line start: a bare CR does not end a line.
+                // A lone dot after a bare CR is stuffed as well: a server that ends lines at a bare CR
+                // would take it as the end of the message and read what follows it as commands.
+                if (bytes.length > 0 && bytes[0] == '.' && (lineStart || bareCr && isLoneDot(bytes))) {
+                    outStream.write('.');
+                }
+                lineStart = bytes.length > 0 && bytes[bytes.length - 1] == '\n';
+                bareCr = bytes.length > 0 && bytes[bytes.length - 1] == '\r';
+
+                outStream.write(bytes);
+
+                if (logData && log.isTraceEnabled()) {
+                    log.trace(LOG_WRITE, StringUtils.stripEnd(new String(bytes, UTF_8), null));
+                }
             }
-            lineStart = bytes.length > 0 && bytes[bytes.length - 1] == '\n';
-            bareCr = bytes.length > 0 && bytes[bytes.length - 1] == '\r';
-
-            outStream.write(bytes);
-
-            if (logData && log.isTraceEnabled()) {
-                log.trace(LOG_WRITE, StringUtils.stripEnd(new String(bytes, UTF_8), null));
-            }
+            outStream.write("\r\n".getBytes(UTF_8));
+            outStream.flush();
+        } finally {
+            cancel(watchdog);
         }
-        outStream.write("\r\n".getBytes(UTF_8));
-        outStream.flush();
     }
 
     /**

@@ -100,7 +100,12 @@ public class ClientEhlo extends ClientProcessor {
             line = line.replace("250 ", "").replace("250-", "").toLowerCase();
 
             if (line.startsWith("size ")) {
-                connection.getSession().setEhloSize(Long.parseLong(line.replace("size ", "").trim()));
+                String size = line.substring("size ".length()).trim();
+                try {
+                    connection.getSession().setEhloSize(Long.parseLong(size));
+                } catch (NumberFormatException e) {
+                    log.warn("Ignoring the malformed SIZE a server advertised: {}", size);
+                }
             }
 
             if (line.startsWith("auth ")) {

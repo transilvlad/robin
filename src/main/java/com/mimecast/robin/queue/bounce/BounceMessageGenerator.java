@@ -41,17 +41,12 @@ public class BounceMessageGenerator {
     private final MessageEnvelope envelope;
 
     /**
-     * Constructs a new instance of BounceMessageGenerator with given RelaySession instance and recipient.
+     * Constructs a generator of a notification for one recipient of an envelope.
      *
      * @param relaySession RelaySession instance.
-     * @param recipient Recipient email address.
+     * @param envelope     Envelope the recipient was in.
+     * @param recipient    Recipient email address.
      */
-    public BounceMessageGenerator(RelaySession relaySession, String recipient) {
-        this(relaySession, relaySession.getSession().getEnvelopes().stream()
-                .filter(envelope -> envelope.getRcpts() != null && envelope.getRcpts().contains(recipient))
-                .findFirst().orElseGet(() -> relaySession.getSession().getEnvelopes().getLast()), recipient);
-    }
-
     public BounceMessageGenerator(RelaySession relaySession, MessageEnvelope envelope, String recipient) {
         this(relaySession, envelope, List.of(recipient));
     }

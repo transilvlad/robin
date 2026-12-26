@@ -2,11 +2,15 @@ package com.mimecast.robin.smtp.connection;
 
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.SmtpResponses;
+import com.mimecast.robin.smtp.io.LineInputStream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
 import javax.naming.LimitExceededException;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.List;
@@ -242,6 +246,70 @@ class SmtpFoundationTest {
                 }));
                 assertTrue(connection.isClosed());
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void contentThePeerStopsTakingIsCutOffAtTheSocketTimeout(boolean bdat) throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             Socket peer = new Socket()) {
+            peer.setReceiveBufferSize(1024);
+            peer.connect(listener.getLocalSocketAddress());
+            try (Socket accepted = listener.accept()) {
+                accepted.setSendBufferSize(1024);
+                Connection connection = new Connection(accepted);
+                connection.setTimeout(1000);
+
+                assertTimeoutPreemptively(Duration.ofSeconds(20), () -> assertThrows(IOException.class,
+                        () -> writeContent(connection, "x".repeat(998).concat("\r\n").repeat(32 * 1024).getBytes(StandardCharsets.UTF_8), bdat)));
+                assertTrue(connection.isClosed());
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void contentAPeerTakesSlowlyIsNotCutOff(boolean bdat) throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             Socket peer = new Socket()) {
+            peer.setReceiveBufferSize(16 * 1024);
+            peer.connect(listener.getLocalSocketAddress());
+            try (Socket accepted = listener.accept()) {
+                accepted.setSendBufferSize(16 * 1024);
+                Connection connection = new Connection(accepted);
+                connection.setTimeout(2000);
+                byte[] content = "x".repeat(998).concat("\r\n").repeat(1024).getBytes(StandardCharsets.UTF_8);
+
+                // In all it takes the peer longer than the timeout, though never that long for any part.
+                long[] received = {0};
+                Thread reader = Thread.ofVirtual().start(() -> {
+                    byte[] buffer = new byte[32 * 1024];
+                    try {
+                        int read;
+                        while (received[0] < content.length && (read = peer.getInputStream().readNBytes(buffer, 0, buffer.length)) > 0) {
+                            received[0] += read;
+                            Thread.sleep(100);
+                        }
+                    } catch (IOException | InterruptedException e) {
+                        // Asserted below.
+                    }
+                });
+                writeContent(connection, content, bdat);
+                accepted.shutdownOutput();
+                reader.join(20_000);
+
+                assertFalse(connection.isClosed());
+                assertTrue(received[0] >= content.length, "Received " + received[0]);
+            }
+        }
+    }
+
+    private static void writeContent(Connection connection, byte[] content, boolean bdat) throws IOException {
+        if (bdat) {
+            connection.write(content, false, 0, 0);
+        } else {
+            connection.stream(new LineInputStream(new ByteArrayInputStream(content), 8192));
         }
     }
 
