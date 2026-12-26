@@ -37,7 +37,46 @@ with `503 5.5.1 TLS already active` (RFC 3207 4.2).
 For outbound certificate validation, `truststore: ""` uses the JVM's configured
 or default CA roots. A nonempty `truststore` selects that file and must be readable
 with the configured `truststorepassword`. Keep `allowSelfSigned` disabled outside
-isolated testing.
+isolated testing. Both settings also apply to relay, proxy and LMTP servers
+configured with `tls: true`, to HTTPS webhooks and to a Stalwart whose `baseUrl` (`stalwart.json5`) is
+`https://`, whose certificates must name the
+host configured for them. A configuration reload applies both to new connections.
+
+`tls: true` on a server Robin is configured to send mail to (`relay.json5`, a rule of
+`proxy.json5`, `saveLmtp` in `dovecot.json5`) means that mail only goes to it encrypted, by STARTTLS, and to a
+verified certificate. If the server does not offer STARTTLS, refuses it or has another
+certificate, the connection is given up before any credentials or mail are sent, an error in the log
+names the server, and the message is deferred: it stays queued, or its sender is
+told to try again, also when the server refuses STARTTLS with a permanent (5xx) reply.
+Inline LMTP delivery with `failureBehaviour: "bounce"` bounces it, as it does any failed delivery.
+In `relay.json5`, `protocol: "smtp"` greets with HELO, where a server cannot offer
+STARTTLS, so with `inboundEnabled` and `tls: true` it is refused when the configuration
+is loaded: use `esmtp`. Delivery to the MX hosts of a domain is not affected: there
+MTA-STS and DANE decide. If either requires TLS for a host and TLS with it fails, the next host is
+tried, and with none left the message stays queued for a retry. If neither does, a host that does not offer
+STARTTLS gets the mail in clear text, and one that offers it but refuses it, or fails to negotiate it, is
+passed over the same way.
+
+> **Upgrading with `tls: true`:** earlier versions did not check the name in the
+> certificate, sent mail in clear text when STARTTLS was not offered, and never used TLS for
+> LMTP. Mail to a server that does not pass is now deferred. Before upgrading, check that each such
+> server offers STARTTLS and that its certificate
+> names the configured host. A server configured by IP address needs that address in its
+> certificate (as an IP subject alternative name), or a host name in the configuration instead.
+> For a private certificate authority, set `truststore` to a store
+> with its certificate; that store replaces the JVM's roots, so it also needs the
+> public ones Robin uses. `allowSelfSigned: true` accepts any certificate, for
+> every one of these connections, and is for isolated testing only. Mail queued for a relay
+> before the upgrade keeps the earlier behaviour when STARTTLS is not offered. So does mail that a
+> node of an earlier version sharing the queue database tries and queues again during a rolling
+> upgrade, as it drops the requirement: upgrade every node before you rely on it.
+> Robin also no longer starts with `inboundEnabled`, `tls: true` and `protocol: "smtp"` in `relay.json5`,
+> which sent the mail in clear text.
+
+> **Upgrading with Stalwart over `https://`:** earlier versions checked its certificate against the JVM's
+> CA roots, whatever `truststore` was set to. Before upgrading, check that the `truststore` can be read and holds the
+> authority of Stalwart's certificate, or is `""` for the JVM's roots. Otherwise nothing is sent to Stalwart, and
+> the mail for it is queued for a retry, or bounced with `inline: true` and `failureBehaviour: "bounce"`.
 
 MAIL FROM Validation
 --------------------
@@ -86,6 +125,11 @@ Robin then stops writing and reads and drops what the client still sends, for
 up to 5 seconds and 1 MB, so the client gets the reply rather than a reset
 connection; nothing read after the reply is taken as a command. A client past
 a read deadline gets `421` and is disconnected without waiting.
+
+A message with more than `receivedHeadersLimit` `Received` headers (100 by
+default) has most likely been going round between servers, so it is refused with
+`554 5.4.6` once it is read, and the session goes on. The sending server then
+notifies the sender instead of sending it on another round (RFC 5321 6.3).
 
 Lines are read with fixed bounds, line ending included:
 
@@ -230,11 +274,15 @@ If `cfg/config.json5` is enabled, Robin will sync `*.json5` files in the configu
 - Only `*.json5` files are synced; non-JSON files (for example, `log4j2.xml`) are not managed by the store.
 - Critical files (`server.json5`, `properties.json5`, `client.json5`) are protected from being overwritten by empty (`{}` / `[]`) or invalid payloads.
 - The store supports per-instance overrides using `serverId`. Base configuration is read from `server_id = "default"`, and an optional override from `server_id = <serverId>` is merged on top. An empty or missing `serverId` takes the `ROBIN_NODE_ID` environment variable, or `robin1` when that is not set either; `ROBIN_NODE_ID` also names the node in a shared queue.
-    - Overrides only replace keys that already exist in the base configuration. Unknown keys in the override are ignored, and logged as a warning naming the server, file and keys.
+    - Overrides only replace keys that already exist in the base configuration. Unknown keys in the override are ignored, and logged as a warning naming the server, file and keys. The sync status lists them under `ignoredOverrides`, by file (`{"queue.json5": ["nodeId", "retry.maxAgeSeconds"]}`; `*` for an override that is a list where the base is an object, or the reverse), and names files not used in `skippedFiles`. `POST /config/reload` returns that status as `sync`.
 - Each successful sync is recorded in `.robin-config-sync.json` in the configuration directory, with the `jdbcUrl`, `tableName` and `serverId` it came from. A sync whose record cannot be written, as on a full disk, still succeeds, with a warning in the log.
 - With `required: true`, Robin never starts on files that did not come from the store. If the sync fails, it starts from the files of the last sync recorded for the same store, so a node restarted while the database is down runs the configuration it had before. With no such record, for example on its first start, it does not start.
     - The status then shows `lastError`, and `lastSuccessEpochMillis` gives the time of the sync the node started from.
 - A store that does not answer fails the sync rather than hold startup or a reload: a sync waits up to 5 seconds for a connection and 30 seconds for each statement.
+
+- A reload syncs first. If the configuration is then refused, or the sync fails, the files it replaced are put back, so the next start does not read them while the store is down. The status then shows why in `lastError`. The store keeps what was saved in it: correct it there, as the next sync reads it again.
+- A start does the same: if the configuration of the store is refused, Robin logs an error, puts back the files of the sync before and starts with them, with the reason in `lastError`. If there was no sync before, as on a first start, it does not start, and the log says so.
+- Until a synced configuration is accepted, the files it replaced are kept in `.robin-config-sync-previous.json` in the configuration directory. If Robin ends before that, the next start puts them back first. Like the files themselves, it may hold secrets.
 
 You can inspect the last sync attempt via:
 
@@ -311,6 +359,10 @@ Example `server.json5` (core listeners & feature flags):
 
         // Maximum number of envelopes (emails) allowed per connection (default: 100).
         envelopeLimit: 100,
+
+        // Maximum number of Received headers a message may arrive with (default: 100, 0 for no limit).
+        // A message with more is refused as caught in a mail loop.
+        receivedHeadersLimit: 100,
 
         // Skip additional MAIL FROM validation (default: false); parsing is still enforced.
         skipFromValidation: false,
@@ -489,6 +541,9 @@ Below are concise examples for each auxiliary config file.
 
       // Enable local mailbox storage.
       // If enabled, emails are copied to recipient-specific mailbox folders.
+      // If one of the copies cannot be written, none is kept and the sender is asked to try again (451).
+      // A recipient no folder can be named after is refused at RCPT (550): one without a domain, as a bare
+      // postmaster, or with a part that is no file name. Use postmaster@ your domain instead.
       localMailbox: false,
 
       // Disable rename by magic header feature.
@@ -605,7 +660,7 @@ Below are concise examples for each auxiliary config file.
       // Protocol (Default: ESMTP - Options: SMTP, LMTP, ESMTP, DOVECOT-LDA).
       protocol: "LMTP",
 
-      // Use secure TLS connection to forward mail.
+      // Only forward mail over verified TLS, by STARTTLS. Without it the mail is deferred. Not with protocol "SMTP".
       tls: false,
 
       // Bounce email if relay fails.
@@ -867,7 +922,7 @@ client: write `192.168.1.1`, `10.0.0.0/24` and `2001:db8::1`, not
           hosts: ["relay.example.com", "backup-relay.example.com"],
           port: 25,
           protocol: "esmtp",  // smtp, esmtp, or lmtp
-          tls: false,
+          tls: false,  // Only send over verified TLS, by STARTTLS
 
           // Direction filtering (optional, default: both)
           direction: "both",  // both, inbound, or outbound
@@ -1036,7 +1091,7 @@ Example dovecot.json5 configuration:
     enabled: true,
     servers: ["127.0.0.1"],
     port: 24,
-    tls: false
+    tls: false // Only deliver over verified TLS, by STARTTLS.
   },
   saveLda: {
     enabled: false,

@@ -29,7 +29,7 @@ class ConfigStoreOverrideTest {
         List<String> warnings = new ArrayList<>();
         JsonElement merged = warningsLogged(warnings, () -> ConfigStoreSyncManager.applyOverride("robin2", "queue.json5",
                 json("{nodeId: '', workerThreads: 8, retry: {totalRetries: 168, firstWaitMinutes: 5}}"),
-                json("{nodeId: 'mta-2', retry: {firstWaitMinutes: 1}}")));
+                json("{nodeId: 'mta-2', retry: {firstWaitMinutes: 1}}"), new ArrayList<>()));
 
         assertEquals(json("{nodeId: 'mta-2', workerThreads: 8, retry: {totalRetries: 168, firstWaitMinutes: 1}}"), merged);
         assertTrue(warnings.isEmpty(), warnings.toString());
@@ -38,10 +38,12 @@ class ConfigStoreOverrideTest {
     @Test
     void anOverrideKeyTheBaseLacksIsIgnoredWithAWarning() {
         List<String> warnings = new ArrayList<>();
+        List<String> ignored = new ArrayList<>();
         JsonElement merged = warningsLogged(warnings, () -> ConfigStoreSyncManager.applyOverride("robin2", "queue.json5",
                 json("{workerThreads: 8, retry: {totalRetries: 168}}"),
-                json("{nodeId: 'mta-2', workerThreads: 4, retry: {maxAgeSeconds: 60}}")));
+                json("{nodeId: 'mta-2', workerThreads: 4, retry: {maxAgeSeconds: 60}}"), ignored));
 
+        assertEquals(List.of("nodeId", "retry.maxAgeSeconds"), ignored);
         assertEquals(json("{workerThreads: 4, retry: {totalRetries: 168}}"), merged);
         assertEquals(1, warnings.size(), warnings.toString());
         assertTrue(warnings.getFirst().contains("serverId=robin2, file=queue.json5, keys=nodeId, retry.maxAgeSeconds"),

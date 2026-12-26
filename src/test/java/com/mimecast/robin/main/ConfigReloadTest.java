@@ -5,6 +5,7 @@ import com.mimecast.robin.config.ConfigSourceFingerprint;
 import com.mimecast.robin.config.store.ConfigStoreSyncManager;
 import com.mimecast.robin.smtp.connection.LogCapture;
 import com.mimecast.robin.smtp.security.BlocklistMatcher;
+import com.mimecast.robin.smtp.security.DefaultTLSSocket;
 import com.mimecast.robin.smtp.security.WhitelistMatcher;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +16,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import javax.net.ssl.SSLContext;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -60,6 +62,21 @@ class ConfigReloadTest {
         assertEquals(ConfigSourceFingerprint.sha256(source), ((Map<?, ?>) sources.get("server.json5")).get("sha256"));
         assertNotNull(sources.get("rspamd.json5"));
         assertFalse(response.toString().contains("hostname"));
+    }
+
+    @Test
+    void aReloadThatStopsAllowingSelfSignedCertificatesAppliesToNewConnections() throws Exception {
+        Files.writeString(directory.resolve("server.json5"), "{allowSelfSigned:true}");
+        Config.triggerReload();
+        SSLContext permissive = DefaultTLSSocket.getClientContext();
+        assertSame(permissive, DefaultTLSSocket.getClientContext());
+
+        Files.writeString(directory.resolve("server.json5"), "{allowSelfSigned:false,truststore:''}");
+        Config.triggerReload();
+
+        assertNotSame(permissive, DefaultTLSSocket.getClientContext());
+        Config.initServer(directory.resolve("server.json5").toString());
+        assertNotSame(permissive, DefaultTLSSocket.getClientContext());
     }
 
     @Test

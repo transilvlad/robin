@@ -46,7 +46,7 @@ public class ConfigStoreSyncIntegrationTest {
         System.setProperty("secrets.file", secrets.toString());
         try {
             ConfigStoreSyncManager.setConfigDir(dir.toString());
-            ConfigStoreSyncManager.syncIfEnabled();
+            sync();
             try (Connection c = DriverManager.getConnection(jdbcUrl, "robin", "robin");
                  Statement st = c.createStatement();
                  var rs = st.executeQuery("SELECT payload_json::text FROM " + table + " WHERE file_name='server.json5'")) {
@@ -98,7 +98,7 @@ public class ConfigStoreSyncIntegrationTest {
         Files.writeString(dir.resolve("client.json5"), "{\"mail\":{\"from\":\"test@example.com\"}}", StandardCharsets.UTF_8);
 
         ConfigStoreSyncManager.setConfigDir(dir.toString());
-        ConfigStoreSyncManager.syncIfEnabled();
+        sync();
         assertTrue(ConfigStoreSyncManager.getStatus().toMap().containsKey("lastSuccessEpochMillis"));
 
         try (Connection c = DriverManager.getConnection(jdbcUrl, "robin", "robin")) {
@@ -107,7 +107,7 @@ public class ConfigStoreSyncIntegrationTest {
             }
         }
 
-        ConfigStoreSyncManager.syncIfEnabled();
+        sync();
 
         JsonElement serverAfterRejected = parseJsonLenient(Files.readString(dir.resolve("server.json5"), StandardCharsets.UTF_8));
         assertNotNull(serverAfterRejected);
@@ -125,7 +125,7 @@ public class ConfigStoreSyncIntegrationTest {
             }
         }
 
-        ConfigStoreSyncManager.syncIfEnabled();
+        sync();
 
         JsonElement serverAfterApplied = parseJsonLenient(Files.readString(dir.resolve("server.json5"), StandardCharsets.UTF_8));
         assertNotNull(serverAfterApplied);
@@ -155,7 +155,7 @@ public class ConfigStoreSyncIntegrationTest {
         Files.writeString(dir.resolve("server.json5"), "{\"smtpPort\":25}", StandardCharsets.UTF_8);
         try {
             ConfigStoreSyncManager.setConfigDir(dir.toString());
-            ConfigStoreSyncManager.syncIfEnabled();
+            sync();
             long synced = (long) ConfigStoreSyncManager.getStatus().toMap().get("lastSuccessEpochMillis");
             assertTrue(synced > 0);
             try (Connection c = DriverManager.getConnection(jdbcUrl, "robin", "robin");
@@ -165,7 +165,7 @@ public class ConfigStoreSyncIntegrationTest {
 
             // The store refuses the node, as it would while down: it starts from the last synchronized files.
             Files.writeString(dir.resolve("config.json5"), bootstrap.formatted(jdbcUrl, "wrong-password", table));
-            assertDoesNotThrow(ConfigStoreSyncManager::syncIfEnabled);
+            assertDoesNotThrow(ConfigStoreSyncIntegrationTest::sync);
             assertNotNull(ConfigStoreSyncManager.getStatus().toMap().get("lastError"));
             assertEquals(synced, ConfigStoreSyncManager.getStatus().toMap().get("lastSuccessEpochMillis"));
             assertEquals(25, parseJsonLenient(Files.readString(dir.resolve("server.json5"), StandardCharsets.UTF_8))
@@ -173,7 +173,7 @@ public class ConfigStoreSyncIntegrationTest {
 
             // Back up, it synchronizes the changes made meanwhile.
             Files.writeString(dir.resolve("config.json5"), bootstrap.formatted(jdbcUrl, "robin", table));
-            ConfigStoreSyncManager.syncIfEnabled();
+            sync();
             assertNull(ConfigStoreSyncManager.getStatus().toMap().get("lastError"));
             assertEquals(2525, parseJsonLenient(Files.readString(dir.resolve("server.json5"), StandardCharsets.UTF_8))
                     .getAsJsonObject().get("smtpPort").getAsInt());
@@ -182,20 +182,20 @@ public class ConfigStoreSyncIntegrationTest {
             Path record = dir.resolve(".robin-config-sync.json");
             Files.delete(record);
             Files.createDirectories(record.resolve("blocked"));
-            assertDoesNotThrow(ConfigStoreSyncManager::syncIfEnabled);
+            assertDoesNotThrow(ConfigStoreSyncIntegrationTest::sync);
             assertNull(ConfigStoreSyncManager.getStatus().toMap().get("lastError"));
             Files.delete(record.resolve("blocked"));
             Files.delete(record);
-            ConfigStoreSyncManager.syncIfEnabled();
+            sync();
 
             // A synchronization that fails while writing files leaves none to start from.
             Files.delete(dir.resolve("server.json5"));
             Files.createDirectories(dir.resolve("server.json5").resolve("blocked"));
-            assertThrows(IllegalStateException.class, ConfigStoreSyncManager::syncIfEnabled);
+            assertThrows(IllegalStateException.class, ConfigStoreSyncIntegrationTest::sync);
             assertEquals(0L, ConfigStoreSyncManager.getStatus().toMap().get("lastSuccessEpochMillis"));
         } finally {
             ConfigStoreSyncManager.setConfigDir(null);
-            ConfigStoreSyncManager.syncIfEnabled();
+            sync();
             try (Connection c = DriverManager.getConnection(jdbcUrl, "robin", "robin");
                  Statement st = c.createStatement()) {
                 st.execute("DROP TABLE IF EXISTS " + table);
@@ -217,5 +217,10 @@ public class ConfigStoreSyncIntegrationTest {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private static void sync() {
+        ConfigStoreSyncManager.syncAndStart(() -> {
+        });
     }
 }

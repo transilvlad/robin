@@ -174,7 +174,10 @@ Endpoints
 reload scheduling is disabled. A successful response has `status: "success"`,
 `applied: true`, and `scope: "configuration-snapshot"`. Invalid files or a failed
 configuration-store sync return HTTP 500 with `applied: false`; the prior
-in-memory snapshot is retained.
+in-memory snapshot is retained, and the files the sync replaced are put back.
+`sync.ignoredOverrides` maps each file to the keys of this server's override that
+were ignored because the base configuration does not have them, and
+`sync.skippedFiles` names the files that were not used, with the reason.
 
 Reload parses the root configuration and present external configuration files
 before publishing. It does not reconstruct existing listeners, SQL authentication,

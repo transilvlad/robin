@@ -5,6 +5,7 @@ import com.mimecast.robin.config.Properties;
 import com.mimecast.robin.config.client.ClientConfig;
 import com.mimecast.robin.config.server.ServerConfig;
 import com.mimecast.robin.config.store.ConfigStoreSyncManager;
+import com.mimecast.robin.smtp.security.DefaultTLSSocket;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -170,20 +171,16 @@ public class Config {
         serverPath = path;
         ServerConfig initialServer = new ServerConfig(path);
         initialServer.validate();
-        server = initialServer;
-        snapshotLoadedAtEpochMillis = System.currentTimeMillis();
+        apply(initialServer);
         restartRequired = false;
         if (!scheduledFutures.containsKey("server")) {
             BasicConfig serverAutoReload = properties.getServerAutoReload();
             if (serverAutoReload.getBooleanProperty("enabled")) {
                 ScheduledFuture<?> future = scheduler.scheduleAtFixedRate(() -> {
                             try {
-                                ServerConfig nextServer = new ServerConfig(path);
-                                nextServer.loadExternalConfigurations();
-                                nextServer.validate();
+                                ServerConfig nextServer = loadServer(path);
                                 synchronized (Config.class) {
-                                    server = nextServer;
-                                    snapshotLoadedAtEpochMillis = System.currentTimeMillis();
+                                    apply(nextServer);
                                     restartRequired = true;
                                 }
                                 log.debug("Reloaded server file: {}", path);
@@ -201,6 +198,27 @@ public class Config {
                         serverAutoReload.getLongProperty("intervalSeconds", 300L));
             }
         }
+    }
+
+    private static void apply(ServerConfig nextServer) {
+        server = nextServer;
+        snapshotLoadedAtEpochMillis = System.currentTimeMillis();
+        // Outbound TLS connections made from now on use the new truststore and allowSelfSigned.
+        DefaultTLSSocket.resetClientContext();
+    }
+
+    /**
+     * Loads the server configuration with every external file and checks it, without using it yet.
+     *
+     * @param path File path.
+     * @return ServerConfig.
+     * @throws IOException Unable to read file.
+     */
+    public static ServerConfig loadServer(String path) throws IOException {
+        ServerConfig loaded = new ServerConfig(path);
+        loaded.loadExternalConfigurations();
+        loaded.validate();
+        return loaded;
     }
 
     /**
@@ -226,30 +244,28 @@ public class Config {
      * Triggers an immediate reload of configuration.
      * Scheduling controls automatic reload only; manual reload always parses the
      * configured files. Existing listeners and service pools still require restart.
+     * Files the configuration store replaced are put back if they cannot be used.
      */
     public static synchronized Map<String, Object> triggerReload() {
+        ConfigStoreSyncManager.syncAndReload(Config::reload);
+        Map<String, Object> result = new LinkedHashMap<>(getReloadStatus());
+        result.put("status", "success");
+        result.put("applied", true);
+        result.put("reloaded", List.of("properties", "server"));
+        result.put("failed", List.of());
+        return result;
+    }
+
+    private static void reload() {
         try {
-            ConfigStoreSyncManager.syncIfEnabled();
-            if (ConfigStoreSyncManager.getStatus().toMap().containsKey("lastError")) {
-                throw new IllegalStateException("Configuration store synchronization failed");
-            }
             if (propertiesPath == null || serverPath == null) {
                 throw new IllegalStateException("Configuration paths are not initialized");
             }
             Properties nextProperties = loadProperties(propertiesPath);
-            ServerConfig nextServer = new ServerConfig(serverPath);
-            nextServer.loadExternalConfigurations();
-            nextServer.validate();
+            ServerConfig nextServer = loadServer(serverPath);
             properties = nextProperties;
-            server = nextServer;
-            snapshotLoadedAtEpochMillis = System.currentTimeMillis();
+            apply(nextServer);
             restartRequired = true;
-            Map<String, Object> result = new LinkedHashMap<>(getReloadStatus());
-            result.put("status", "success");
-            result.put("applied", true);
-            result.put("reloaded", List.of("properties", "server"));
-            result.put("failed", List.of());
-            return result;
         } catch (IOException | IllegalArgumentException e) {
             throw new IllegalStateException("Configuration could not be loaded; prior snapshot retained", e);
         }

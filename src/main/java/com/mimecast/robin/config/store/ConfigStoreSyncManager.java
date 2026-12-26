@@ -30,8 +30,12 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -68,6 +72,9 @@ import java.util.regex.Pattern;
  * When a required synchronization fails, Robin starts from the files of the last one recorded for
  * the same store, so a node restarted while the database is down runs the configuration of the
  * nodes still running. Without that record it refuses to start.
+ *
+ * <p>The files a synchronization replaces are kept in {@code .robin-config-sync-previous.json} until the new
+ * configuration is loaded and checked. One that is refused, or was never checked as Robin ended before, is undone.
  */
 public final class ConfigStoreSyncManager {
     private static final Logger log = LogManager.getLogger(ConfigStoreSyncManager.class);
@@ -79,6 +86,8 @@ public final class ConfigStoreSyncManager {
     private static final String DEFAULT_SERVER_ID = "default";
 
     private static final String SYNC_RECORD = ".robin-config-sync.json";
+
+    private static final String PREVIOUS_FILES = ".robin-config-sync-previous.json";
 
     // How long a synchronization waits for a store connection, and for the store to answer a statement.
     private static final long CONNECTION_TIMEOUT_MILLIS = 5000L;
@@ -116,15 +125,171 @@ public final class ConfigStoreSyncManager {
     }
 
     /**
-     * Runs a single synchronization pass if the feature is enabled in {@code config.json5}.
-     *
-     * <p>Failures are recorded in {@link #getStatus()} and the caller can decide whether to fail-open.
+     * Loads the configuration files, throwing when they cannot be used.
      */
-    public static synchronized void syncIfEnabled() {
+    @FunctionalInterface
+    public interface Loader<E extends Exception> {
+        void load() throws E;
+    }
+
+    /**
+     * Synchronizes and loads the files when Robin starts, if the store is enabled in {@code config.json5}. If those
+     * of the store are refused, the files of the synchronization before are put back and loaded instead, with the
+     * refusal in the status. A failed synchronization is in the status too, and only fails the start if it is required.
+     *
+     * @param loader Loads and checks the files.
+     * @throws E If the files are refused and there are none of an earlier synchronization.
+     */
+    public static synchronized <E extends Exception> void syncAndStart(Loader<E> loader) throws E {
+        sync();
+        try {
+            loader.load();
+        } catch (Exception e) {
+            if (!isPending()) {
+                throw e; // The store changed no file, so there is nothing to go back to.
+            }
+            long lastSuccessMillis = refuse();
+            if (lastSuccessMillis == 0L) {
+                log.error("The configuration of the store was refused and there is no earlier synchronization to start from: {}",
+                        e.getMessage());
+                throw e;
+            }
+            log.error("The configuration of the store was refused; starting with the one synchronized at {}: {}",
+                    Instant.ofEpochMilli(lastSuccessMillis), e.getMessage());
+            loader.load();
+        }
+        if (status.lastError() == null) {
+            accept(); // After a failure, previous files still kept are those that could not be put back.
+        }
+    }
+
+    /**
+     * Synchronizes and loads the files while Robin runs. If the synchronization fails or the files are refused,
+     * those of the synchronization before are put back, or the next start would read files known to be refused.
+     *
+     * @param loader Loads and checks the files.
+     * @throws E If the files are refused.
+     */
+    public static synchronized <E extends Exception> void syncAndReload(Loader<E> loader) throws E {
+        sync();
+        if (status.lastError() != null) {
+            throw new IllegalStateException("Configuration store synchronization failed");
+        }
+        try {
+            loader.load();
+        } catch (Exception e) {
+            if (isPending()) {
+                refuse();
+            }
+            throw e;
+        }
+        accept();
+    }
+
+    /**
+     * Files as they were before a synchronization whose configuration is not checked yet.
+     *
+     * @param replaced Content by file name, in Base64.
+     * @param added    Files that did not exist.
+     */
+    private record Previous(Map<String, String> replaced, List<String> added) {
+    }
+
+    /**
+     * Checks if the last synchronization replaced files that are not accepted yet.
+     *
+     * @return Boolean.
+     */
+    public static boolean isPending() {
+        return configDir != null && Files.isRegularFile(Path.of(configDir).resolve(PREVIOUS_FILES));
+    }
+
+    private static void accept() {
+        try {
+            if (configDir != null) {
+                Files.deleteIfExists(Path.of(configDir).resolve(PREVIOUS_FILES));
+            }
+        } catch (IOException e) {
+            // The next start then goes back to the previous files before it synchronizes.
+            log.warn("Config store {} could not be deleted: {}", PREVIOUS_FILES, e.getMessage());
+        }
+    }
+
+    /**
+     * Puts back the previous files and says so in the status.
+     *
+     * @return Epoch millis of the synchronization they are from, or 0 if they are of none of this store.
+     */
+    private static long refuse() {
+        String error = "Configuration refused, the files of the previous synchronization were restored";
+        long lastSuccessMillis = 0L;
+        try {
+            restorePrevious(Path.of(configDir));
+            lastSuccessMillis = ConfigStoreConfig.load(configDir).map(cfg -> lastSyncMillis(configDir, cfg)).orElse(0L);
+        } catch (IOException e) {
+            log.error("Could not restore the configuration files: {}", e.getMessage());
+            error = "Configuration refused, but not every file of the previous synchronization could be restored";
+        }
+        log.warn("{}", error);
+        status = new ConfigStoreSyncStatus(true, status.lastAttemptEpochMillis(), lastSuccessMillis, error,
+                List.of(), status.skippedFiles(), status.ignoredOverrides());
+        return lastSuccessMillis;
+    }
+
+    /**
+     * Keeps the files about to be replaced on disk, where a start after a crash still finds them.
+     */
+    private static void keepPrevious(Path root, Set<Path> files) throws IOException {
+        Previous previous = new Previous(new LinkedHashMap<>(), new ArrayList<>());
+        for (Path file : files) {
+            String name = file.getFileName().toString();
+            if (Files.isRegularFile(file)) {
+                previous.replaced().put(name, Base64.getEncoder().encodeToString(Files.readAllBytes(file)));
+            } else {
+                previous.added().add(name);
+            }
+        }
+        writeAtomically(root.resolve(PREVIOUS_FILES), GSON.toJson(previous));
+    }
+
+    /**
+     * Puts back the files a synchronization replaced, if it was not accepted.
+     */
+    private static void restorePrevious(Path root) throws IOException {
+        Path file = root.resolve(PREVIOUS_FILES);
+        if (!Files.isRegularFile(file)) {
+            return;
+        }
+        Previous previous;
+        try {
+            previous = Objects.requireNonNull(GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), Previous.class));
+        } catch (RuntimeException e) {
+            throw new IOException(PREVIOUS_FILES + " cannot be read", e);
+        }
+        // The record goes first and comes back last, so it never vouches for files of two synchronizations.
+        Files.deleteIfExists(root.resolve(SYNC_RECORD));
+        for (String added : previous.added()) {
+            Files.deleteIfExists(root.resolve(added));
+        }
+        String record = previous.replaced().remove(SYNC_RECORD);
+        for (Map.Entry<String, String> replaced : previous.replaced().entrySet()) {
+            writeAtomically(root.resolve(replaced.getKey()), Base64.getDecoder().decode(replaced.getValue()));
+        }
+        if (record != null) {
+            writeAtomically(root.resolve(SYNC_RECORD), Base64.getDecoder().decode(record));
+        }
+        Files.delete(file);
+    }
+
+    /**
+     * Runs a synchronization pass. The files it replaces are kept until {@link #accept()}, and put back if it fails.
+     */
+    private static void sync() {
         String dir = configDir;
         Optional<ConfigStoreConfig> cfgOpt = ConfigStoreConfig.load(dir);
         if (cfgOpt.isEmpty() || !cfgOpt.get().enabled()) {
             status = ConfigStoreSyncStatus.disabled();
+            accept(); // The local files are the operator's own again.
             return;
         }
 
@@ -133,6 +298,7 @@ public final class ConfigStoreSyncManager {
         long attemptMillis = System.currentTimeMillis();
         List<String> applied = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
+        Map<String, List<String>> ignoredOverrides = new LinkedHashMap<>();
 
         try {
             validateTableName(cfg.tableName());
@@ -142,6 +308,10 @@ public final class ConfigStoreSyncManager {
             Path root = Paths.get(dir);
             if (!Files.isDirectory(root)) {
                 throw new IOException("Config directory does not exist: " + root);
+            }
+            if (isPending()) {
+                log.warn("The configuration of the last config store sync was never accepted, restoring the files before it");
+                restorePrevious(root);
             }
 
             try (HikariDataSource ds = createDataSource(cfg);
@@ -155,7 +325,7 @@ public final class ConfigStoreSyncManager {
                     seedFromLocal(root, c, cfg.tableName(), skipped);
                 }
 
-                downloadToDisk(root, c, cfg.tableName(), cfg.serverId(), applied, skipped);
+                downloadToDisk(root, c, cfg.tableName(), cfg.serverId(), applied, skipped, ignoredOverrides);
             }
 
             long successMillis = System.currentTimeMillis();
@@ -166,11 +336,19 @@ public final class ConfigStoreSyncManager {
                 log.warn("Config store sync not recorded, {} could not be written: {}", SYNC_RECORD, e.getMessage());
             }
             log.info("Config store sync complete: applied={}, skipped={}, table={}, serverId={}", applied.size(), skipped.size(), cfg.tableName(), cfg.serverId());
-            status = new ConfigStoreSyncStatus(true, attemptMillis, successMillis, null, applied, skipped);
+            status = new ConfigStoreSyncStatus(true, attemptMillis, successMillis, null, applied, skipped, ignoredOverrides);
         } catch (Exception e) {
             log.error("Config store sync failed: {}", e.getMessage(), e);
+            String error = e.getMessage();
+            try {
+                restorePrevious(Paths.get(dir));
+            } catch (IOException ex) {
+                log.error("Could not restore the configuration files, the next synchronization tries again: {}", ex.getMessage());
+                error += "; not every file of the previous synchronization could be restored";
+            }
+            applied.clear();
             long lastSuccessMillis = lastSyncMillis(dir, cfg);
-            status = new ConfigStoreSyncStatus(true, attemptMillis, lastSuccessMillis, e.getMessage(), applied, skipped);
+            status = new ConfigStoreSyncStatus(true, attemptMillis, lastSuccessMillis, error, applied, skipped, ignoredOverrides);
             if (cfg.required()) {
                 if (lastSuccessMillis == 0L) {
                     throw new IllegalStateException("Required configuration store synchronization failed");
@@ -373,20 +551,26 @@ public final class ConfigStoreSyncManager {
                                        String tableName,
                                        String serverId,
                                        List<String> applied,
-                                       List<String> skipped) throws SQLException, IOException {
+                                       List<String> skipped,
+                                       Map<String, List<String>> ignoredOverrides) throws SQLException, IOException {
         if (serverId == null || serverId.isBlank()) {
             serverId = "robin1";
         }
 
-        var base = readServerRows(c, tableName, DEFAULT_SERVER_ID);
-        var overrides = readServerRows(c, tableName, serverId);
+        var base = readServerRows(c, tableName, DEFAULT_SERVER_ID, skipped);
+        var overrides = readServerRows(c, tableName, serverId, skipped);
 
+        Map<Path, String> changed = new LinkedHashMap<>();
         for (Row row : base) {
             String fileName = row.fileName();
             JsonElement merged = row.json();
             Row overrideRow = overrides.stream().filter(r -> r.fileName().equals(fileName)).findFirst().orElse(null);
             if (overrideRow != null) {
-                merged = applyOverride(serverId, fileName, row.json(), overrideRow.json());
+                List<String> ignored = new ArrayList<>();
+                merged = applyOverride(serverId, fileName, row.json(), overrideRow.json(), ignored);
+                if (!ignored.isEmpty()) {
+                    ignoredOverrides.put(fileName, ignored);
+                }
             }
 
             if (isRejectedPayload(fileName, merged)) {
@@ -405,11 +589,20 @@ public final class ConfigStoreSyncManager {
                 }
             }
 
+            changed.put(target, canonical);
+        }
+
+        if (!changed.isEmpty()) {
             // Files written from here on are no longer the last recorded synchronization until it
             // completes. One that changes no file keeps its record.
+            Set<Path> files = new LinkedHashSet<>(changed.keySet());
+            files.add(root.resolve(SYNC_RECORD));
+            keepPrevious(root, files);
             Files.deleteIfExists(root.resolve(SYNC_RECORD));
-            writeAtomically(target, canonical);
-            applied.add(fileName);
+            for (Map.Entry<Path, String> file : changed.entrySet()) {
+                writeAtomically(file.getKey(), file.getValue());
+                applied.add(file.getKey().getFileName().toString());
+            }
         }
 
         for (Row overrideOnly : overrides) {
@@ -425,7 +618,8 @@ public final class ConfigStoreSyncManager {
     private record Row(String fileName, JsonElement json) {
     }
 
-    private static List<Row> readServerRows(Connection c, String tableName, String serverId) throws SQLException {
+    private static List<Row> readServerRows(Connection c, String tableName, String serverId,
+                                            List<String> skipped) throws SQLException {
         String sql = "SELECT file_name, payload_json::text AS payload_json FROM " + tableName + " WHERE server_id = ?";
         List<Row> rows = new ArrayList<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
@@ -436,6 +630,7 @@ public final class ConfigStoreSyncManager {
                     String payloadText = rs.getString("payload_json");
 
                     if (!isAllowedFileName(fileName)) {
+                        skipped.add(fileName + " (invalid file name)");
                         continue;
                     }
                     if (isExcluded(fileName)) {
@@ -446,6 +641,7 @@ public final class ConfigStoreSyncManager {
                     try {
                         json = JsonParser.parseString(payloadText);
                     } catch (Exception e) {
+                        skipped.add(fileName + " (invalid stored json)");
                         continue;
                     }
 
@@ -465,10 +661,11 @@ public final class ConfigStoreSyncManager {
      * @param fileName Configuration file name.
      * @param base     Base configuration.
      * @param override Server override.
+     * @param ignored  Takes the path of each key left out.
      * @return Merged configuration.
      */
-    static JsonElement applyOverride(String serverId, String fileName, JsonElement base, JsonElement override) {
-        List<String> ignored = new ArrayList<>();
+    static JsonElement applyOverride(String serverId, String fileName, JsonElement base, JsonElement override,
+                                     List<String> ignored) {
         JsonElement merged = mergeOverrideOnTop(base, override, "", ignored);
         if (!ignored.isEmpty()) {
             log.warn("Config store override keys ignored, as the base configuration does not have them: serverId={}, file={}, keys={}",
@@ -508,6 +705,7 @@ public final class ConfigStoreSyncManager {
             return override;
         }
 
+        ignored.add("*"); // An object given for a list, or the other way around.
         return base;
     }
 
@@ -600,6 +798,10 @@ public final class ConfigStoreSyncManager {
     }
 
     private static void writeAtomically(Path target, String content) throws IOException {
+        writeAtomically(target, content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void writeAtomically(Path target, byte[] content) throws IOException {
         Path dir = target.getParent();
         if (dir == null) {
             throw new IOException("No parent directory for target file: " + target);
@@ -607,7 +809,7 @@ public final class ConfigStoreSyncManager {
 
         Path tmp = Files.createTempFile(dir, ".robin-config-sync-", ".tmp");
         try {
-            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            Files.write(tmp, content);
 
             try {
                 Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);

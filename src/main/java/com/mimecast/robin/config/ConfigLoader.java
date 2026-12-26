@@ -46,8 +46,13 @@ public class ConfigLoader {
         }
 
         ConfigStoreSyncManager.setConfigDir(path);
-        ConfigStoreSyncManager.syncIfEnabled();
+        String configPath = path;
+        ConfigStoreSyncManager.syncAndStart(() -> loadFiles(configPath));
 
+        log.debug("Working directory: {}", System.getProperty("user.dir"));
+    }
+
+    private static void loadFiles(String path) throws ConfigurationException {
         String propertiesFile = "properties.json5";
         String propertiesPath = Paths.get(path, propertiesFile).toString();
         if (PathUtils.isFile(propertiesPath)) {
@@ -78,6 +83,10 @@ public class ConfigLoader {
         String serverPath = Paths.get(path, "server.json5").toString();
         if (PathUtils.isFile(serverPath)) {
             try {
+                if (ConfigStoreSyncManager.isPending()) {
+                    // As a reload does, so that no file of the store is refused only after it was accepted.
+                    Config.loadServer(serverPath);
+                }
                 Config.initServer(serverPath);
                 log.debug("Server: {}", serverPath);
             } catch (IOException e) {
@@ -96,7 +105,5 @@ public class ConfigLoader {
                 throw new ConfigurationException("Can't read client.json5.");
             }
         }
-
-        log.debug("Working directory: {}", System.getProperty("user.dir"));
     }
 }

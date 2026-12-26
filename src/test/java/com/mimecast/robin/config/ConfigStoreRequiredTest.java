@@ -22,11 +22,11 @@ class ConfigStoreRequiredTest {
                 "{enabled: true, required: true, tableName: 'invalid-table'}");
         ConfigStoreSyncManager.setConfigDir(dir.toString());
         try {
-            assertThrows(IllegalStateException.class, ConfigStoreSyncManager::syncIfEnabled);
+            assertThrows(IllegalStateException.class, ConfigStoreRequiredTest::sync);
             assertNotNull(ConfigStoreSyncManager.getStatus().toMap().get("lastError"));
         } finally {
             ConfigStoreSyncManager.setConfigDir(null);
-            ConfigStoreSyncManager.syncIfEnabled();
+            sync();
         }
     }
 
@@ -38,12 +38,12 @@ class ConfigStoreRequiredTest {
                 + "\"tableName\": \"invalid-table\", \"serverId\": \"robin2\", \"syncedAtEpochMillis\": 1700000000000}");
         ConfigStoreSyncManager.setConfigDir(dir.toString());
         try {
-            assertDoesNotThrow(ConfigStoreSyncManager::syncIfEnabled);
+            assertDoesNotThrow(ConfigStoreRequiredTest::sync);
             assertNotNull(ConfigStoreSyncManager.getStatus().toMap().get("lastError"));
             assertEquals(1700000000000L, ConfigStoreSyncManager.getStatus().toMap().get("lastSuccessEpochMillis"));
         } finally {
             ConfigStoreSyncManager.setConfigDir(null);
-            ConfigStoreSyncManager.syncIfEnabled();
+            sync();
         }
     }
 
@@ -62,12 +62,12 @@ class ConfigStoreRequiredTest {
                             + "\"serverId\": \"robin2\", \"syncedAtEpochMillis\": 1700000000000}",
                     "not json"}) {
                 Files.writeString(dir.resolve(".robin-config-sync.json"), record);
-                assertThrows(IllegalStateException.class, ConfigStoreSyncManager::syncIfEnabled, record);
+                assertThrows(IllegalStateException.class, ConfigStoreRequiredTest::sync, record);
                 assertEquals(0L, ConfigStoreSyncManager.getStatus().toMap().get("lastSuccessEpochMillis"));
             }
         } finally {
             ConfigStoreSyncManager.setConfigDir(null);
-            ConfigStoreSyncManager.syncIfEnabled();
+            sync();
         }
     }
 
@@ -76,10 +76,15 @@ class ConfigStoreRequiredTest {
         Files.writeString(dir.resolve("config.json5"), "{enabled: true, tableName: 'invalid-table'}");
         ConfigStoreSyncManager.setConfigDir(dir.toString());
         try {
-            assertDoesNotThrow(ConfigStoreSyncManager::syncIfEnabled);
+            assertDoesNotThrow(ConfigStoreRequiredTest::sync);
         } finally {
             ConfigStoreSyncManager.setConfigDir(null);
-            ConfigStoreSyncManager.syncIfEnabled();
+            sync();
         }
+    }
+
+    private static void sync() {
+        ConfigStoreSyncManager.syncAndStart(() -> {
+        });
     }
 }
