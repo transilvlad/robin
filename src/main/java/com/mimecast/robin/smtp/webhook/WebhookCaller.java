@@ -4,23 +4,23 @@ import com.google.gson.*;
 import com.google.gson.stream.JsonReader;
 import com.mimecast.robin.config.server.WebhookConfig;
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.MessageSource;
 import com.mimecast.robin.smtp.connection.Connection;
+import com.mimecast.robin.smtp.security.DefaultTLSSocket;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.smtp.verb.Verb;
-import com.mimecast.robin.trust.PermissiveTrustManager;
 import com.mimecast.robin.util.GsonExclusionStrategy;
 import com.mimecast.robin.util.Magic;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
@@ -33,42 +33,22 @@ public class WebhookCaller implements WebhookCallerInterface {
     private static final Logger log = LogManager.getLogger(WebhookCaller.class);
 
     /**
-     * Cached permissive SSL socket factory for webhook calls.
-     * <p>Building an SSLContext per call is expensive; the permissive configuration
-     * never changes so one factory is shared.
-     */
-    private static final javax.net.ssl.SSLSocketFactory PERMISSIVE_SOCKET_FACTORY = buildPermissiveSocketFactory();
-
-    private static javax.net.ssl.SSLSocketFactory buildPermissiveSocketFactory() {
-        try {
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(null, new javax.net.ssl.TrustManager[]{new PermissiveTrustManager()}, new SecureRandom());
-            return sslContext.getSocketFactory();
-        } catch (Exception e) {
-            log.error("Failed to build permissive SSL socket factory: {}", e.getMessage());
-            return null;
-        }
-    }
-
-    /**
-     * Configures SSL context to use PermissiveTrustManager for webhook calls.
-     * This bypasses all certificate validation including OCSP checking.
+     * Configures how the certificate of an HTTPS endpoint is checked.
+     * <p>The payload carries message content and credentials, so the certificate must be trusted by the
+     * trust manager of outbound TLS and match the host name, unless allowSelfSigned is on.
      *
-     * @param connection The HttpURLConnection to configure
+     * @param connection The HttpURLConnection to configure.
+     * @throws IOException If the trust manager cannot be used; the endpoint is not called then.
      */
-    private static void configureSSLContext(HttpURLConnection connection) {
-        if (connection instanceof HttpsURLConnection) {
-            HttpsURLConnection httpsConnection = (HttpsURLConnection) connection;
-
-            if (PERMISSIVE_SOCKET_FACTORY != null) {
-                httpsConnection.setSSLSocketFactory(PERMISSIVE_SOCKET_FACTORY);
-
-                // Also disable hostname verification for webhooks.
+    private static void configureSSLContext(HttpURLConnection connection) throws IOException {
+        if (connection instanceof HttpsURLConnection httpsConnection) {
+            try {
+                httpsConnection.setSSLSocketFactory(DefaultTLSSocket.getClientContext().getSocketFactory());
+            } catch (Exception e) {
+                throw new IOException("TLS trust configuration unavailable: " + e.getMessage(), e);
+            }
+            if (Config.getServer().isAllowSelfSigned()) {
                 httpsConnection.setHostnameVerifier((hostname, session) -> true);
-
-                log.debug("SSL context configured with PermissiveTrustManager for webhook URL: {}", connection.getURL());
-            } else {
-                log.error("Permissive SSL socket factory unavailable for webhook URL: {}", connection.getURL());
             }
         }
     }
@@ -171,7 +151,7 @@ public class WebhookCaller implements WebhookCallerInterface {
         URI uri = URI.create(config.getUrl());
         HttpURLConnection conn = (HttpURLConnection) uri.toURL().openConnection();
         try {
-            // Configure SSL context to disable OCSP checking for HTTPS connections.
+            // Check the certificate of HTTPS connections as outbound TLS does.
             configureSSLContext(conn);
 
             // Set method and timeout.
@@ -188,12 +168,7 @@ public class WebhookCaller implements WebhookCallerInterface {
             addAuthentication(conn, config, connection);
 
             // Add custom headers.
-            Map<String, String> headers = config.getHeaders();
-            if (headers != null) {
-                for (Map.Entry<String, String> header : headers.entrySet()) {
-                    conn.setRequestProperty(header.getKey(), Magic.magicReplace(header.getValue(), connection.getSession()));
-                }
-            }
+            addCustomHeaders(conn, config, connection);
 
             // Send payload for POST/PUT/PATCH.
             if ("POST".equalsIgnoreCase(config.getMethod()) ||
@@ -254,13 +229,40 @@ public class WebhookCaller implements WebhookCallerInterface {
      */
     private static void addAuthentication(HttpURLConnection conn, WebhookConfig config, Connection connection) {
         String authType = config.getAuthType();
-        String authValue = Magic.magicReplace(config.getAuthValue(), connection.getSession());
+        String authValue = Magic.configMagicReplace(config.getAuthValue(), connection.getSession());
 
         if ("basic".equalsIgnoreCase(authType) && !authValue.isEmpty()) {
             String encoded = java.util.Base64.getEncoder().encodeToString(authValue.getBytes(StandardCharsets.UTF_8));
             conn.setRequestProperty("Authorization", "Basic " + encoded);
         } else if ("bearer".equalsIgnoreCase(authType) && !authValue.isEmpty()) {
-            conn.setRequestProperty("Authorization", "Bearer " + authValue);
+            setConfiguredHeader(conn, "Authorization", "Bearer " + authValue);
+        }
+    }
+
+    /**
+     * Adds the configured headers to connection.
+     *
+     * @param conn       HTTP connection.
+     * @param config     Webhook configuration.
+     * @param connection Connection instance.
+     */
+    private static void addCustomHeaders(HttpURLConnection conn, WebhookConfig config, Connection connection) {
+        Map<String, String> headers = config.getHeaders();
+        if (headers != null) {
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                setConfiguredHeader(conn, header.getKey(), Magic.configMagicReplace(header.getValue(), connection.getSession()));
+            }
+        }
+    }
+
+    /**
+     * Sets a header whose value may be a secret, which the error for one that is not valid must not show.
+     */
+    private static void setConfiguredHeader(HttpURLConnection conn, String name, String value) {
+        try {
+            conn.setRequestProperty(name, value);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid name or value of HTTP header: " + name);
         }
     }
 
@@ -331,7 +333,11 @@ public class WebhookCaller implements WebhookCallerInterface {
         if (statusCode >= 200 && statusCode < 300) {
             reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
         } else {
-            reader = new BufferedReader(new InputStreamReader(conn.getErrorStream(), StandardCharsets.UTF_8));
+            InputStream error = conn.getErrorStream();
+            if (error == null) {
+                return ""; // An error reply without a body.
+            }
+            reader = new BufferedReader(new InputStreamReader(error, StandardCharsets.UTF_8));
         }
 
         StringBuilder response = new StringBuilder();
@@ -425,7 +431,8 @@ public class WebhookCaller implements WebhookCallerInterface {
      */
     private static WebhookResponse callRawSync(WebhookConfig config, Connection connection) {
         try {
-            var response = executeRawHttpRequest(config, connection);
+            MessageEnvelope envelope = lastEnvelope(connection);
+            var response = executeRawHttpRequest(config, connection, envelope, envelope != null ? envelope.getMessageSource() : null);
             if (config.isIgnoreErrors()) {
                 return new WebhookResponse(200, "", true);
             }
@@ -446,15 +453,40 @@ public class WebhookCaller implements WebhookCallerInterface {
      * @param connection Connection instance.
      */
     private static void callRawAsync(WebhookConfig config, Connection connection) {
-        CompletableFuture.runAsync(() -> {
-            try {
-                executeRawHttpRequest(config, connection);
-            } catch (Exception e) {
-                if (!config.isIgnoreErrors()) {
+        // The client may start another message, or leave, before the call runs: it keeps the envelope of its
+        // message and a reference on the content, which is deleted once the reply is sent otherwise.
+        MessageEnvelope envelope = lastEnvelope(connection);
+        MessageSource source = envelope != null && envelope.getMessageSource() != null
+                ? envelope.getMessageSource().acquire() : null;
+        try {
+            CompletableFuture.runAsync(() -> {
+                try {
+                    executeRawHttpRequest(config, connection, envelope, source);
+                } catch (Exception e) {
                     log.error("Async RAW webhook call failed: {}", e.getMessage());
+                } finally {
+                    if (source != null) {
+                        source.release();
+                    }
                 }
+            });
+        } catch (RuntimeException e) {
+            if (source != null) {
+                source.release();
             }
-        });
+            throw e;
+        }
+    }
+
+    /**
+     * Gets the envelope of the message just received.
+     *
+     * @param connection Connection instance.
+     * @return MessageEnvelope instance or null if none.
+     */
+    private static MessageEnvelope lastEnvelope(Connection connection) {
+        var envelopes = connection.getSession().getEnvelopes();
+        return envelopes.isEmpty() ? null : envelopes.getLast();
     }
 
     /**
@@ -462,15 +494,18 @@ public class WebhookCaller implements WebhookCallerInterface {
      *
      * @param config     Webhook configuration.
      * @param connection Connection instance.
+     * @param envelope   Envelope of the message, null if none.
+     * @param source     Content of the message, null to read it from the envelope.
      * @return WebhookResponse.
      * @throws IOException If request fails.
      */
-    private static WebhookResponse executeRawHttpRequest(WebhookConfig config, Connection connection) throws IOException {
+    private static WebhookResponse executeRawHttpRequest(WebhookConfig config, Connection connection,
+                                                         MessageEnvelope envelope, MessageSource source) throws IOException {
         URI uri = URI.create(config.getUrl());
         HttpURLConnection conn = (HttpURLConnection) uri.toURL().openConnection();
 
         try {
-            // Configure SSL context to disable OCSP checking for HTTPS connections.
+            // Check the certificate of HTTPS connections as outbound TLS does.
             configureSSLContext(conn);
 
             // Set method and timeout.
@@ -480,9 +515,9 @@ public class WebhookCaller implements WebhookCallerInterface {
 
             // Set headers.
             addSessionHeaders(conn, connection.getSession());
-            if (!connection.getSession().getEnvelopes().isEmpty()) {
-                conn.setRequestProperty("Sender", connection.getSession().getEnvelopes().getLast().getMail());
-                conn.setRequestProperty("Recipients", String.join(",", connection.getSession().getEnvelopes().getLast().getRcpts()));
+            if (envelope != null) {
+                conn.setRequestProperty("Sender", envelope.getMail());
+                conn.setRequestProperty("Recipients", String.join(",", envelope.getRcpts()));
             } else {
                 log.error("No envelope available for RAW webhook call");
             }
@@ -496,12 +531,7 @@ public class WebhookCaller implements WebhookCallerInterface {
             addAuthentication(conn, config, connection);
 
             // Add custom headers.
-            Map<String, String> headers = config.getHeaders();
-            if (headers != null) {
-                for (Map.Entry<String, String> header : headers.entrySet()) {
-                    conn.setRequestProperty(header.getKey(), header.getValue());
-                }
-            }
+            addCustomHeaders(conn, config, connection);
 
             // Send email content for POST/PUT/PATCH.
             if ("POST".equalsIgnoreCase(config.getMethod()) ||
@@ -512,10 +542,10 @@ public class WebhookCaller implements WebhookCallerInterface {
 
                 // Read email content from the envelope's message stream.
                 // Supports both in-memory and file-backed messages via MessageSource.
-                if (connection.getSession().getEnvelopes().isEmpty()) {
+                if (envelope == null) {
                     throw new IOException("No envelope available for raw webhook");
                 }
-                InputStream emailStream = connection.getSession().getEnvelopes().getLast().openMessageStream();
+                InputStream emailStream = source != null ? source.openStream() : envelope.openMessageStream();
                 if (emailStream == null) {
                     throw new IOException("No email content available for raw webhook");
                 }
@@ -526,8 +556,13 @@ public class WebhookCaller implements WebhookCallerInterface {
             int statusCode = conn.getResponseCode();
             String responseBody = readResponse(conn, statusCode);
 
-            log.info("RAW webhook called successfully: {} - Status: {}", config.getUrl(), statusCode);
-            return new WebhookResponse(statusCode, responseBody, statusCode >= 200 && statusCode < 300);
+            boolean success = statusCode >= 200 && statusCode < 300;
+            if (success) {
+                log.info("RAW webhook called successfully: {} - Status: {}", config.getUrl(), statusCode);
+            } else {
+                log.error("RAW webhook refused the message: {} - Status: {}", config.getUrl(), statusCode);
+            }
+            return new WebhookResponse(statusCode, responseBody, success);
 
         } finally {
             conn.disconnect();

@@ -35,6 +35,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.naming.ConfigurationException;
@@ -482,17 +483,96 @@ class EmailReceiptTest {
         });
     }
 
+    @ParameterizedTest
+    @CsvSource({"ehlo, 250 Hello", "mail, 250 2.1.0 Sender verified", "rcpt, 250 2.1.5 Recipient verified",
+            "data, 250 2.0.0 Taken", "rset, 250 2.0.0 Flushed", "quit, 221 2.0.0 Goodbye"})
+    void aWebhookSuccessReplyTakesThePlaceOfTheCommandsOwn(String verb, String reply) throws Throwable {
+        String commands = "EHLO example.com\r\n" +
+                "MAIL FROM:<john@example.com>\r\n" +
+                "RCPT TO:<jane@example.com>\r\n" +
+                "DATA\r\n" + MESSAGE +
+                "RSET\r\n" +
+                "QUIT\r\n";
+        List<String> codes = replyCodes(runSecure(commands));
+
+        withWebhook(verb, reply, () -> {
+            ConnectionMock connection = runSecure(commands);
+
+            assertEquals(codes, replyCodes(connection), connection.getOutput());
+            // The lines of EHLO tell the client what the server can do, so they are never replaced.
+            assertEquals(verb.equals("ehlo") ? 0 : 1, connection.getOutput().split(reply, -1).length - 1, connection.getOutput());
+        });
+    }
+
+    /**
+     * Gets the code of each reply line with the character after it, which tells the last line of a reply.
+     */
+    private static List<String> replyCodes(ConnectionMock connection) {
+        return connection.getOutput().lines().map(line -> line.substring(0, Math.min(4, line.length()))).toList();
+    }
+
+    @Test
+    void aWebhookSuccessReplyDoesNotHideARefusal() throws Throwable {
+        withWebhook("rcpt", "250 2.1.5 Recipient verified", () -> {
+            ConnectionMock connection = runSecure("EHLO rejectmail.com\r\n" +
+                    "MAIL FROM:<john@example.com>\r\n" +
+                    "RCPT TO:<jane@example.com>\r\n" +
+                    "RSET\r\n" +
+                    "QUIT\r\n");
+
+            assertTrue(connection.getOutput().contains("501 Invalid address"), connection.getOutput());
+            assertFalse(connection.getOutput().contains("Recipient verified"), connection.getOutput());
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"354 Go on", "250-First\r\n250 Second", "Fine", "550 5.7.1 No\r\n250 2.0.0 Fake", "550-5.7.1 No",
+            "451 4.7.1 Later\u0007", "550 5.7.1 No\n", "550", "5505.7.1 No", "\u0665\u0665\u0660 No"})
+    void aWebhookReplyThatIsNotOneIsIgnored(String reply) throws Throwable {
+        withWebhook("rcpt", reply, () -> {
+            ConnectionMock connection = runSecure("EHLO example.com\r\n" +
+                    "MAIL FROM:<john@example.com>\r\n" +
+                    "RCPT TO:<jane@example.com>\r\n" +
+                    "QUIT\r\n");
+
+            assertTrue(connection.getOutput().contains("250 2.1.5 "), connection.getOutput());
+            assertFalse(connection.getOutput().contains(reply + " ["), connection.getOutput());
+        });
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ehlo, false", "mail, false", "rcpt, false", "data, false", "rcpt, true"})
+    void aFailedWebhookIsAFailureWhateverReplyItAskedFor(String verb, boolean ignoreErrors) throws Throwable {
+        for (String reply : List.of("354 Go on", "550 5.7.1 No\r\n250 2.0.0 Fake", "250-Fine")) {
+            withWebhook(verb, reply, 500, ignoreErrors, () -> {
+                ConnectionMock connection = runSecure("EHLO example.com\r\n" +
+                        "MAIL FROM:<john@example.com>\r\n" +
+                        "RCPT TO:<jane@example.com>\r\n" +
+                        (verb.equals("data") ? "DATA\r\n" : "") +
+                        "QUIT\r\n");
+
+                assertEquals(!ignoreErrors, connection.getOutput().contains("451 4.3.2 "), connection.getOutput());
+                assertFalse(connection.getOutput().contains(reply), connection.getOutput());
+            });
+        }
+    }
+
     /**
      * Runs code while the webhook of one verb answers every call with the given SMTP reply.
      */
     private static void withWebhook(String verb, String reply, Executable code) throws Throwable {
+        withWebhook(verb, reply, 200, false, code);
+    }
+
+    private static void withWebhook(String verb, String reply, int status, boolean ignoreErrors, Executable code) throws Throwable {
         Map<String, Object> server = Config.getServer().getMap();
         Object originalWebhooks = server.get("webhooks");
-        server.put("webhooks", Map.of(verb, Map.of("enabled", true, "url", "http://webhook.test/" + verb)));
+        server.put("webhooks", Map.of(verb, Map.of("enabled", true, "ignoreErrors", ignoreErrors,
+                "url", "http://webhook.test/" + verb)));
         Factories.setWebhookCaller(() -> new WebhookCallerInterface() {
             @Override
             public WebhookResponse call(WebhookConfig config, Connection connection, Verb verb) {
-                return new WebhookResponse(200, reply, true);
+                return new WebhookResponse(status, reply, status == 200);
             }
 
             @Override

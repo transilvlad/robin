@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
+import java.util.regex.Pattern;
 
 /**
  * Email receipt runnable.
@@ -48,6 +49,11 @@ import java.util.function.IntSupplier;
 @SuppressWarnings("WeakerAccess")
 public class EmailReceipt implements Runnable {
     private static final Logger log = LogManager.getLogger(EmailReceipt.class);
+
+    /**
+     * Single line reply a webhook may send instead of the command's own: a code, a space and text.
+     */
+    private static final Pattern WEBHOOK_REPLY = Pattern.compile("[245][0-5][0-9] [^\\p{Cc}\\p{Zl}\\p{Zp}]+");
 
     /**
      * Connection instance.
@@ -560,7 +566,16 @@ public class EmailReceipt implements Runnable {
                 ((ServerData) server).setListenerConfig(config);
             }
 
-            boolean processed = server.process(connection, verb);
+            boolean processed;
+            try {
+                processed = server.process(connection, verb);
+            } finally {
+                // One reply per command: the webhook's took the place of the command's own, or was not used.
+                String unsent = connection.setSuccessReply(null);
+                if (unsent != null) {
+                    log.debug("Webhook reply not used, the command was not answered with one like it: {}", unsent);
+                }
+            }
             endTransaction(verb, processed);
 
             if (!processed) {
@@ -675,8 +690,18 @@ public class EmailReceipt implements Runnable {
                 // Check if webhook returned a custom SMTP response.
                 String smtpResponse = Factories.getWebhookCaller().extractSmtpResponse(response.getBody());
                 if (smtpResponse != null && !smtpResponse.isEmpty()) {
-                    connection.write(smtpResponse + " [" + connection.getSession().getUID() + "]");
-                    return !smtpResponse.startsWith("4") && !smtpResponse.startsWith("5"); // Stop processing, webhook provided response.
+                    if (WEBHOOK_REPLY.matcher(smtpResponse).matches()) {
+                        String reply = smtpResponse + " [" + connection.getSession().getUID() + "]";
+                        if (!smtpResponse.startsWith("2")) {
+                            connection.write(reply);
+                            return false; // Stop processing, webhook provided response.
+                        }
+                        // The command is still processed and may be refused, so its success reply is the one replaced.
+                        connection.setSuccessReply(reply);
+                        return true;
+                    }
+                    log.warn("Webhook SMTP response ignored, not a single line 2xx, 4xx or 5xx reply: {}",
+                            smtpResponse.replaceAll("\\p{Cc}", "?"));
                 }
 
                 // Check response status.

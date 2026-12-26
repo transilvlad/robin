@@ -21,7 +21,7 @@ Webhooks are configured in `cfg/webhooks.json5`. Each SMTP extension can have it
 | `ignoreErrors` | boolean | false | Continue processing even if webhook fails |
 | `direction` | string | "both" | Direction filter: "inbound", "outbound", or "both" |
 | `authType` | string | "none" | Authentication type: "none", "basic", "bearer" |
-| `authValue` | string | "" | Authentication credentials (username:password for basic, token for bearer) |
+| `authValue` | string | "" | Authentication credentials (username:password for basic, token for bearer). Can name a [Vault](vault.md) secret |
 | `includeSession` | boolean | true | Include session data in payload |
 | `includeEnvelope` | boolean | true | Include envelope data in payload |
 | `includeVerb` | boolean | true | Include verb/command data in payload |
@@ -159,7 +159,17 @@ The RAW webhook response does not affect email acceptance. The email has already
 However, the response can be used for:
 - Logging/tracking purposes
 - Triggering subsequent actions
-- Error reporting (if `ignoreErrors: false`)
+
+A failed call, or a response other than 2xx, is only logged, also with `waitForResponse: true` and
+`ignoreErrors: false`: a sender told of an error would send the accepted message again. With
+`waitForResponse: false` the message is kept until the call has sent it.
+
+## HTTPS Endpoints
+
+The certificate of an `https://` endpoint must be trusted and name the host in the `url`, as for outbound
+SMTP. A private certificate authority belongs in the `truststore` of `server.json5`. Certificates are only
+not checked with `allowSelfSigned: true` there, which is for development. An endpoint that fails the check
+gets no request, and the call fails as if the endpoint was down.
 
 ## Direction Filtering
 
@@ -202,14 +212,6 @@ Log all outbound emails to archive:
   }
 }
 ```
-
-Webhook Response
-
-The RAW webhook response does not affect email acceptance. The email has already been accepted before the RAW webhook is called.
-However, the response can be used for:
-- Logging/tracking purposes
-- Triggering subsequent actions
-- Error reporting (if `ignoreErrors: false`)
 
 ## Webhook Request
 
@@ -286,10 +288,18 @@ To override the default SMTP response, your webhook can return a JSON payload wi
 }
 ```
 
-When a custom SMTP response is provided:
-- The response is sent to the SMTP client
-- The normal extension processing is skipped
-- The SMTP conversation continues (unless the response code indicates closure)
+A `4xx` or `5xx` response refuses the command: it is sent to the client and the normal processing is
+skipped.
+
+A `2xx` response does not skip anything. The command is processed as usual and, if it succeeds, the client
+gets the custom response in place of Robin's own; if it fails, the client gets that failure. The client
+always gets one reply. For `data` it takes the place of the reply to the message, not of the `354`. The
+lines of the EHLO reply list what Robin supports and are never replaced.
+
+The response must be a single line of a `2xx`, `4xx` or `5xx` code, a space and text, without control
+characters. Anything else, such as a `3xx` code, `550-text` or two lines, also as a line break at the end, is ignored
+with a warning. The HTTP status then decides as if there was no `smtpResponse`: after a `2xx` the command is processed as
+usual, and any other is an error, handled as `ignoreErrors` says.
 
 ### Response Examples
 

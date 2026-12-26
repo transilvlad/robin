@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 
 /**
@@ -65,6 +66,16 @@ public class Connection extends SmtpFoundation {
     private SecurityRecord pendingSecurityRecord;
     private String messageProtocol = "smtp";
     private int lastSmtpStatus;
+
+    /**
+     * [Server] Reply that takes the place of the command's own success reply, null for none.
+     */
+    private String successReply;
+
+    /**
+     * If the last line written was one of a multiline reply, with more lines to follow.
+     */
+    private boolean lastReplyContinues;
 
     /**
      * [Client] When the last connection attempt started, from {@link System#nanoTime()}, so the greeting can be timed.
@@ -276,9 +287,41 @@ public class Connection extends SmtpFoundation {
         return lastSmtpStatus;
     }
 
+    /**
+     * Sets the reply sent instead of the current command's own success reply.
+     * <p>It replaces only a single line reply of the same kind (the same first two digits), so refusals,
+     * intermediate replies and the capabilities of an EHLO are sent as they are.
+     *
+     * @param reply SMTP reply line without its line end, or null for none.
+     * @return The reply set before, or null if there was none or it was sent.
+     */
+    public String setSuccessReply(String reply) {
+        String unsent = successReply;
+        successReply = reply;
+        return unsent;
+    }
+
+    /**
+     * Gets the bytes to write for a reply: the success reply set for the command, if this is what it replaces.
+     *
+     * @param bytes Reply bytes.
+     * @return Bytes to write.
+     */
+    private byte[] replaceSuccessReply(byte[] bytes) {
+        if (successReply == null || bytes == null || bytes.length < 4 || bytes[0] != '2'
+                || bytes[1] != successReply.charAt(1) || bytes[3] != ' ' || lastReplyContinues) {
+            return bytes;
+        }
+        byte[] replaced = (successReply + "\r\n").getBytes(StandardCharsets.UTF_8);
+        successReply = null;
+        return replaced;
+    }
+
     @Override
     protected void write(byte[] bytes, boolean secret) throws IOException {
+        bytes = replaceSuccessReply(bytes);
         super.write(bytes, secret);
+        lastReplyContinues = bytes != null && bytes.length > 3 && bytes[3] == '-';
         if (bytes != null && bytes.length >= 3 && isDigit(bytes[0]) && isDigit(bytes[1]) && isDigit(bytes[2])) {
             lastSmtpStatus = (bytes[0] - '0') * 100 + (bytes[1] - '0') * 10 + (bytes[2] - '0');
         }

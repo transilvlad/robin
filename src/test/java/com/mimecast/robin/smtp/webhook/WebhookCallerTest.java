@@ -1,16 +1,24 @@
 package com.mimecast.robin.smtp.webhook;
 
 import com.mimecast.robin.config.server.WebhookConfig;
+import com.mimecast.robin.main.Config;
+import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.FileMessageSource;
 import com.mimecast.robin.smtp.InMemoryMessageSource;
 import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 import com.mimecast.robin.smtp.connection.Connection;
+import com.mimecast.robin.smtp.connection.LogCapture;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.security.TestCertificate;
 import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.smtp.verb.Verb;
 import com.sun.net.httpserver.HttpServer;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -23,7 +31,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -38,6 +48,9 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @Isolated
 class WebhookCallerTest {
+
+    @TempDir
+    Path directory;
 
     private static HttpServer mockServer;
     private static int mockServerPort;
@@ -568,6 +581,96 @@ class WebhookCallerTest {
     }
 
     @Test
+    void aRawCallMadeLaterStillSendsItsOwnMessage() throws Exception {
+        AtomicReference<String> body = new AtomicReference<>();
+        AtomicReference<String> sender = new AtomicReference<>();
+        CountDownLatch received = new CountDownLatch(1);
+        mockServer.createContext("/raw-webhook", exchange -> {
+            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            sender.set(exchange.getRequestHeaders().getFirst("Sender"));
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+            received.countDown();
+        });
+        WebhookConfig config = new WebhookConfig(new HashMap<>(Map.of("enabled", true, "timeout", 5000, "waitForResponse", false,
+                "url", "http://localhost:" + mockServerPort + "/raw-webhook")));
+        RefCountedFileMessageSource source = new RefCountedFileMessageSource(tempEmailFile);
+        connection.getSession().getEnvelopes().getLast().setMessageSource(source);
+
+        // Every worker of the pool the call runs in is busy, so it starts after the session has moved on.
+        CountDownLatch busy = new CountDownLatch(1);
+        for (int i = 0; i < ForkJoinPool.getCommonPoolParallelism(); i++) {
+            ForkJoinPool.commonPool().execute(() -> awaitQuietly(busy));
+        }
+        try {
+            new WebhookCaller().callRaw(config, connection);
+            connection.getSession().getEnvelopes().getLast().setFile(null);
+            source.release();
+            connection.getSession().addEnvelope(new MessageEnvelope().setMail("next@example.com").addRcpt("recipient@example.com")
+                    .setMessageSource(new InMemoryMessageSource("Subject: Next\r\n\r\n".getBytes(StandardCharsets.UTF_8))));
+        } finally {
+            busy.countDown();
+        }
+
+        assertTrue(received.await(20, TimeUnit.SECONDS), "The message must reach the webhook");
+        assertTrue(body.get().contains("This is a test email body."), body.get());
+        assertEquals("sender@example.com", sender.get());
+        for (int i = 0; i < 2000 && source.getRefCount() > 0; i++) {
+            Thread.sleep(10);
+        }
+        assertEquals(0, source.getRefCount());
+        assertFalse(Files.exists(tempEmailFile), "The call lets go of the file once it has sent it");
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(20, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, localhost, false", "true, localhost, true", "true, 127.0.0.1, false"})
+    void anHttpsEndpointMustPresentATrustedCertificateForItsHostName(boolean trusted, String host, boolean reached) throws Exception {
+        TestCertificate certificate = new TestCertificate(directory);
+        Object allowSelfSigned = Config.getServer().getMap().put("allowSelfSigned", false);
+        try (MockWebServer endpoint = new MockWebServer()) {
+            endpoint.useHttps(certificate.serverContext().getSocketFactory(), false);
+            endpoint.enqueue(new MockResponse().setBody("{}"));
+            endpoint.start();
+            Factories.setTrustManager(trusted ? certificate::trustManager : null);
+
+            WebhookConfig config = new WebhookConfig(new HashMap<>(Map.of("enabled", true, "timeout", 5000,
+                    "url", "https://" + host + ":" + endpoint.getPort() + "/webhook")));
+            assertEquals(reached, new WebhookCaller().call(config, connection, verb).isSuccess());
+            assertEquals(reached ? 1 : 0, endpoint.getRequestCount(), "Nothing is sent to an endpoint that is not trusted");
+        } finally {
+            Config.getServer().getMap().put("allowSelfSigned", allowSelfSigned);
+            Factories.setTrustManager(null);
+        }
+    }
+
+    @Test
+    void anHttpsEndpointWithASelfSignedCertificateForAnotherNameIsReachedWhereAllowed() throws Exception {
+        TestCertificate certificate = new TestCertificate(directory);
+        Object allowSelfSigned = Config.getServer().getMap().put("allowSelfSigned", true);
+        Factories.setTrustManager(null);
+        try (MockWebServer endpoint = new MockWebServer()) {
+            endpoint.useHttps(certificate.serverContext().getSocketFactory(), false);
+            endpoint.enqueue(new MockResponse().setBody("{}"));
+            endpoint.start();
+
+            WebhookConfig config = new WebhookConfig(new HashMap<>(Map.of("enabled", true, "timeout", 5000,
+                    "url", "https://127.0.0.1:" + endpoint.getPort() + "/webhook")));
+            assertTrue(new WebhookCaller().call(config, connection, verb).isSuccess());
+        } finally {
+            Config.getServer().getMap().put("allowSelfSigned", allowSelfSigned);
+            Factories.setTrustManager(null);
+        }
+    }
+
+    @Test
     void testCallRawWithAuthentication() {
         AtomicReference<String> authHeader = new AtomicReference<>();
 
@@ -604,6 +707,32 @@ class WebhookCallerTest {
         assertEquals("Bearer rawtoken456", authHeader.get());
     }
 
+    @ParameterizedTest
+    @CsvSource({"bearer, false", "none, false", "bearer, true", "none, true"})
+    void aHeaderValueThatIsNotValidIsNotShownByTheError(String authType, boolean raw) {
+        String secret = UUID.randomUUID().toString();
+        Map<String, Object> configMap = new HashMap<>(Map.of("enabled", true, "waitForResponse", true, "method", "POST",
+                "url", "http://localhost:" + mockServerPort + "/webhook"));
+        if (authType.equals("bearer")) {
+            configMap.put("authType", authType);
+            configMap.put("authValue", secret + "\nX: y");
+        } else {
+            configMap.put("headers", Map.of("X-Api-Key", secret + "\nX: y"));
+        }
+        WebhookConfig config = new WebhookConfig(configMap);
+
+        try (LogCapture capture = new LogCapture(WebhookCaller.class)) {
+            WebhookResponse response = raw ? new WebhookCaller().callRaw(config, connectionWithEmailFile())
+                    : new WebhookCaller().call(config, connection, verb);
+
+            assertFalse(response.isSuccess());
+            String header = authType.equals("bearer") ? "Authorization" : "X-Api-Key";
+            assertTrue(response.getBody().contains(header), "The error names the header");
+            assertFalse(response.getBody().contains(secret), "The error has no value");
+            assertFalse(capture.getLog().contains(secret), "The log has no value");
+        }
+    }
+
     @Test
     void testCallRawWithCustomHeaders() {
         AtomicReference<String> customHeader = new AtomicReference<>();
@@ -632,12 +761,14 @@ class WebhookCallerTest {
         configMap.put("base64", false);
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("X-Raw-Header", "RawValue");
+        headers.put("X-Raw-Header", "{$rawValue}");
         configMap.put("headers", headers);
 
         WebhookConfig config = new WebhookConfig(configMap);
 
-        WebhookResponse response = new WebhookCaller().callRaw(config, connectionWithEmailFile());
+        Connection connection = connectionWithEmailFile();
+        connection.getSession().putMagic("rawValue", "RawValue");
+        WebhookResponse response = new WebhookCaller().callRaw(config, connection);
 
         assertTrue(response.isSuccess());
         assertEquals("RawValue", customHeader.get());
