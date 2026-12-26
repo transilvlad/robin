@@ -5,7 +5,7 @@
     <groupId>com.mimecast</groupId>
     <artifactId>robin</artifactId>
     <name>robin</name>
-    <version>2.1.1-SNAPSHOT</version>
+    <version>2.2.0</version>
     <packaging>jar</packaging>
     <description>Debug and development tool for MTA architects.</description>
 
