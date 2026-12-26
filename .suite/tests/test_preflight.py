@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SPEC = importlib.util.spec_from_file_location("preflight", Path(__file__).resolve().parents[1] / "preflight.py")
@@ -114,6 +114,20 @@ class ProductionPreflightTest(unittest.TestCase):
         failures = preflight.audit(compose, inventory, runtime, lock, containers, "robin1")["failures"]
         self.assertTrue(any("reviewed release image lock" in message for message in failures))
         self.assertTrue(any("explicit opt-in" in message for message in failures))
+
+    def test_only_the_released_agent_has_the_socket_without_a_profile(self):
+        def socket_failures(name, **settings):
+            service = {"image": "x", "volumes": [{"source": "/var/run/docker.sock"}], **settings}
+            return [message for message in preflight.service_failures(name, service, {}, [])
+                    if "explicit opt-in" in message]
+
+        self.assertEqual([], socket_failures("suite-admin-agent"))
+        self.assertEqual([], socket_failures("other-agent", profiles=["host-control"]))
+        self.assertTrue(socket_failures("suite-admin-agent",
+                                        ports=[{"target": 9000, "host_ip": "127.0.0.1"}]))
+        for name in ("suite-admin", "suite-robin", "suite-admin-installer", "suite-admin-agent-2"):
+            self.assertTrue(socket_failures(name), name)
+            self.assertTrue(socket_failures(name, profiles=["installer"]), name)
 
     def test_running_image_health_and_positive_budgets_are_required(self):
         for field in ("mem_limit", "cpus", "pids_limit"):
@@ -396,7 +410,17 @@ class PostgresLayoutPreflightTest(unittest.TestCase):
                 preflight.main()
             self.assertEqual(2, refused.exception.code)
             self.assertIn("unless --standby-host", error.getvalue())
-            with patch.object(sys, "argv", [*arguments, "--standby-host"]), \
-                    patch.object(sys, "stdout", io.StringIO()) as output:
-                self.assertEqual(0, preflight.main())
-            self.assertEqual("local-state-accepted", json.loads(output.getvalue())["status"])
+            for installed, status, code in (("5.0.0", "local-state-accepted", 0), ("v2.38.2", "local-state-accepted", 0),
+                                            ("2.40.3+ds1-0ubuntu1~24.04.1", "local-state-accepted", 0),
+                                            ("2.38.1", "blocked", 1), ("2.24.6", "blocked", 1), ("", "blocked", 1)):
+                with self.subTest(compose=installed), patch.object(sys, "argv", [*arguments, "--standby-host"]), \
+                        patch.object(preflight.subprocess, "run", return_value=Mock(stdout=installed + "\n")), \
+                        patch.object(sys, "stdout", io.StringIO()) as output:
+                    self.assertEqual(code, preflight.main())
+                    report = json.loads(output.getvalue())
+                    self.assertEqual(status, report["status"])
+                    if code:
+                        self.assertIn("Docker Compose 2.38.2 or later is required", report["failures"][0])
+                        self.assertIn("docker-compose-plugin", report["failures"][0])
+            with patch.object(preflight.subprocess, "run", side_effect=FileNotFoundError):
+                self.assertIn("this host has none", preflight.compose_failure())

@@ -183,6 +183,10 @@ services:
   suite-admin-gateway:
     ports: !override
       - "${ADMIN_HTTPS_BIND:-127.0.0.1}:${ADMIN_HTTPS_PORT:-3443}:3443"
+    # Admin's own file mounts this from Compose's download cache, which is in the
+    # home folder of whoever starts the suite (recovery.py runs as root).
+    volumes:
+      - ${ADMIN_GATEWAY_CADDYFILE:-./etc/admin-gateway/Caddyfile}:/etc/caddy/Caddyfile:ro
   suite-admin:
     environment:
       - ROBIN_API_AUTH=${ROBIN_API_AUTH:?Set the unique API credential for trusted suite clients}

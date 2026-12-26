@@ -1,6 +1,6 @@
 #!/bin/bash
 # Initialize directory structure and file permissions for Robin full suite.
-# Run after cloning: ./.suite/init-suite.sh --demo|--production
+# Run after cloning: sudo bash .suite/init-suite.sh --demo|--production
 
 set -euo pipefail
 
@@ -33,6 +33,10 @@ mkdir -p "$SCRIPT_DIR/../log/"{postgres,postgres-standby,clamav,clamav-2,rspamd,
 echo "Creating store directories..."
 mkdir -p "$SCRIPT_DIR/../store/"{robin,dovecot}
 
+# Robin Admin's Compose file, which the suite includes, declares the suite's
+# network external, and Compose never creates an external network.
+docker network inspect suite >/dev/null 2>&1 || docker network create suite >/dev/null
+
 # Generate a self-signed IMAP TLS certificate for the demo baseline, used by
 # Dovecot or by the Cyrus backend's IMAP proxy.
 # Production should mount operator-issued material via docker-compose.production.yaml.
@@ -51,6 +55,9 @@ echo "Setting file permissions..."
 chown 5000:5000 "$SCRIPT_DIR/../store/dovecot"
 chmod 750 "$SCRIPT_DIR/../store/dovecot"
 echo "  - Dovecot mailbox root owned by 5000:5000"
+# Rspamd's image never runs as root, so it cannot take over the folder itself.
+chown 11333:11333 "$SCRIPT_DIR/../log/rspamd" "$SCRIPT_DIR/../log/rspamd-2"
+echo "  - Rspamd log folders owned by 11333:11333"
 
 echo ""
 echo "✓ Initialization complete"
@@ -59,11 +66,12 @@ echo "Directory structure created:"
 tree -L 1 "$SCRIPT_DIR/../log" "$SCRIPT_DIR/../store" 2>/dev/null || (ls -la "$SCRIPT_DIR/../log/" && ls -la "$SCRIPT_DIR/../store/")
 
 echo ""
-echo "You can now run the full suite:"
-echo "  Configure .suite/.env and run init-secrets.sh first."
-echo "  docker compose --project-directory .suite up -d --build"
+echo "You can now run the full suite, from the .suite folder:"
+echo "  Configure .suite/.env and run sudo bash .suite/init-secrets.sh first."
+echo "  cd .suite"
+echo "  docker compose up -d --build"
 echo "  For production, also set MAIL_HOSTNAME and MAIL_TLS_DIR and include docker-compose.production.yaml."
 echo "  Demo listeners default to loopback; explicitly choose MAIL_BIND only after reviewing exposure."
 echo ""
-echo "Or run the integration tests:"
+echo "Or run the integration tests, from the checkout root:"
 echo "  docker compose --project-directory .integration --profile test run --rm integration-tests"

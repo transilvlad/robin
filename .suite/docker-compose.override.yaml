@@ -6,6 +6,10 @@ services:
   suite-admin-gateway:
     ports: !override
       - "${ADMIN_HTTPS_BIND:-127.0.0.1}:${ADMIN_HTTPS_PORT:-3443}:3443"
+    # Admin's own file mounts this from Compose's download cache, which is in the
+    # home folder of whoever starts the suite (recovery.py runs as root).
+    volumes:
+      - ${ADMIN_GATEWAY_CADDYFILE:-./etc/admin-gateway/Caddyfile}:/etc/caddy/Caddyfile:ro
 
   suite-admin:
     environment:
@@ -14,7 +18,8 @@ services:
       - DB_USER=robin_admin
       - ROBIN_API_AUTH=${ROBIN_API_AUTH:?Set one unique Basic API credential shared only with Robin}
       - POSTGRES_ADMIN_DSN=postgresql://robin_monitor:${MONITOR_DB_PASSWORD:?Set a unique PostgreSQL monitoring password}@postgres-backend:5432/robin
-      - 'FLEET_SERVICES_BOOTSTRAP_JSON=[{"serviceId":"robin1","serviceType":"robin","name":"Robin Main","description":"Robin MTA logs via the suite agent.","logAgentId":"suite-admin-agent"}]'
+      # Replaces Robin Admin's default list, so it holds that list and this suite's Robin.
+      - 'FLEET_SERVICES_BOOTSTRAP_JSON=[{"serviceId":"suite-redis","serviceType":"redis","name":"Suite Redis","description":"Redis — direct via REDIS_ADMIN_DSN; logs via the suite agent.","logAgentId":"suite-admin-agent"},{"serviceId":"suite-postgres","serviceType":"postgres","name":"Suite PostgreSQL","description":"PostgreSQL — direct via POSTGRES_ADMIN_DSN; logs via the suite agent.","logAgentId":"suite-admin-agent"},{"serviceId":"suite-clamav","serviceType":"clamav","name":"Suite ClamAV","description":"ClamAV — direct via clamd; config and logs via the suite agent.","apiUrl":"http://antivirus-backend:3310","logAgentId":"suite-admin-agent","configAgentId":"suite-admin-agent"},{"serviceId":"rspamd","configAgentId":"suite-admin-agent"},{"serviceId":"suite-${MAILBOX_BACKEND:-dovecot}","serviceType":"${MAILBOX_BACKEND:-dovecot}","name":"Suite Mailbox","description":"Mailbox server — metrics, sessions, users, and logs via the suite agent (docker exec suite-${MAILBOX_BACKEND:-dovecot}).","agentId":"suite-admin-agent"},{"serviceId":"robin1","serviceType":"robin","name":"Robin Main","description":"Robin MTA logs via the suite agent.","logAgentId":"suite-admin-agent"}]'
     volumes:
       - ./etc/rspamd/local.d:/mnt/rspamd/local.d
       # Named volume: Admin's Rspamd workspace (scan-lab messages, training

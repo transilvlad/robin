@@ -35,7 +35,7 @@ class ProductionMailFlowTest(unittest.TestCase):
                 self.probe(fixture, "malware")
                 run(*fixture.command, "stop", "rspamd")
                 self.probe(fixture, "scanner-outage")
-                run(*fixture.command, "start", "--wait", "rspamd")
+                run(*fixture.command, "up", "-d", "--no-deps", "--no-recreate", "--wait", "--wait-timeout", "120", "rspamd")
                 (fixture.root / "rspamd" / "dkim" / "example.test.default.key").unlink()
                 run(*fixture.command, "restart", "rspamd")
                 self.probe(fixture, "missing-signing-key")

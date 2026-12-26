@@ -16,6 +16,11 @@ services:
       - ../etc/dovecot:/etc/dovecot:ro
       - ../../store/dovecot:/var/mail/vhosts
       - ../../log/dovecot:/var/log
+    # The image declares a volume here, which the suite does not use: mail is in
+    # /var/mail/vhosts. Without this, Docker adds a volume without a name, and
+    # recovery.py refuses to leave it out of a backup.
+    tmpfs:
+      - /srv/vmail:rw,noexec,nosuid,nodev,size=1m,mode=0700
     depends_on:
       suite-postgres:
         condition: service_healthy
@@ -33,13 +38,3 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-
-  suite-robin:
-    depends_on:
-      suite-dovecot:
-        condition: service_healthy
-
-  suite-roundcube:
-    depends_on:
-      suite-dovecot:
-        condition: service_healthy

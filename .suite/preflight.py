@@ -15,6 +15,8 @@ import sys
 CRITICAL_FILES = ("server.json5", "queue.json5", "dovecot.json5", "rspamd.json5", "clamav.json5")
 SHA256 = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
 MAX_DOCKER_INTEGER = 2 ** 63 - 1
+SOCKET_AGENT = "suite-admin-agent"
+MINIMUM_COMPOSE = (2, 38, 2)
 
 
 def positive_integer(value):
@@ -177,9 +179,27 @@ def service_failures(name, service, image_lock, containers):
                     f"{name}: non-mail listener is publicly published")
     for mount in service.get("volumes", []):
         if "docker.sock" in mount.get("source", ""):
-            require("host-control" in service.get("profiles", []),
+            # Robin Admin's co-located agent always has the socket and no profile. It is part of
+            # the reviewed release, which the image lock covers, and takes no connections.
+            require("host-control" in service.get("profiles", [])
+                    or name == SOCKET_AGENT and not service.get("ports"),
                     f"{name}: host-root-equivalent Docker socket is not explicit opt-in")
     return failures
+
+
+def compose_failure():
+    """Says why this host's Docker Compose cannot run the suite, or None if it can."""
+    needed = ".".join(map(str, MINIMUM_COMPOSE))
+    try:
+        found = subprocess.run(["docker", "compose", "version", "--short"], check=True, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        found = ""
+    version = re.match(r"v?(\d+)\.(\d+)\.(\d+)", found)
+    if version and tuple(map(int, version.groups())) >= MINIMUM_COMPOSE:
+        return None
+    return (f"Docker Compose {needed} or later is required, and this host has {found or 'none'}: install Docker's "
+            "docker-compose-plugin package (https://docs.docker.com/compose/install/linux/) or Ubuntu's docker-compose-v2")
 
 
 def audit_standby_host(compose, image_lock, containers):
@@ -336,6 +356,10 @@ def main():
             (arguments.database_json or arguments.postgres_container) and arguments.runtime_status):
         parser.error("--database-json or --postgres-container, and --runtime-status, are required"
                      " unless --standby-host")
+    outdated = compose_failure()
+    if outdated:
+        print(json.dumps({"status": "blocked", "failures": [outdated], "writesPerformed": False}, indent=2))
+        return 1
     try:
         read = lambda path: json.loads(path.read_text(encoding="utf-8-sig"))
         if arguments.standby_host:

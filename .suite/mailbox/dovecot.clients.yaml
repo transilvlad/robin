@@ -1,0 +1,12 @@
+# What Robin and Roundcube need of the Dovecot backend, extended by both in
+# ../docker-compose.yaml.
+services:
+  suite-robin:
+    depends_on:
+      suite-dovecot:
+        condition: service_healthy
+
+  suite-roundcube:
+    depends_on:
+      suite-dovecot:
+        condition: service_healthy

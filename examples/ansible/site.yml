@@ -63,7 +63,10 @@
 
     - name: Validate Compose feature support
       ansible.builtin.assert:
-        that: compose_version.stdout | regex_replace('^v', '') is version('2.24.6', '>=')
+        that: compose_version.stdout | regex_replace('^v', '') is version('2.38.2', '>=')
+        fail_msg: >-
+          The suite needs Docker Compose 2.38.2 or later. Install Docker's docker-compose-plugin package, or
+          Ubuntu's docker-compose-v2 (doc/developer/robin-suite.md, "Host requirements").
 
     - name: Check operator-provided TLS files
       ansible.builtin.stat:
@@ -164,13 +167,15 @@
 
     - name: Validate effective Compose configuration without displaying credentials
       ansible.builtin.command:
-        argv: [docker, compose, --project-directory, "{{ robin_suite_install_dir }}/.suite", config, --quiet]
+        # Compose looks up the file names in .env's COMPOSE_FILE here.
+        chdir: "{{ robin_suite_install_dir }}/.suite"
+        argv: [docker, compose, config, --quiet]
       changed_when: false
       no_log: true
 
     - name: Build and start the suite
       ansible.builtin.command:
-        argv: [docker, compose, --project-directory, "{{ robin_suite_install_dir }}/.suite",
-               up, --detach, --build, --wait, --wait-timeout, "600"]
+        chdir: "{{ robin_suite_install_dir }}/.suite"
+        argv: [docker, compose, up, --detach, --build, --wait, --wait-timeout, "600"]
       changed_when: true
       no_log: true

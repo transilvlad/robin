@@ -66,20 +66,6 @@ services:
       timeout: 5s
       retries: 5
 
-  suite-robin:
-    depends_on:
-      suite-cyrus:
-        condition: service_healthy
-    networks:
-      suite-mailbox:
-        aliases:
-          - mta-backend
-
-  suite-roundcube:
-    depends_on:
-      suite-imap-proxy:
-        condition: service_healthy
-
 networks:
   # Cyrus with its only clients: Robin (LMTP delivery, login callbacks) and the
   # IMAP proxy. Not internal, so the proxy can still publish port 993.

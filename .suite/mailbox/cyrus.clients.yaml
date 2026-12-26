@@ -1,0 +1,16 @@
+# What Robin and Roundcube need of the Cyrus backend, extended by both in
+# ../docker-compose.yaml.
+services:
+  suite-robin:
+    depends_on:
+      suite-cyrus:
+        condition: service_healthy
+    networks:
+      suite-mailbox:
+        aliases:
+          - mta-backend
+
+  suite-roundcube:
+    depends_on:
+      suite-imap-proxy:
+        condition: service_healthy

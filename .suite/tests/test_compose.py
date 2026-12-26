@@ -39,7 +39,9 @@ def production_model(fixture, backend="dovecot", production=True, overrides=None
     services["suite-admin-gateway"]["ports"] = ["3443:3443"]
     admin.write_text(json.dumps({"services": services}), encoding="utf-8")
     admin_overlay = fixture.root / "admin-suite.json"
-    admin_overlay.write_text('{"services": {}}', encoding="utf-8")
+    # Robin Admin's suite file declares this network, which Compose 2 lets the suite repeat only word for word.
+    admin_overlay.write_text(json.dumps({"services": {}, "networks": {"suite": {"external": True, "name": "suite"}}}),
+                             encoding="utf-8")
     values = {
         "ROBIN_ADMIN_COMPOSE_FILE": str(admin),
         "ROBIN_ADMIN_SUITE_COMPOSE_FILE": str(admin_overlay),
@@ -312,6 +314,11 @@ class ComposeModelTest(unittest.TestCase):
         template_environment.filters["b64decode"] = lambda value: base64.b64decode(value).decode()
         template = template_environment.from_string(
             (examples / "templates" / "env.j2").read_text(encoding="utf-8"))
+        tasks = [task["ansible.builtin.command"] for play in yaml.safe_load((examples / "site.yml").read_text())
+                 for task in play["tasks"] if "ansible.builtin.command" in task]
+        compose_tasks = [task for task in tasks if task["argv"][:2] == ["docker", "compose"]
+                         and "version" not in task["argv"]]
+        self.assertEqual(2, len(compose_tasks))
         for backend in ("dovecot", "cyrus"):
             with self.subTest(backend=backend), DockerFixture() as fixture:
                 production_model(fixture, backend)
@@ -340,6 +347,17 @@ class ComposeModelTest(unittest.TestCase):
                     "ROBIN_ADMIN_SUITE_COMPOSE_FILE": str(fixture.root / "admin-suite.json"),
                 })
                 services = compose_model(suite, values)["services"]
+                # COMPOSE_FILE in .env names files relative to the folder a command runs in.
+                for task in compose_tasks:
+                    folder = template_environment.from_string(task.get("chdir", "/")).render(**variables)
+                    environment = {name: value for name, value in os.environ.items()
+                                   if not name.startswith("COMPOSE_")}
+                    options = task["argv"][:next(position for position, word in enumerate(task["argv"])
+                                                 if word in ("config", "up"))]
+                    files = run(*(template_environment.from_string(word).render(**variables) for word in options),
+                                "config", "--no-env-resolution", "--format", "json", cwd=folder, env=environment)
+                    self.assertEqual(services["suite-robin"]["image"],
+                                     json.loads(files)["services"]["suite-robin"]["image"])
                 expected = "suite-admin:" + variables["robin_suite_secrets"]["api"]
                 self.assertEqual(expected, services["suite-robin"]["environment"]["ROBIN_API_AUTH"])
                 self.assertEqual(expected, services["suite-admin"]["environment"]["ROBIN_API_AUTH"])
@@ -644,6 +662,121 @@ class ProductionHardeningModelTest(unittest.TestCase):
             # A promoted standby keeps the primary's budget until it is restarted as suite-postgres.
             self.assertIn(f"-c {setting}={settings[setting]}", standby)
 
+
+@unittest.skipUnless(os.environ.get("ROBIN_SUITE_DOCKER_TEST") == "1",
+                     "Opt in to isolated Compose model acceptance")
+class SuiteWiringTest(unittest.TestCase):
+    def test_the_gateway_configuration_comes_from_the_suite_not_from_a_download_cache(self):
+        # A path in one user's home folder gives root's Compose, as recovery.py
+        # runs it, another configuration hash than the containers have.
+        for production, override in ((False, True), (True, True), (True, False)):
+            with self.subTest(production=production, override=override), DockerFixture() as fixture:
+                model = production_model(fixture, production=production, override_file=override)
+                mounts = {mount["target"]: mount for mount in model["services"]["suite-admin-gateway"]["volumes"]}
+                mount = mounts["/etc/caddy/Caddyfile"]
+                self.assertEqual(fixture.root / ".suite" / "etc" / "admin-gateway" / "Caddyfile",
+                                 Path(mount["source"]))
+                self.assertTrue(mount["read_only"])
+        self.assertTrue((SUITE / "etc" / "admin-gateway" / "Caddyfile").is_file())
+
+    def test_admin_registers_its_own_services_and_this_suites_robin(self):
+        for backend in ("dovecot", "cyrus"):
+            with self.subTest(backend=backend), DockerFixture() as fixture:
+                environment = production_model(fixture, backend)["services"]["suite-admin"]["environment"]
+                entries = {entry["serviceId"]: entry
+                           for entry in json.loads(environment["FLEET_SERVICES_BOOTSTRAP_JSON"])}
+                self.assertEqual({"suite-redis", "suite-postgres", "suite-clamav", "rspamd",
+                                  "suite-" + backend, "robin1"}, set(entries))
+                self.assertEqual(backend, entries["suite-" + backend]["serviceType"])
+                self.assertEqual("robin", entries["robin1"]["serviceType"])
+
+    def test_every_volume_an_image_declares_is_mounted(self):
+        # Docker adds a volume without a name for any other, which recovery.py refuses to leave out.
+        with DockerFixture() as fixture:
+            services = production_model(fixture)["services"]
+            for name in ("suite-postgres", "suite-redis", "suite-clamav", "suite-rspamd",
+                         "suite-roundcube", "suite-dovecot"):
+                service = services[name]
+                if subprocess.run(["docker", "image", "inspect", service["image"]],
+                                  capture_output=True, timeout=60).returncode:
+                    run("docker", "pull", "--quiet", service["image"], timeout=900)
+                declared = json.loads(run("docker", "image", "inspect", "--format",
+                                          "{{json .Config.Volumes}}", service["image"])) or {}
+                covered = {mount["target"] for mount in service.get("volumes", [])} | {
+                    mount.split(":")[0] for mount in service.get("tmpfs", [])}
+                self.assertLessEqual(set(declared), covered, name)
+
+
+class SuiteConfigurationTest(unittest.TestCase):
+    def test_bots_post_to_the_gateways_role_alias(self):
+        hosts = re.findall(r'^\s*endpoint: "https?://([^:/"]+)',
+                           (SUITE / "cfg" / "bots.json5").read_text(encoding="utf-8"), re.MULTILINE)
+        self.assertEqual(["admin-gateway"] * 3, hosts)
+        # The name Robin Admin's gateway certificate and site cover.
+        self.assertIn("admin-gateway:3443",
+                      (SUITE / "etc" / "admin-gateway" / "Caddyfile").read_text(encoding="utf-8"))
+
+    def test_the_mailbox_copy_runs_as_root_with_no_more_than_reading_its_secrets(self):
+        import yaml
+
+        services = yaml.safe_load((SUITE / "migration" / "compose.yaml").read_text(encoding="utf-8"))["services"]
+        self.assertEqual("0:0", services["imapsync"]["user"])
+        self.assertEqual(["ALL"], services["imapsync"]["cap_drop"])
+        self.assertEqual(["DAC_READ_SEARCH"], services["imapsync"]["cap_add"])
+        self.assertEqual(["no-new-privileges:true"], services["imapsync"]["security_opt"])
+
+    def test_webmails_one_address_may_submit_for_many_users(self):
+        for folder in ("cfg", "cfg-production"):
+            text = (SUITE / folder / "server.json5").read_text(encoding="utf-8")
+            inbound = text[text.index("smtpConfig: {"):text.index("secureConfig: {")]
+            submission = text[text.index("submissionConfig: {"):]
+            for setting, more in (("maxConnectionsPerIp", 2), ("maxConnectionsPerWindow", 4)):
+                one, webmail = (int(re.search(setting + r": (\d+)", block).group(1))
+                                for block in (inbound, submission))
+                self.assertGreaterEqual(webmail, more * one, (folder, setting))
+            workers = int(re.search(r"maximumPoolSize: (\d+)", submission).group(1))
+            open_per_ip = int(re.search(r"maxConnectionsPerIp: (\d+)", submission).group(1))
+            self.assertLessEqual(5 * open_per_ip, workers, "A few addresses must not take every worker")
+
+
+class SuiteUserHintsTest(unittest.TestCase):
+    """init-secrets.sh leaves the secrets folder to root; what a normal user is then told."""
+
+    def test_compose_commands_are_documented_from_the_suite_folder(self):
+        # Compose looks up COMPOSE_FILE's relative names in the current directory, not in
+        # --project-directory, so from the checkout root the production file list is not found.
+        root = SUITE.parent
+        paths = [root / "readme.md", *(root / "doc").rglob("*.md"), *SUITE.glob("*.sh"),
+                 *(path for path in (root / "examples").rglob("*") if path.suffix in (".md", ".yml", ".yaml"))]
+        for path in paths:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "compose" in line:
+                    self.assertNotRegex(line, r"--project-directory[ =,]+\S*\.suite", path)
+
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0, "Requires Linux root")
+    def test_a_normal_user_is_told_to_use_sudo(self):
+        with DockerFixture() as fixture:
+            suite = fixture.root / ".suite"
+            (suite / "migration").mkdir(parents=True)
+            os.chmod(fixture.root, 0o755)
+            for name in ("init-secrets.sh", "migration/migrate-mailboxes.sh"):
+                shutil.copyfile(SUITE / name, suite / name)
+            run(bash(), str(suite / "init-secrets.sh"))
+            tools = fixture.root / "bin"
+            tools.mkdir()
+            # suite-dovecot is stopped, and the other two run.
+            (tools / "docker").write_text('#!/bin/sh\ncase "$*" in *suite-dovecot) echo false ;; *) echo true ;; esac\n')
+            (tools / "docker").chmod(0o755)
+            for name in ("init-secrets.sh", "migration/migrate-mailboxes.sh"):
+                with self.subTest(script=name):
+                    result = subprocess.run([bash(), str(suite / name)], user=65534, group=65534, extra_groups=[],
+                                            env={"PATH": f"{tools}:{os.environ['PATH']}"},
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(1, result.returncode)
+                    self.assertIn(f"sudo bash {suite / name}", result.stderr)
+                    self.assertNotIn("Operation not permitted", result.stderr)
+
+
 class InitSuiteTest(unittest.TestCase):
     def test_production_refuses_unknown_database_state_before_writes(self):
         with DockerFixture() as fixture:
@@ -679,3 +812,30 @@ class InitSuiteTest(unittest.TestCase):
                     "fixture", str(script))
             self.assertIn("not a production migration", refused.exception.stderr)
             self.assertFalse((fixture.root / "log").exists())
+
+    def test_the_network_robin_admin_declares_external_is_created_once(self):
+        for exists in (False, True):
+            with self.subTest(exists=exists), DockerFixture() as fixture:
+                suite = fixture.root / ".suite"
+                suite.mkdir()
+                script = suite / "init-suite.sh"
+                shutil.copyfile(SUITE / script.name, script)
+                calls = fixture.root / "calls"
+                run(bash(), "-c",
+                    'docker() { echo "$*" >> "$CALLS"; [ "$1 $2" != "network inspect" ] || return "$MISSING"; }; '
+                    'chown() { :; }; script="$1"; set -- --production; source "$script"', "fixture", str(script),
+                    env={**os.environ, "CALLS": calls.as_posix(), "MISSING": "0" if exists else "1"})
+                self.assertEqual([] if exists else ["network create suite"],
+                                 [call for call in calls.read_text().splitlines() if "create" in call])
+
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() == 0, "Requires Linux root")
+    def test_services_without_root_own_their_folders(self):
+        for mode in ("--demo", "--production"):
+            with self.subTest(mode=mode), DockerFixture() as fixture:
+                suite = fixture.root / ".suite"
+                suite.mkdir()
+                shutil.copyfile(SUITE / "init-suite.sh", suite / "init-suite.sh")
+                run(bash(), "-c", 'docker() { :; }; set -- "$1" "$2"; source "$1" "$2"',
+                    "fixture", str(suite / "init-suite.sh"), mode)
+                for name, owner in (("log/rspamd", 11333), ("log/rspamd-2", 11333), ("store/dovecot", 5000)):
+                    self.assertEqual(owner, (fixture.root / name).stat().st_uid, name)

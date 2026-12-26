@@ -150,7 +150,7 @@
 
       // DMARC bot endpoint configuration
       // Full URL to POST parsed DMARC reports to (use Docker network hostname)
-      endpoint: "https://robin-admin-caddy:3443/api/dmarc/reports",
+      endpoint: "https://admin-gateway:3443/api/dmarc/reports",
 
       // Skip TLS certificate verification (for self-signed certs)
       // Set to false in production with valid certificates
@@ -191,7 +191,7 @@
 
       // TLSRPT bot endpoint configuration
       // Full URL to POST parsed TLSRPT reports to (use Docker network hostname)
-      endpoint: "https://robin-admin-caddy:3443/api/tlsrpt/reports",
+      endpoint: "https://admin-gateway:3443/api/tlsrpt/reports",
 
       // Skip TLS certificate verification (for self-signed certs)
       insecure: true,
@@ -231,7 +231,7 @@
 
       // Forensic bot endpoint configuration
       // Full URL to POST parsed forensic reports to (use Docker network hostname)
-      endpoint: "https://robin-admin-caddy:3443/api/forensic/reports",
+      endpoint: "https://admin-gateway:3443/api/forensic/reports",
 
       // Skip TLS certificate verification (for self-signed certs)
       insecure: true,

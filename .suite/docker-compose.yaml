@@ -23,8 +23,9 @@ include:
       - ${ROBIN_ADMIN_COMPOSE_FILE:-https://github.com/transilvlad/robin-admin.git#v${ROBIN_ADMIN_VERSION:-1.8.0}:docker-compose.yaml}
       - ${ROBIN_ADMIN_SUITE_COMPOSE_FILE:-https://github.com/transilvlad/robin-admin.git#v${ROBIN_ADMIN_VERSION:-1.8.0}:docker-compose.suite.yaml}
     env_file: .env
-  # Mailbox backend. Each file defines the IMAP/LMTP services and the
-  # dependencies Robin and Roundcube need on them.
+  # Mailbox backend. Each file defines the IMAP/LMTP services; its .clients.yaml
+  # has what Robin and Roundcube need of them, which those two extend below:
+  # Compose 2 does not let an included file add to a service of this one.
   - path: mailbox/${MAILBOX_BACKEND:-dovecot}.yaml
 
 services:
@@ -34,6 +35,8 @@ services:
     # A fixed major version: a later one keeps its data in another directory of the volume.
     image: ${POSTGRES_IMAGE:-postgres:18}
     container_name: suite-postgres
+    # Gives PostgreSQL its log folder and checks the first start (postgres-entrypoint.sh).
+    entrypoint: ["sh", "/etc/postgresql/suite-start.sh"]
     command:
       - "postgres"
       - "-c"
@@ -58,6 +61,7 @@ services:
       # Named volume: PostgreSQL's small synchronous writes are slow through
       # Docker Desktop bind mounts on Windows and macOS.
       - postgres-data:/var/lib/postgresql
+      - ./postgres-entrypoint.sh:/etc/postgresql/suite-start.sh:ro
       - ./db-init:/docker-entrypoint-initdb.d:ro
     networks:
       suite:
@@ -70,6 +74,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      # After a crash PostgreSQL replays its WAL before it answers.
+      start_period: 300s
 
   # Redis for Rspamd. Its config file lives in the data volume so CONFIG REWRITE
   # persists. No port is published: it has no authentication.
@@ -195,6 +201,9 @@ services:
 
   # Robin MTA server.
   suite-robin:
+    extends:
+      file: mailbox/${MAILBOX_BACKEND:-dovecot}.clients.yaml
+      service: suite-robin
     container_name: suite-robin
     restart: unless-stopped
     stop_grace_period: 20s
@@ -246,6 +255,9 @@ services:
 
   # Roundcube webmail for user access.
   suite-roundcube:
+    extends:
+      file: mailbox/${MAILBOX_BACKEND:-dovecot}.clients.yaml
+      service: suite-roundcube
     image: roundcube/roundcubemail:latest
     container_name: suite-roundcube
     depends_on:
@@ -277,9 +289,11 @@ services:
       - ../log/roundcube:/var/log
 
 networks:
+  # As Robin Admin's file declares it, word for word, which Compose 2 requires of
+  # anything declared both here and in an included file. init-suite.sh creates it.
   suite:
+    external: true
     name: suite
-    driver: bridge
   # Scanners and their state. Rspamd's scanning worker (which DKIM-signs for a
   # supplied authenticated user) and clamd (which obeys SHUTDOWN) have no
   # authentication, so only Robin and Robin Admin join this network; webmail,

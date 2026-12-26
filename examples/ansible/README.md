@@ -8,7 +8,8 @@ It deliberately refuses existing PostgreSQL data or suite containers; it is not
 an automatic migration, upgrade, credential rotation or cleanup playbook.
 Failures leave state for investigation, not an automatic reset/retry.
 
-Install Docker Engine and Compose 2.24.6+ on the host first. Configure firewall
+Install Docker Engine and [Compose 2.38.2 or later](../../doc/developer/robin-suite.md#host-requirements)
+on the host first. Configure firewall
 rules, confirm no conflicting SMTP/IMAP services, and supply a public CA mail
 certificate/key in a dedicated root-protected directory. Verify Docker's
 published-port firewall behavior externally; UFW alone is not a sufficient
