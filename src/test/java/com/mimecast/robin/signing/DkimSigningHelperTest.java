@@ -407,7 +407,7 @@ class DkimSigningHelperTest {
 
     static PrivateKey rsaKey() throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
-        generator.initialize(1024);
+        generator.initialize(2048);
         return generator.generateKeyPair().getPrivate();
     }
 
