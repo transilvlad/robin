@@ -41,10 +41,12 @@ cp .suite/.env.example .suite/.env
 Review all required values and set unique secrets and absolute host log paths in `.suite/.env`. Choose `MAILBOX_BACKEND=cyrus` before initialisation to try the recommended production backend. The template defaults to Dovecot. Existing mailboxes require a [planned migration](doc/developer/suite-mailbox-backends.md).
 
 ```bash
-bash .suite/init-secrets.sh
+# With Docker Desktop on Windows or macOS, run the first two without sudo.
+sudo bash .suite/init-secrets.sh
 sudo bash .suite/init-suite.sh --demo
-docker compose --project-directory .suite up -d --build
-docker compose --project-directory .suite ps
+cd .suite
+docker compose up -d --build
+docker compose ps
 ```
 
 Once the services are healthy, open [Robin Admin](https://localhost:3443) and [Roundcube](http://localhost:8888) on the host. Check the domain, mailbox and sender permissions for the primary address and any aliases, then [test delivery](doc/testing/full-suite.md). Keep demo credentials and certificates isolated. Restrict access to Robin Agent because the Docker socket gives it control of the host.

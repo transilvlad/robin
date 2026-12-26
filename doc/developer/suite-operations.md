@@ -5,6 +5,10 @@ host is production-ready. Use a dedicated Linux Docker host, a reviewed Git
 release, trusted image pins and the [deployment examples](../../examples/docker-compose/README.md).
 Never run the fault-injection `.integration/` tests against this deployment.
 
+In this guide, run every `docker compose` command in the `.suite` folder, where
+Compose finds the files that `COMPOSE_FILE` names in `.suite/.env`, and everything
+else from the checkout root, unless a block changes the folder itself.
+
 Production Dovecot replaces its demo certificate settings rather than loading
 them before an override. A clean production install needs only the operator's
 `fullchain.pem` and `privkey.pem`, not generated demo certificates.
@@ -53,7 +57,8 @@ configuration; do not rerun fresh-install initialization as a recovery shortcut.
 ## Cold backup
 
 `.suite/recovery.py` provides an explicit maintenance-window snapshot. It requires
-root, Python 3.11+, the local default Docker context, Git and Docker Compose. It
+root, Python 3.11+, the local default Docker context, Git and Docker Compose
+2.38.2 or later. It
 does not support a remote Docker daemon, externally hosted databases, external
 PostgreSQL tablespaces, or message files outside Compose mounts. Additional
 module stacks deployed by the installer are separate projects: back them up
@@ -78,7 +83,10 @@ snapshot**, not a portable logical dump. It also saves actual runtime images,
 image IDs, the Git revision, deployment inputs and previously running services.
 It does not rely on an image's mutable tag still pointing to the same build.
 The current Compose inputs must match the containers' recorded configuration
-hashes; take the backup **before** editing deployment settings. Missing mounted
+hashes, whichever user started the suite: Robin Admin's gateway mounts the suite's
+own `etc/admin-gateway/Caddyfile`, not the copy in that user's Compose cache. With
+the installer profile enabled, set `MODULE_INSTALLER_POLICY` to an absolute path
+for the same reason. Take the backup **before** editing deployment settings. Missing mounted
 data and unconfigured anonymous/runtime volumes stop backup instead of producing
 a success-shaped incomplete archive.
 
@@ -143,7 +151,9 @@ verification.
 2. Restore deployment inputs from `deployment.tar` into the new `.suite/`
    **before** resolving Compose. Review recorded `operatorInputs`, including
    any `external-inputs/` mapping, and restore required external file-backed
-   configs/secrets before configuration resolution. Review `.env` paths;
+   configs/secrets before configuration resolution. Extract as root with
+   `--numeric-owner`, as below: the owners and modes decide which service can
+   read each secret. Review `.env` paths;
    relocate `MAIL_TLS_DIR`
    to an empty dedicated directory on the new host if needed. Keep the same
    mounted basenames and service/target mapping. Copy the file-backed secrets
@@ -171,20 +181,22 @@ available for audit even when reconstruction uses the flattened model.
 
 ```bash
 # Extract only a trusted operator snapshot. This contains secrets.
-sudo tar -xpf /srv/restore/deployment.tar -C /opt/robin/.suite
+sudo tar --numeric-owner -xpf /srv/restore/deployment.tar -C /opt/robin/.suite
 sudo chmod 600 /opt/robin/.suite/.env
 cd /opt/robin
 sudo python3 .suite/recovery.py restore /srv/restore --confirm-fresh-target
 
+# A new host has no suite network yet, and Compose does not create it.
+docker network inspect suite >/dev/null 2>&1 || docker network create suite
+
 # Use the exact old runtime images. The image lock suppresses builds and pulls.
 # Include the production overlay only if it was used by the original deployment.
-docker compose --project-directory .suite \
-  -f .suite/docker-compose.yaml -f .suite/docker-compose.override.yaml \
-  -f .suite/docker-compose.production.yaml -f /srv/restore/images.yaml \
+cd .suite
+docker compose -f docker-compose.yaml -f docker-compose.override.yaml \
+  -f docker-compose.production.yaml -f /srv/restore/images.yaml \
   config --quiet
-docker compose --project-directory .suite \
-  -f .suite/docker-compose.yaml -f .suite/docker-compose.override.yaml \
-  -f .suite/docker-compose.production.yaml -f /srv/restore/images.yaml \
+docker compose -f docker-compose.yaml -f docker-compose.override.yaml \
+  -f docker-compose.production.yaml -f /srv/restore/images.yaml \
   up -d --no-build --pull never --wait --wait-timeout 600
 ```
 
@@ -194,6 +206,10 @@ release too; an image archive alone does not replace those source definitions.
 Do not restore to a new PostgreSQL major version. A physical backup is tied to
 its platform and database binary version; recover the old deployment first and
 perform a separate logical migration/`pg_upgrade` later.
+
+The volumes a restore creates do not carry Compose's labels. Compose 5 therefore
+leaves them in place on `docker compose down --volumes`; remove them by name
+(`docker volume ls`) when a restored deployment is really to be deleted.
 
 Portable mocked input/archive/restore checks can run without Docker:
 
@@ -266,7 +282,7 @@ restored as it was.
 1. Create the replication password; existing secrets are not rotated:
 
    ```bash
-   .suite/init-secrets.sh
+   sudo bash .suite/init-secrets.sh
    ```
 
 2. In `.suite/.env`, add the overlay after the other suite files and name the
@@ -344,11 +360,26 @@ Alert when either fails, and watch:
 - `pg_stat_archiver`: a rising `failed_count`, or a `last_failed_time` later
   than `last_archived_time`, means WAL is not reaching the repository, and
   PostgreSQL's log says why. A failing repository never stops PostgreSQL: WAL
-  waits in the data volume until `POSTGRES_ARCHIVE_QUEUE_MAX` (4GB) of it
-  waits, and then pgBackRest drops it, logging `dropped WAL file` for each, and
-  tells PostgreSQL it was archived. The archive then has a gap that
-  point-in-time recovery cannot cross: take a full backup once the repository
-  works again. `pgbackrest check` tests the whole path.
+  waits in the data volume until `POSTGRES_ARCHIVE_QUEUE_MAX` of it waits, and
+  then pgBackRest drops it, logging `dropped WAL file` for each, and
+  tells PostgreSQL it was archived, so `pg_stat_archiver` looks healthy again.
+  `pgbackrest check` tests the whole path.
+- The file `/var/lib/postgresql/pgbackrest-archive-gap` in `suite-postgres`. It
+  appears when WAL was dropped and says since when: the archive then has a gap that
+  point-in-time recovery cannot cross. PostgreSQL also warns about it at every
+  start. The file is in the data volume, so it stays with the former primary when
+  you [fail over](#failing-over-to-the-standby). Once the repository works again,
+  take a full backup and remove the file:
+
+  ```bash
+  docker compose exec suite-postgres test ! -e /var/lib/postgresql/pgbackrest-archive-gap || echo "ALERT: WAL archive gap"
+  ```
+
+  An idle suite writes a 16 MB segment every `POSTGRES_ARCHIVE_TIMEOUT` (60
+  seconds), about 1 GB an hour, and a busy one more. `.env.example` sets
+  `POSTGRES_ARCHIVE_QUEUE_MAX=16GB`, about 17 hours; without the setting it is
+  4GB, about 4 hours. Set it to the longest outage of the backup storage you must
+  ride out, and keep that much space free on the data volume.
 - The primary's container log: a warning that postgres cannot write to
   `/var/lib/pgbackrest` means archiving and backups fail until it can. The
   primary keeps the standby's slot, and with S3 pushes WAL there, in background
@@ -391,6 +422,11 @@ no client changes:
    docker compose exec -u postgres suite-postgres pgbackrest check
    docker compose exec -u postgres suite-postgres pgbackrest backup --type=full
    ```
+
+   The full backup is required, above all if the former primary had left WAL out
+   of the archive: its `pgbackrest-archive-gap` file is in its own volume, so the
+   promoted database does not warn of a gap from before the failover, and only a
+   new full backup closes it.
 
    With [S3](#copying-backups-to-s3), take a full backup there too: WAL still
    waiting in the former primary's S3 queue never reaches S3, so the S3 archive
@@ -610,6 +646,8 @@ no copy of the primary's local one.
    standby; on the primary, check that it streams over TLS:
 
    ```bash
+   # A new host has no suite network yet, and Compose does not create it.
+   docker network inspect suite >/dev/null 2>&1 || docker network create suite
    docker compose up -d --no-deps suite-postgres-standby
    docker compose exec -u postgres suite-postgres psql -c 'SELECT application_name, usename, state, ssl FROM pg_stat_replication JOIN pg_stat_ssl USING (pid)'
    ```
@@ -679,13 +717,20 @@ the build and runtime images for each deployed architecture, then check the
 running JVM and mail/TLS flows after deployment.
 
 1. Schedule a maintenance window, quiesce clients/automation and take a complete
-   snapshot. Confirm the snapshot exists off-host before changing state.
+   snapshot, or, where `recovery.py backup` refuses, a
+   [cold copy](#when-the-backup-refuses-before-the-upgrade). Confirm that it exists
+   off-host before changing state.
 2. Change to the reviewed source/image release without discarding local
    configuration or operator edits. Do not use forced Git resets. Keep secrets
    stable unless credential rotation is intentionally coordinated.
-3. Rerun `.suite/init-secrets.sh` before starting the new release. It creates
+3. Rerun `sudo bash .suite/init-secrets.sh` before starting the new release
+   (without `sudo` on Docker Desktop). It creates
    only the secret files the release adds, such as
-   `secrets/robin_admin_dkim_api_key`, and never changes existing ones. Docker
+   `secrets/robin_admin_dkim_api_key`, and never changes existing values. It
+   also gives each file to the
+   [container user that reads it](robin-suite.md#credentials-and-database-roles).
+   Installations that worked around this with their own `chown` or wider modes
+   get the owner's group and mode the script sets; the owner stays. Docker
    does not refuse to start without a secret file: it mounts a new empty
    directory in its place, which the script then refuses; remove that
    directory and rerun the script. Robin with DKIM signing from Robin Admin
@@ -696,6 +741,42 @@ running JVM and mail/TLS flows after deployment.
    check base **and per-server overrides**, not just `.suite/cfg`.
 5. Start and verify services, then verify mail flow and queue progression before
    admitting live traffic. Health checks only establish process/service health.
+
+This release needs Docker Compose 2.38.2 or later; `docker compose version` shows
+yours. [How to install it](robin-suite.md#host-requirements).
+
+Upgrading to this release recreates four containers whose definition changed:
+
+- `suite-postgres` runs the suite's entrypoint in the demo profile too, which
+  gives it its log folder. An existing database starts as before.
+- `suite-dovecot` no longer gets an unused volume without a name at `/srv/vmail`,
+  which made `recovery.py backup` refuse with "Unconfigured runtime volume".
+  Compose carries such a volume over to a recreated container, so tell it not to,
+  once, before you start the rest:
+  `docker compose up -d --renew-anon-volumes suite-dovecot`. Mail is in
+  `store/dovecot`, which this leaves as it is.
+- `suite-admin-gateway` mounts `.suite/etc/admin-gateway/Caddyfile`. A gateway
+  run from local Admin sources sets `ADMIN_GATEWAY_CADDYFILE` to theirs. Compare
+  the file with the release's `caddy/Caddyfile` when `ROBIN_ADMIN_VERSION` changes.
+- `suite-admin` gets a longer list of the suite's services,
+  `FLEET_SERVICES_BOOTSTRAP_JSON`.
+
+Moving between Docker Compose 2.x and 5.x recreates containers by itself, even
+with unchanged files.
+
+`recovery.py backup` compares every container with the files. Take the backup with
+the old files, before the upgrade, or with the new ones once a complete
+`docker compose up -d` has recreated all four containers. In between, for example
+after recreating `suite-dovecot` alone, it refuses with "differs from current
+Compose inputs".
+
+The submission listener now takes 25 open connections and 150 a minute from one
+address, where it took 10 and 30, because webmail submits for every user from one.
+An existing installation keeps its stored `server.json5`: set
+`submissionConfig.maxConnectionsPerIp` and `maxConnectionsPerWindow` there, through
+Admin, if webmail users see refused sends. The listener settings are read at
+start, so restart `suite-robin`. Likewise change the host in any
+report bot endpoint naming `robin-admin-caddy` to `admin-gateway`.
 
 `.suite/cfg` seeds Robin's configuration once, so an upgrade keeps an existing
 installation's `rspamd.json5`. A demo installation from before Robin signed with
@@ -736,6 +817,53 @@ release mutated state, stop it and recover the coherent pre-upgrade snapshot
 onto a fresh target. Account for mail accepted since that snapshot: restoring
 older data can lose new mail. Keep the newer state for reconciliation, rather
 than deleting it. Do not use `down -v`, delete `store/`, or auto-empty a queue.
+
+### When the backup refuses before the upgrade
+
+With the old files, the backup refuses on installations whose `suite-dovecot` has
+the unnamed volume. Copy the stopped suite by hand instead, before you change the
+checkout. As root, with the checkout in `/opt/robin` and room for the copy in
+`/srv/robin-cold`:
+
+```bash
+cd /opt/robin/.suite
+docker compose --profile "*" stop
+install -d -m 0700 /srv/robin-cold
+containers="$(docker compose --profile "*" ps --all --quiet)"
+for volume in $(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}' $containers | sort -u); do
+  docker run --rm --network none -v "$volume:/from:ro" -v /srv/robin-cold:/to alpine:3.23 \
+    tar --numeric-owner -cf "/to/$volume.tar" -C /from . || echo "FAILED: $volume"
+done
+tar --numeric-owner -cf /srv/robin-cold/checkout.tar -C /opt/robin . || echo "FAILED: checkout"
+# Folders outside the checkout are not in the copy; copy those with data too:
+docker inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{println .Source}}{{end}}{{end}}' $containers |
+  sort -u | grep -v '^/opt/robin/'
+```
+
+Continue only if nothing failed. The copy holds mail, passwords and keys, and is not
+encrypted: protect it like a snapshot. `recovery.py restore` does not read it. To go
+back to the old release with it, which drops everything received since:
+
+```bash
+cd /opt/robin/.suite
+docker compose --profile "*" down
+cd /
+mv /opt/robin /opt/robin-upgraded
+install -d /opt/robin
+tar --numeric-owner -xpf /srv/robin-cold/checkout.tar -C /opt/robin
+for archive in /srv/robin-cold/*.tar; do
+  volume="$(basename "$archive" .tar)"
+  [ "$volume" != checkout ] || continue
+  docker volume rm "$volume" && docker volume create "$volume" &&
+    docker run --rm --network none -v "$volume:/to" -v /srv/robin-cold:/from:ro alpine:3.23 \
+      tar --numeric-owner -xpf "/from/$volume.tar" -C /to || echo "FAILED: $volume"
+done
+cd /opt/robin/.suite
+docker compose up -d
+```
+
+Compose warns that it did not create these volumes, and uses them. Keep
+`/opt/robin-upgraded` until the old release works: it has the mail received since.
 
 ## Adding a Robin node
 
@@ -840,7 +968,7 @@ Start them with the profile, or set `COMPOSE_PROFILES=scanner-replicas` in
 `.suite/.env`:
 
 ```bash
-docker compose --project-directory .suite --profile scanner-replicas up -d
+docker compose --profile scanner-replicas up -d
 ```
 
 With the production overlay, each replica takes the image, limits, settings and
@@ -877,15 +1005,16 @@ database** in an empty volume. Before starting the new release, take a backup,
 stop the old services and copy each folder into its volume:
 
 ```bash
-docker compose --project-directory .suite stop suite-postgres suite-clamav suite-admin
-docker compose --project-directory .suite up --no-start --no-deps suite-postgres suite-clamav suite-admin
-docker run --rm -v "$PWD/store/postgres:/from:ro" -v suite-postgres-data:/to alpine:3.23 \
+cd .suite
+docker compose stop suite-postgres suite-clamav suite-admin
+docker compose up --no-start --no-deps suite-postgres suite-clamav suite-admin
+docker run --rm -v "$PWD/../store/postgres:/from:ro" -v suite-postgres-data:/to alpine:3.23 \
   sh -ec 'cp -a /from/. /to/; chown -R 999:999 /to'
-docker run --rm -v "$PWD/store/clamav:/from:ro" -v suite-clamav-data:/to alpine:3.23 \
+docker run --rm -v "$PWD/../store/clamav:/from:ro" -v suite-clamav-data:/to alpine:3.23 \
   sh -ec 'cp -a /from/. /to/; chown -R 100:101 /to'
-docker run --rm -v "$PWD/store/rspamd:/from:ro" -v suite-rspamd-store:/to alpine:3.23 \
+docker run --rm -v "$PWD/../store/rspamd:/from:ro" -v suite-rspamd-store:/to alpine:3.23 \
   sh -ec 'cp -a /from/. /to/; chown -R 1000:1000 /to'
-docker compose --project-directory .suite up -d
+docker compose up -d
 ```
 
 Verify the databases and mail flow before deleting the old folders.
@@ -952,7 +1081,7 @@ ceilings, not reservations or a proven user/message capacity:
 | Redis | 512 MiB | 1 | 128 |
 | Rspamd | 1 GiB | 2 | 256 |
 | ClamAV | 4 GiB | 2 | 256 |
-| Robin | 1.5 GiB | 2 | 256 |
+| Robin | 1.5 GiB | 2 | 768 |
 | Roundcube | 512 MiB | 1 | 128 |
 | Dovecot or Cyrus | 1 GiB | 2 | 384 |
 | Cyrus IMAP proxy, when selected | 128 MiB | 1 | 64 |
@@ -985,8 +1114,8 @@ ended. New databases apply the caps at initialization; an existing database
 needs them applied once, which is safe to repeat:
 
 ```bash
-docker compose --project-directory .suite exec -T suite-postgres \
-  psql -v ON_ERROR_STOP=1 -U postgres -d robin < .suite/db-init/04-connection-limits.sql
+docker compose exec -T suite-postgres \
+  psql -v ON_ERROR_STOP=1 -U postgres -d robin < db-init/04-connection-limits.sql
 ```
 
 Raise a role's cap with `ALTER ROLE ... CONNECTION LIMIT` when measurements
@@ -1133,7 +1262,7 @@ openssl pkey -in /etc/robin/mail-tls/privkey.pem -pubout -outform DER |
 # After verified replacement, reload startup-loaded mail certificates
 # (suite-imap-proxy instead of suite-dovecot with the Cyrus backend).
 # Use the complete reviewed production Compose chain:
-docker compose --project-directory .suite restart suite-robin suite-dovecot
+docker compose restart suite-robin suite-dovecot
 ```
 
 Both production mailbox backends mount the complete TLS directory. Existing
@@ -1177,6 +1306,8 @@ sudo logrotate --debug /etc/logrotate.d/robin-suite
 Change the replacement path for another installation directory. The policy
 retains 14 rotations, compresses old logs, and checks for 50 MiB files whenever
 the host's logrotate scheduler runs; this is not a continuous disk-size ceiling.
+Installations with an earlier copy of the policy should install it again: it now
+covers Roundcube's `apache2` folder and the PostgreSQL standby's log.
 Verify that scheduler is enabled. `copytruncate` keeps existing writers attached
 but can lose log lines during its copy/truncate window; it never handles message
 payloads. PostgreSQL's production command uses a stable `postgresql.log` and

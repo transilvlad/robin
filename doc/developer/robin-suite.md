@@ -12,7 +12,8 @@ Production hardening is still in progress: deployment-specific production
 acceptance remains to be completed. Recovery tooling, operator procedures and
 [Compose/Ansible examples](../../examples/docker-compose/README.md) are provided;
 see [Suite operations](suite-operations.md) before upgrades or restores. The
-default compose path includes demo TLS material and sample mail accounts so a
+default compose path includes demo TLS material and three sample mailboxes with
+published passwords (see [Mailbox Provisioning](#mailbox-provisioning)) so a
 local suite can start; production deployments must include
 `docker-compose.production.yaml`, provide operator-issued TLS material, and
 provision their own users. Robin Admin is bound to
@@ -22,22 +23,43 @@ mounts the Docker socket, which grants host-level control. Robin Admin's module
 installer also mounts the Docker socket; it is disabled by default and should
 only be enabled on a trusted host.
 
+## Host requirements
+
+- **Docker Compose 2.38.2 or later**, version 5 included. Older ones refuse the
+  suite's Compose files with messages such as `conflicts with imported resource`,
+  or lack the option `recovery.py` needs. `docker compose version` shows yours.
+  Docker's own packages have a current one (`docker-compose-plugin`, see
+  [Docker's instructions](https://docs.docker.com/compose/install/linux/)), as does
+  `docker-compose-v2` in the updates of Ubuntu 22.04 and 24.04. Debian 13's
+  `docker-compose` is too old.
+- **Docker Engine run by root, without user-namespace remapping.** Rootless Docker
+  and the daemon's `userns-remap` are not supported: they give the containers other
+  user numbers than the host's, so the services could not read their secret files or
+  write to their folders. Docker Desktop is fine for a local suite.
+
 ## Quick Start
+
+In this guide, run every `docker compose` command for the suite in the `.suite`
+folder, and everything else from the checkout root. Compose looks up the files
+that `COMPOSE_FILE` names in `.suite/.env` in the folder a command is run from,
+whatever `--project-directory` says.
 
 ```bash
 # Local/demo deployment: configure independent Admin/module secrets
 cp .suite/.env.example .suite/.env
 # Edit every required .env value; use openssl rand -hex 32 for each secret
 # Optionally set MAILBOX_BACKEND=cyrus (default: dovecot)
-bash .suite/init-secrets.sh
-# Prepare log/data directories and mailbox ownership (requires chown privileges)
+# Both need root on Linux, to give files to the containers' users; not sudo on Docker Desktop
+sudo bash .suite/init-secrets.sh
+# Prepare log/data directories and their owners
 sudo bash .suite/init-suite.sh --demo
 
 # Start the complete suite
-docker compose --project-directory .suite up -d --build
+cd .suite
+docker compose up -d --build
 
 # Verify all services are healthy
-docker compose --project-directory .suite ps
+docker compose ps
 
 # Access webmail
 open http://localhost:8888
@@ -63,7 +85,7 @@ for switching an existing installation.
 The Robin Admin installer is optional. On a trusted host, enable it explicitly:
 
 ```bash
-docker compose --project-directory .suite --profile installer up -d
+docker compose --profile installer up -d
 ```
 
 ### Credentials and database roles
@@ -85,6 +107,76 @@ secrets. Application and maintenance passwords are ignored files created by
 
 `secrets/robin_admin_dkim_api_key` is not a database credential: it is the API
 key Robin presents to Robin Admin for DKIM signing keys.
+
+Compose mounts each file with the owner and mode it has on the host. On Linux,
+`init-secrets.sh` therefore runs as root and lets each file be read only by the
+user that reads it in a container; the folder itself is closed to other host
+accounts (mode 0700).
+
+| Files | Read by | Mode |
+|-------|---------|------|
+| `rspamd_controller.inc`, `rspamd_redis.inc` | Rspamd, group 11333 | 0640 |
+| `roundcube_des_key` | Roundcube's web server, group 33 | 0640 |
+| `robin_admin_dkim_api_key` | Robin Admin, group 1000, and Robin as root | 0640 |
+| Every other file | The container's root user, before it drops its rights | 0600 |
+
+Run without root on Linux, the script still creates the files, then stops and
+names those it could not hand over: rerun it with `sudo`, which changes no value.
+Rerun it too after an image changes the user its service runs as. Docker Desktop
+on Windows and macOS keeps no Linux owners and needs none of this.
+
+On its first start PostgreSQL checks these files, `DB_PASSWORD` and
+`MONITOR_DB_PASSWORD` before it creates a database: correct what its log names and
+start it again.
+
+#### If PostgreSQL's first start fails
+
+If the first start stops later, for example because a script in `db-init/` fails,
+the database exists without all of the suite's roles and tables. PostgreSQL then
+refuses to start on it, with `the first start, which created it, stopped before the
+suite's roles and tables were complete`. Nothing is removed. It refuses only the
+data directory that first start created: not a database of another major version, a
+restored backup or a promoted standby.
+
+1. Find and correct the cause, the first error in
+   `docker compose logs suite-postgres` or `log/postgres`.
+2. Check whether the directory holds data. This starts PostgreSQL on it for a
+   moment, out of reach of the network, and lists the number of rows in every table;
+   it changes none:
+
+   ```bash
+   docker compose stop suite-postgres
+   docker compose run --rm --no-deps suite-postgres check-data
+   ```
+
+   After a failed first start there are no rows but those of the `db-init/` scripts:
+   none in production, and in the demo three in `users` and one each in `aliases`
+   and `auto_aliases`.
+3. **Only if that is all there is**, remove the container and its volume, and start
+   again. `suite-postgres-data` is the default; use yours if you set
+   `POSTGRES_DATA_VOLUME`:
+
+   ```bash
+   docker compose rm -sf suite-postgres
+   docker volume rm suite-postgres-data
+   docker compose up -d
+   ```
+
+   If there is other data, or the check says that its listing is incomplete, keep
+   the volume. Copy it first, then remove only the mark, and PostgreSQL starts on
+   the directory as it is:
+
+   ```bash
+   docker compose run --rm --no-deps --entrypoint rm suite-postgres /var/lib/postgresql/suite-init-unfinished
+   docker compose up -d
+   ```
+
+   Then compare its roles and tables with `db-init/`, which does not run again.
+
+To [restore a pgBackRest backup](suite-operations.md#restoring-to-a-point-in-time)
+into that volume instead, run the check of step 2 first, which also shuts the
+database down properly, then restore with `--delta`: PostgreSQL starts on a restored
+directory without further steps.
 
 Robin and Admin still create/migrate their own tables, so they have CREATE on
 the `public` schema; neither has superuser, role-creation, or database-creation
@@ -108,8 +200,9 @@ database credential. Both private HTTP endpoints use Basic authentication;
 keep their network isolated because Basic does not encrypt credentials.
 The default demo endpoints remain unauthenticated, but Admin still requires this
 setting to issue management requests.
-The pinned public Admin release is 1.8.0. Admin 1.2.0 introduced authentication on
-management reload/status requests; older releases do not. Set `SUITE_LOG_MOUNT`
+The pinned public Admin release is 1.8.0 (`ROBIN_ADMIN_VERSION` in
+`.suite/.env.example`). It authenticates management reload/status requests, which
+releases before 1.2.0 do not. Set `SUITE_LOG_MOUNT`
 to this checkout's absolute `log` directory for the co-located agent.
 The production Cyrus backend passes the same credential to both the IMAP proxy
 and Cyrus's PAM callback. Rebuild the reviewed Cyrus image from this checkout
@@ -152,13 +245,13 @@ separate local CA may issue the certificate, but production must not reuse test
 keys. Inspect the model with:
 
 ```sh
-docker compose --project-directory .suite config --quiet
+docker compose config --quiet
 ```
 
 During a planned database maintenance window, apply it with:
 
 ```sh
-docker compose --project-directory .suite up -d --no-deps --force-recreate suite-postgres
+docker compose up -d --no-deps --force-recreate suite-postgres
 ```
 
 The entrypoint copies the mounted file secrets into a private tmpfs directory,
@@ -222,24 +315,35 @@ In the demo profile, Robin signs outbound mail itself with the DKIM keys Robin
 Admin keeps (`dkimSigning.keySource: "robin-admin"` in `.suite/cfg/rspamd.json5`).
 It asks Admin at `http://admin-backend:3001/api/dkim/signing-key` with the API
 key in `secrets/robin_admin_dkim_api_key`, which `init-secrets.sh` generates and
-the suite mounts into Robin as `/run/secrets/robin_admin_dkim_api_key`. Robin
-Admin must be given the same file to accept the key. No key
+the suite mounts into Robin and Robin Admin as
+`/run/secrets/robin_admin_dkim_api_key`. No key
 file is written for Robin. A domain without an active key in Admin is sent
 unsigned. While Admin does not answer, Robin uses its last answer for the
 domain, up to a day old, and refuses only the mail of domains it has none for
 with a temporary failure, so senders retry it; a key Admin refuses sends it unsigned and logs an
-ERROR. Robin Admin 1.8.0, the release the suite pins, has no such API and
-answers 404, so mail is sent unsigned, as it was before. See
+ERROR. Robin Admin has this API since 1.8.0, the release the suite pins; an
+older one answers 404, and mail is sent unsigned. See
 [keys from Robin Admin](../features/rspamd.md#keys-from-robin-admin). To rotate
 the API key, replace the file, then recreate `suite-robin` and Admin's backend.
 Robin refuses to start with signing enabled and the file missing or empty.
 
-The production profile keeps Rspamd as the only signer: its `rspamd.json5` has
-the same Robin Admin settings with Robin's own signing off.
+**In production, Rspamd signs, with a key you put in place by hand.** The
+production profile keeps Rspamd as the only signer: its `rspamd.json5` has
+the same Robin Admin settings with Robin's own signing off, and its
+`dkim_signing.conf` names one key file per domain, with the selector `default`.
+Robin Admin's **DKIM Keys** page does not drive that signing as shipped: a key
+generated, imported or promoted there has its own dated selector, and neither
+replaces the file below nor changes the selector Rspamd signs with. Do not take a
+key's state on that page as proof that production mail is signed with it. To
+manage production keys in Admin instead, change the signer first: let Admin manage
+`dkim_signing.conf`, or turn on Robin's own signing and Rspamd's off, as
+[Robin Admin's DKIM guide](https://github.com/transilvlad/robin-admin/blob/v1.8.0/doc/dkim-keys.md#where-keys-live)
+describes, and check a sent message's `DKIM-Signature` before relying on it.
 Provision a domain-specific DKIM private key at
 `.suite/etc/rspamd/production/local.d/dkim/<domain>.default.key` and publish its
 public key at `default._domainkey.<domain>`. The key directory is ignored by Git;
-restrict access while allowing Rspamd's worker UID to read the keys.
+restrict access while allowing Rspamd's worker UID to read the keys
+(`sudo chown root:11333` and `chmod 640` on each file).
 Production signing uses the authenticated task and header From domain, not
 client-supplied signing headers; Robin's sender grants remain the authorization
 boundary. Inbound mail is not signed. A missing key produces **no signature**,
@@ -285,7 +389,7 @@ Provision an enabled `mail_domains` row and explicit `mail_sender_grants` for
 each account before submission. The initial migration creates primary grants
 only for users already present when it runs; later provisioning must maintain
 those rows too. Receiving aliases do not automatically grant send-as rights.
-Admin 1.2.0 exposes this as an explicit **Domains & send-as** workflow, not an
+Robin Admin exposes this as an explicit **Domains & send-as** workflow, not an
 automatic part of Users CRUD. An administrator must approve/enable the domain,
 create the mailbox and add its matching `primary` grant before opening access.
 Editor-level account creation alone does not finish provisioning. Alias-only
@@ -352,8 +456,8 @@ Existing sample users are not deleted automatically: explicitly remove or rotate
 them after checking for data that must be retained. Never delete the existing
 database directory or use `down -v` as a migration procedure.
 
-Use `--project-directory .suite` (or run `docker compose` from inside `.suite/`)
-rather than `-f .suite/docker-compose.yaml`: passing `-f` skips
+Run `docker compose` inside `.suite` rather than with
+`-f .suite/docker-compose.yaml`: passing `-f` skips `COMPOSE_FILE` and
 `docker-compose.override.yaml`, which points Robin Admin's mounts at this suite.
 The included Robin Admin Compose files and images share `ROBIN_ADMIN_VERSION`;
 update that value in `.suite/.env` when moving to another published version.
@@ -452,9 +556,8 @@ on a private address with `docker-compose.postgres-remote-standby.yaml`.
 For temporary local diagnostics, explicitly include all three Compose files:
 
 ```bash
-docker compose --project-directory .suite \
-  -f .suite/docker-compose.yaml -f .suite/docker-compose.override.yaml \
-  -f .suite/docker-compose.host.yaml up -d
+docker compose -f docker-compose.yaml -f docker-compose.override.yaml \
+  -f docker-compose.host.yaml up -d
 ```
 
 This adds loopback-only PostgreSQL `5434`, Robin APIs `28080`/`28090`, and the
@@ -529,6 +632,7 @@ All suite-specific files are organized under `.suite/`:
 │   ├── roundcube/        # Verified TLS/submission and session-key configuration
 │   ├── cyrus/            # Cyrus IMAP configuration (imapd.conf, cyrus.conf)
 │   ├── imap-proxy/       # nginx IMAP proxy for Cyrus
+│   ├── admin-gateway/    # Robin Admin gateway's Caddyfile, from the pinned release
 │   └── dovecot/          # Dovecot configuration files
 │       ├── conf.d/       # Dovecot config includes
 │       ├── dovecot.conf  # Main Dovecot config
@@ -539,35 +643,56 @@ All suite-specific files are organized under `.suite/`:
 ├── secrets/              # Ignored database credentials and webmail encryption key
 └── db-init/              # New-database initialization scripts
     ├── 00-create-roles.sh
-    ├── 01-create-users.sql
-    └── 02-create-roundcube-db.sql
+    ├── 01-create-users.sql          # Tables and the demo's sample mailboxes
+    ├── 02-create-roundcube-db.sql
+    ├── 03-mail-domains-and-sender-grants.sql
+    ├── 04-connection-limits.sql
+    └── 99-finish.sh                 # Marks the database complete
 
 # Shared with main project:
-log/                      # All suite logs (suite.log, suite-YYYYMMDD.log)
-store/                    # All persistent data
-├── postgres/             # PostgreSQL database
-├── clamav/               # ClamAV virus definitions
-├── rspamd/               # Rspamd learning data
-├── roundcube/            # Roundcube sessions
-├── tmp/                  # Robin temporary storage
-└── queue/                # Robin relay queue storage
+log/                      # Service logs, one folder each (log/robin/robin.log, ...)
+store/
+├── robin/                # Robin's message storage, including queued message bodies
+└── dovecot/              # Mailboxes, with the Dovecot backend
 ```
+
+Everything else that must survive is in named Docker volumes, not in `store/`:
+
+| Volume | Holds |
+|--------|-------|
+| `suite-postgres-data` | PostgreSQL: users, configuration, queue rows, Admin and webmail data |
+| `suite-cyrus-data` | Mailboxes, with the Cyrus backend |
+| `suite-redis-data` | Rspamd's learned statistics and state |
+| `suite-rspamd-data`, `suite-rspamd-store` | Rspamd's own data; Admin's Rspamd workspace |
+| `suite-clamav-data` | ClamAV signatures, downloaded again if lost |
+
+Robin Admin adds its own, and `robin-config` caches Robin's configuration. Back
+them up with [the cold backup](suite-operations.md#cold-backup): a copy of
+`store/` alone has no accounts and no queue.
 
 ## Mailbox Provisioning
 
-There are no default mailbox users, aliases, or local test-authentication accounts.
-Provision real domains and mailbox users through Admin before routing mail to this
-deployment. The integration-only accounts remain in `.integration/`.
+A production database (`docker-compose.production.yaml` applied before the first
+start) has no mailbox users or aliases. Provision real domains and mailbox users
+through Admin before routing mail to it.
+
+The demo profile creates three sample mailboxes, `tony@example.com`,
+`pepper@example.com` and `happy@example.com`, and two aliases. Their passwords are
+published in `.suite/db-init/01-create-users.sql`, and the demo relays mail for a
+signed-in user to the internet. **Anyone who can reach a demo's submission or IMAP
+port can sign in and send mail through it**: keep `MAIL_BIND` on `127.0.0.1`, and
+before exposing the ports, change these passwords or delete the accounts in Admin.
+Adding the production overlay later does not remove them; preflight reports them.
 
 ## Common Operations
 
 ### Start/Stop Suite
 ```bash
 # Start
-docker compose --project-directory .suite up -d
+docker compose up -d
 
 # Stop
-docker compose --project-directory .suite down
+docker compose down
 
 # Named volumes and host data are retained by default; back them up before maintenance.
 ```
@@ -624,7 +749,7 @@ Pass: your mailbox password
 
 Before any shared or production deployment:
 
-1. **Provision mailboxes** - Create real users and aliases; no sample users are installed
+1. **Provision mailboxes** - Create real users and aliases; a new production database has none, while one first started as a demo still has the sample mailboxes with published passwords
 2. **Provision independent secrets** - Generate database secret files and configure Admin, monitoring, agent and module secrets in `.suite/.env`
 3. **Protect Robin Admin** - Keep the gateway on loopback behind a trusted reverse proxy/firewall; the co-located agent runs as root with Docker socket access
 4. **Keep the installer disabled** unless required, and only enable it on a trusted host; it also has Docker socket access

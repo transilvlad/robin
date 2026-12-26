@@ -7,7 +7,8 @@ secrets, TLS, private management network, scanners and real mailbox delivery.
 It does not copy mail configuration or enable test features.
 
 Use a dedicated Linux Docker host with Git, Python 3.11+, OpenSSL and Docker
-Compose 2.24.6+ (supporting remote includes and `!override`). Budget memory for
+Compose 2.38.2 or later ([host requirements](../../doc/developer/robin-suite.md#host-requirements)).
+Budget memory for
 ClamAV and the JVM: core production limits total 9.5 GiB with Dovecot, plus
 Admin/observability/modules and host headroom. Plan from 16 GiB, then measure;
 this is not a user-count guarantee or an 8 GiB full-stack profile. See
@@ -27,7 +28,8 @@ git checkout <reviewed-release-tag-or-commit>
 cp .suite/.env.example .suite/.env
 chmod 600 .suite/.env
 # Fill every required value, including independent random secrets and TLS paths.
-bash .suite/init-secrets.sh
+# As root, so each secret file can be given to the container user that reads it.
+sudo bash .suite/init-secrets.sh
 # Set REDIS_ADMIN_DSN from the newly generated secrets/redis_password.
 sudo bash .suite/init-suite.sh --production
 ```
@@ -137,7 +139,7 @@ for the exact commands and client trust settings.
 
 Use the [suite operations guide](../../doc/developer/suite-operations.md) for
 backups, fresh-host restore, upgrades, existing-demo migration and TLS renewal.
-The recovery tool uses `.suite` as its Compose project directory. When using
+The recovery tool runs Compose in the `.suite` folder. When using
 this example, put the equivalent file list in `.suite/.env` so operational
 commands use precisely the same model:
 

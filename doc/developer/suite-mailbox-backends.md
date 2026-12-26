@@ -102,12 +102,12 @@ Mailbox sharing uses real Dovecot vfile ACLs and a backed-up sharing map at
 `store/dovecot/shared-mailboxes.db`, not an unapplied SQL membership table:
 
 ```bash
-# Example only: operate on a maintenance-approved deployment, not a live fixture.
-docker compose --project-directory .suite exec suite-dovecot \
+# In .suite. Example only: operate on a maintenance-approved deployment, not a live fixture.
+docker compose exec suite-dovecot \
   doveadm acl set -u owner@example.com INBOX user=member@example.com lookup read write-seen
-docker compose --project-directory .suite exec suite-dovecot \
+docker compose exec suite-dovecot \
   doveadm -f tab acl get -u owner@example.com INBOX
-docker compose --project-directory .suite exec suite-dovecot \
+docker compose exec suite-dovecot \
   doveadm acl delete -u owner@example.com INBOX user=member@example.com
 ```
 
@@ -156,22 +156,22 @@ Switching is optional and is not done automatically. The steps below copy every
 mailbox with [imapsync](https://imapsync.lamiral.info/) while mail is stopped.
 Message flags, dates and folders are preserved. Sieve scripts are not copied;
 upload each user's `.dovecot.sieve` to Cyrus afterwards, for example with
-`sieveshell` from inside `suite-cyrus`.
+`sieveshell` from inside `suite-cyrus`. Run the commands in the `.suite` folder.
 
 1. **Back up** the deployment, including `store/dovecot`, as described in
    [Suite operations](suite-operations.md).
 2. **Stop mail services** so nothing changes during the copy:
 
    ```bash
-   docker compose --project-directory .suite stop suite-robin suite-roundcube suite-dovecot
+   docker compose stop suite-robin suite-roundcube suite-dovecot
    ```
 
 3. **Select Cyrus** by setting `MAILBOX_BACKEND=cyrus` in `.suite/.env` (and
    the production images if used), then create the new secret and start Cyrus:
 
    ```bash
-   .suite/init-secrets.sh
-   docker compose --project-directory .suite up -d --wait suite-cyrus
+   sudo bash init-secrets.sh
+   docker compose up -d --wait suite-cyrus
    ```
 
 4. **Copy the mailboxes.** The migration tool starts a temporary Dovecot over
@@ -179,8 +179,11 @@ upload each user's `.dovecot.sieve` to Cyrus afterwards, for example with
    in the database (or only the addresses given as arguments):
 
    ```bash
-   .suite/migration/migrate-mailboxes.sh
+   sudo bash migration/migrate-mailboxes.sh
    ```
+
+   It needs root on Linux, as only root can read `.suite/secrets/`; on Docker
+   Desktop, run it without `sudo`.
 
    Extra imapsync options can be passed in `IMAPSYNC_OPTIONS` (for example
    `--dry` for a trial run), and an extra Compose file in
@@ -191,7 +194,7 @@ upload each user's `.dovecot.sieve` to Cyrus afterwards, for example with
 6. **Start the suite** and check a few mailboxes in webmail and a mail client:
 
    ```bash
-   docker compose --project-directory .suite up -d --wait --remove-orphans
+   docker compose up -d --wait --remove-orphans
    ```
 
 7. **Clean up** after the new backend has been verified: delete
