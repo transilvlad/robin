@@ -131,8 +131,10 @@ public class DovecotStorageProcessor extends MailboxStorageProcessor {
             return;
         }
         saveInline(connection, mailboxes, config, local -> {
-            pooledLmtpDelivery.deliver(local, config.getDovecot().getInlineSaveMaxAttempts(),
-                    Math.toIntExact(config.getDovecot().getInlineSaveRetryDelay()));
+            if (pooledLmtpDelivery.deliver(local, config.getDovecot().getInlineSaveMaxAttempts(),
+                    Math.toIntExact(config.getDovecot().getInlineSaveRetryDelay()))) {
+                log.info("LMTP delivery successful after pooled delivery");
+            }
             var transactions = local.getSessionTransactionList().getEnvelopes();
             return transactions.isEmpty() ? local.getEnvelopes().getLast().getRcpts()
                     : transactions.getLast().getUndeliveredLmtpRecipients(local.getEnvelopes().getLast().getRcpts());
