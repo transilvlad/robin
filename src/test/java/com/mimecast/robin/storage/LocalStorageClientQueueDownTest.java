@@ -103,6 +103,8 @@ class LocalStorageClientQueueDownTest {
             connection.getSession().addEnvelope(new MessageEnvelope()
                     .setMail("sender@example.com")
                     .addRcpt("bot@example.com")
+                    // Only this one is relayed.
+                    .addRcpt("user@example.com")
                     .addBotAddress("bot@example.com", "queue-down"));
             LocalStorageClient client = new LocalStorageClient().setConnection(connection).setExtension("eml");
             client.getStream().write(("From: sender@example.com\r\n" +

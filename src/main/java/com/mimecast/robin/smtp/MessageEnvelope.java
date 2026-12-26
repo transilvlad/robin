@@ -66,6 +66,10 @@ public class MessageEnvelope implements Serializable, Cloneable {
     private transient PendingReceipt pendingReceipt;
     // Message as received, held while storage processors may rewrite the canonical source.
     private transient MessageSource receivedMessageSource;
+    // Recipients other than bots with their aliases resolved; null before mailbox delivery resolves them.
+    private transient List<String> resolvedRecipients;
+    // Recipients left to the outbound relay once mailbox delivery took the others; null for all.
+    private transient List<String> relayRecipients;
     // Used for serialisation.
     private byte[] bytes = null;
 
@@ -343,6 +347,56 @@ public class MessageEnvelope implements Serializable, Cloneable {
         }
         return getRcpts().stream().filter(recipient -> !isBotAddress(recipient)
                 && Boolean.valueOf(local).equals(recipientRoutes.get(recipient))).toList();
+    }
+
+    /**
+     * Gets the recipients mail goes to, which bot addresses are not among.
+     *
+     * @return Recipients set by {@link #setResolvedRecipients(List)}, or those received if none were.
+     */
+    public List<String> getResolvedRecipients() {
+        return resolvedRecipients != null ? resolvedRecipients
+                : getRcpts().stream().filter(recipient -> !isBotAddress(recipient)).toList();
+    }
+
+    /**
+     * Checks if the aliases of the recipients are resolved, which is done once: the address one gives may be another.
+     *
+     * @return Boolean.
+     */
+    public boolean hasResolvedRecipients() {
+        return resolvedRecipients != null;
+    }
+
+    /**
+     * Sets the recipients mail goes to once their aliases are resolved.
+     *
+     * @param resolvedRecipients Recipients address list.
+     * @return Self.
+     */
+    public MessageEnvelope setResolvedRecipients(List<String> resolvedRecipients) {
+        this.resolvedRecipients = List.copyOf(resolvedRecipients);
+        return this;
+    }
+
+    /**
+     * Gets the recipients left to the outbound relay.
+     *
+     * @return Recipients set by {@link #setRelayRecipients(List)}, or all but the bot addresses if none were.
+     */
+    public List<String> getRelayRecipients() {
+        return relayRecipients != null ? relayRecipients : getResolvedRecipients();
+    }
+
+    /**
+     * Sets the recipients left to the outbound relay, when mailbox delivery took the others.
+     *
+     * @param relayRecipients Recipients address list.
+     * @return Self.
+     */
+    public MessageEnvelope setRelayRecipients(List<String> relayRecipients) {
+        this.relayRecipients = List.copyOf(relayRecipients);
+        return this;
     }
 
     /**

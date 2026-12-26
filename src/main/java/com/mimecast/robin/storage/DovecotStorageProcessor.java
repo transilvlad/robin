@@ -1,21 +1,17 @@
 package com.mimecast.robin.storage;
 
-import com.mimecast.robin.auth.SqlAuthManager;
 import com.mimecast.robin.config.server.ServerConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.sasl.SqlUserLookup;
 import com.mimecast.robin.sasl.RecipientDirectory;
-import com.mimecast.robin.smtp.session.Session;
 import com.mimecast.robin.mime.EmailParser;
 import com.mimecast.robin.mime.headers.ChaosHeaders;
 import com.mimecast.robin.mime.headers.MimeHeader;
 import com.mimecast.robin.queue.QueueFiles;
 import com.mimecast.robin.queue.RelaySession;
-import com.mimecast.robin.queue.bounce.BounceMessageGenerator;
 import com.mimecast.robin.queue.relay.DovecotLdaClient;
 import com.mimecast.robin.smtp.MessageEnvelope;
-import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.transaction.EnvelopeTransactionList;
 import org.apache.logging.log4j.LogManager;
@@ -24,7 +20,6 @@ import org.apache.logging.log4j.Logger;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.function.Predicate;
 
 /**
@@ -41,7 +36,7 @@ import java.util.function.Predicate;
  * <p>
  * LMTP deliveries use a connection pool to limit concurrent connections and prevent overwhelming Dovecot.
  */
-public class DovecotStorageProcessor extends AbstractStorageProcessor {
+public class DovecotStorageProcessor extends MailboxStorageProcessor {
     private static final Logger log = LogManager.getLogger(DovecotStorageProcessor.class);
     private final PooledLmtpDelivery pooledLmtpDelivery;
 
@@ -104,97 +99,44 @@ public class DovecotStorageProcessor extends AbstractStorageProcessor {
      */
     protected void saveToLmtp(Connection connection, EmailParser emailParser, ServerConfig config) throws IOException {
         MessageEnvelope envelope = connection.getSession().getEnvelopes().getLast();
-        List<String> originalRecipients = envelope.getRcpts();
-        List<String> nonBotRecipients = new ArrayList<>();
-        for (String recipient : originalRecipients) {
-            if (!envelope.isBotAddress(recipient)) {
-                nonBotRecipients.add(recipient);
-            } else {
-                log.debug("Skipping LMTP storage for bot address: {}", recipient);
-            }
-        }
-        if (nonBotRecipients.isEmpty()) {
-            log.debug("All recipients are bot addresses, skipping LMTP processing.");
-            return;
-        }
-
-        // Resolve aliases before delivery so emails go to the correct mailbox.
-        nonBotRecipients = RecipientDirectory.isEnabled() ? envelope.getRoutedRecipients(true)
-                : filterLocalRecipients(resolveAliases(nonBotRecipients), config);
-        if (nonBotRecipients.isEmpty()) {
+        List<String> mailboxes = selectMailboxRecipients(envelope, config, connection.getSession().isOutbound());
+        if (mailboxes.isEmpty()) {
             log.debug("No local mailbox recipients, skipping LMTP processing.");
             return;
         }
 
         // Chaos testing: fail named recipients before LMTP and send them through the failure behaviour.
-        List<String> chaosFailed = getChaosFailedRecipients(emailParser, nonBotRecipients);
+        List<String> chaosFailed = getChaosFailedRecipients(emailParser, mailboxes);
         if (!chaosFailed.isEmpty()) {
-            nonBotRecipients = new ArrayList<>(nonBotRecipients);
-            nonBotRecipients.removeAll(chaosFailed);
+            mailboxes = new ArrayList<>(mailboxes);
+            mailboxes.removeAll(chaosFailed);
             for (String recipient : chaosFailed) {
                 log.info("Chaos header failing LMTP delivery for recipient={} uid={}", recipient, connection.getSession().getUID());
+                connection.getSession().getSessionTransactionList().addTransaction("LOCAL",
+                        "451 4.4.2 Delivery failed by chaos header", true);
                 processFailure(connection, config, recipient);
             }
-            if (nonBotRecipients.isEmpty()) {
+            if (mailboxes.isEmpty()) {
                 return;
             }
         }
 
         log.info("Invoking LMTP delivery for sender={} recipients={} outbound={}",
                 envelope.getMail(),
-                String.join(",", nonBotRecipients),
+                String.join(",", mailboxes),
                 connection.getSession().isOutbound());
 
         if (!config.getDovecot().getSaveLmtp().isInline()) {
-            enqueueLmtpDelivery(connection, envelope, nonBotRecipients, config);
+            enqueueLmtpDelivery(connection, envelope, mailboxes, config);
             return;
         }
-        if (RecipientDirectory.isEnabled()) {
-            saveRoutedInline(connection, envelope, nonBotRecipients, config, true);
-            return;
-        }
-
-        // Clone the envelope with only non-bot recipients. clone() acquires an
-        // extra reference on any shared RefCountedFileMessageSource.
-        var originalSource = envelope.getMessageSource();
-        MessageEnvelope lmtpEnvelope = envelope.clone();
-        lmtpEnvelope.getRcpts().clear();
-        lmtpEnvelope.setRcpt(null);
-        lmtpEnvelope.setRcpts(new ArrayList<>(nonBotRecipients));
-
-        // Swap the session's envelope for the recipient-filtered clone. The original
-        // envelope is removed from the session here, so Session.close() will never
-        // release its reference-counted message source. Release the original's
-        // reference now to balance the one it held; the clone (added below) keeps
-        // the source alive until Session.close() releases it after delivery. Without
-        // this, the spooled message file is never deleted and leaks on every inline
-        // LMTP delivery.
-        connection.getSession().getEnvelopes().clear();
-        connection.getSession().addEnvelope(lmtpEnvelope);
-        if (originalSource instanceof RefCountedFileMessageSource refCounted) {
-            refCounted.release();
-        }
-
-        // Attempt inline delivery with retries
-        long maxAttempts = config.getDovecot().getInlineSaveMaxAttempts();
-        int retryDelay = Math.toIntExact(config.getDovecot().getInlineSaveRetryDelay());
-        boolean deliverySucceeded = pooledLmtpDelivery.deliver(connection.getSession(), maxAttempts, retryDelay);
-        EnvelopeTransactionList transactionList = connection.getSession().getSessionTransactionList().getEnvelopes().isEmpty()
-                ? null
-                : connection.getSession().getSessionTransactionList().getEnvelopes().getLast();
-
-        if (deliverySucceeded) {
-            log.info("LMTP delivery successful after pooled delivery");
-        }
-
-        // Process failure if delivery did not succeed
-        if (!deliverySucceeded || transactionList == null) {
-            List<String> failed = transactionList == null ? nonBotRecipients
-                    : transactionList.getUndeliveredLmtpRecipients(nonBotRecipients);
-            for (String recipient : failed) {
-                processFailure(connection, config, recipient);
-            }
-        }
+        saveInline(connection, mailboxes, config, local -> {
+            pooledLmtpDelivery.deliver(local, config.getDovecot().getInlineSaveMaxAttempts(),
+                    Math.toIntExact(config.getDovecot().getInlineSaveRetryDelay()));
+            var transactions = local.getSessionTransactionList().getEnvelopes();
+            return transactions.isEmpty() ? local.getEnvelopes().getLast().getRcpts()
+                    : transactions.getLast().getUndeliveredLmtpRecipients(local.getEnvelopes().getLast().getRcpts());
+        });
     }
 
     /**
@@ -223,38 +165,6 @@ public class DovecotStorageProcessor extends AbstractStorageProcessor {
         return failed;
     }
 
-    private void saveRoutedInline(Connection connection, MessageEnvelope envelope, List<String> recipients,
-                                  ServerConfig config, boolean lmtp) throws IOException {
-        MessageEnvelope localEnvelope = envelope.clone().setRcpts(recipients);
-        Session local = new Session().setUID(connection.getSession().getUID())
-                .setDirection(com.mimecast.robin.smtp.session.EmailDirection.INBOUND).addEnvelope(localEnvelope);
-        try {
-            boolean success;
-            if (lmtp) {
-                success = pooledLmtpDelivery.deliver(local, config.getDovecot().getInlineSaveMaxAttempts(),
-                        Math.toIntExact(config.getDovecot().getInlineSaveRetryDelay()));
-            } else {
-                new DovecotLdaClient(new RelaySession(local)
-                        .setMailbox(config.getDovecot().getSaveLda().getInboxFolder())).send();
-                success = !local.getSessionTransactionList().getEnvelopes().isEmpty();
-            }
-            var transactions = local.getSessionTransactionList().getEnvelopes();
-            var transaction = transactions.isEmpty() ? null : transactions.getLast();
-            List<String> failed = transaction == null ? recipients : lmtp
-                    ? transaction.getUndeliveredLmtpRecipients(recipients) : transaction.getFailedRecipients();
-            if (!lmtp && !success && failed.isEmpty()) failed = recipients;
-            for (String recipient : failed) {
-                if (transaction != null && !transaction.getErrors().isEmpty()) {
-                    connection.getSession().getSessionTransactionList().addTransaction("LOCAL",
-                            new RelaySession(local).getRejection(localEnvelope, recipient), true);
-                }
-                processFailure(connection, config, recipient);
-            }
-        } finally {
-            if (localEnvelope.getMessageSource() instanceof RefCountedFileMessageSource source) source.release();
-        }
-    }
-
     private void enqueueLmtpDelivery(Connection connection, MessageEnvelope envelope,
                                      List<String> recipients, ServerConfig config) throws IOException {
         RelaySession relaySession = new RelaySession(Factories.getSession())
@@ -262,7 +172,7 @@ public class DovecotStorageProcessor extends AbstractStorageProcessor {
 
         var lmtpConfig = config.getDovecot().getSaveLmtp();
         relaySession.getSession()
-                .setDirection(connection.getSession().getDirection())
+                .setDirection(getDirection(connection))
                 .setMx(lmtpConfig.getServers())
                 .setPort(lmtpConfig.getPort())
                 .setTls(lmtpConfig.isTls())
@@ -289,8 +199,7 @@ public class DovecotStorageProcessor extends AbstractStorageProcessor {
                 .setProtocol("dovecot-lda")
                 .setMailbox(folder);
 
-        relaySession.getSession().setDirection(RecipientDirectory.isEnabled()
-                ? com.mimecast.robin.smtp.session.EmailDirection.INBOUND : connection.getSession().getDirection());
+        relaySession.getSession().setDirection(getDirection(connection));
 
         MessageEnvelope queuedEnvelope = new MessageEnvelope()
                 .setMail(envelope.getMail())
@@ -322,148 +231,89 @@ public class DovecotStorageProcessor extends AbstractStorageProcessor {
     protected void saveToLda(Connection connection, EmailParser emailParser, ServerConfig config) throws IOException {
         // Get current envelope and log info.
         MessageEnvelope envelope = connection.getSession().getEnvelopes().getLast();
-        List<String> originalRecipients = envelope.getRcpts();
 
-        // Filter out bot addresses from recipients
-        List<String> nonBotRecipients = new ArrayList<>();
-        for (String recipient : originalRecipients) {
-            if (!envelope.isBotAddress(recipient)) {
-                nonBotRecipients.add(recipient);
-            } else {
-                log.debug("Skipping Dovecot LDA storage for bot address: {}", recipient);
-            }
-        }
-
-        // If all recipients are bot addresses, skip Dovecot LDA processing
-        if (nonBotRecipients.isEmpty()) {
-            log.debug("All recipients are bot addresses, skipping Dovecot LDA processing");
+        // Resolve aliases before delivery so emails go to the correct mailbox.
+        List<String> mailboxes = distinctMailboxes(resolveRecipients(envelope));
+        if (mailboxes.isEmpty()) {
+            log.debug("No mailbox recipients, skipping Dovecot LDA processing.");
             return;
         }
 
-        // Resolve aliases before delivery so emails go to the correct mailbox.
-        nonBotRecipients = RecipientDirectory.isEnabled() ? envelope.getRoutedRecipients(true)
-                : resolveAliases(nonBotRecipients);
-        if (nonBotRecipients.isEmpty()) return;
-
-        String folder = RecipientDirectory.isEnabled() || connection.getSession().isInbound()
-                ? config.getDovecot().getSaveLda().getInboxFolder()
-                : config.getDovecot().getSaveLda().getSentFolder();
+        String folder = getLdaFolder(connection, config);
         log.info("Invoking Dovecot LDA for sender={} recipients={} outbound={} folder={}",
                 envelope.getMail(),
-                String.join(",", nonBotRecipients),
+                String.join(",", mailboxes),
                 connection.getSession().isOutbound(),
                 folder);
 
         if (!config.getDovecot().getSaveLda().isInline()) {
-            enqueueLdaDelivery(connection, envelope, nonBotRecipients, folder);
+            enqueueLdaDelivery(connection, envelope, mailboxes, folder);
             return;
         }
-        if (RecipientDirectory.isEnabled()) {
-            saveRoutedInline(connection, envelope, nonBotRecipients, config, false);
-            return;
-        }
-
-        // Invoke Dovecot LDA delivery.
-        DovecotLdaClient client = new DovecotLdaClient(
-                new RelaySession(connection.getSession())
-                        .setMailbox(folder)
-        );
-
-        // Set chaos headers if enabled.
-        if (Config.getServer().isChaosHeaders() && emailParser != null) {
-            client.setChaosHeaders(new ChaosHeaders(emailParser));
-        }
-
-        client.send();
-
-        // Retrieve transaction results.
-        EnvelopeTransactionList envelopeTransactionList = connection.getSession().getSessionTransactionList().getEnvelopes().getLast();
-        if (envelopeTransactionList == null) {
-            log.error("EnvelopeTransactionList missing after Dovecot LDA send. Treating as failure.");
-            throw new IOException("Storage unable to save to Dovecot LDA: no transaction list");
-        }
-
-        // Analyze results.
-        int failed;
-        int requested = 1;
-        if (connection.getSession().isOutbound()) {
-            failed = envelopeTransactionList.getMail().isError() ? 1 : 0;
-        } else {
-            failed = envelopeTransactionList.getFailedRecipients().size();
-            requested = envelopeTransactionList.getRecipients().size();
-        }
-
-        if (failed == 0) {
-            log.info("Dovecot LDA delivery successful for mailboxes={}", requested);
-            return;
-        }
-
-        // There are failures. This only applies to inbound messages.
-        if (requested != failed) {
-            if (connection.getSession().isInbound()) {
-                log.warn("Partial Dovecot LDA delivery failure successCount={} failedCount={} failedRecipients={}",
-                        (requested - failed),
-                        failed,
-                        String.join(",", envelopeTransactionList.getFailedRecipients()));
-
-                // Replace rcpt list with failed recipients for bounce/retry.
-                connection.getSession().getEnvelopes().getLast().setRcpts(envelopeTransactionList.getFailedRecipients());
-                for (String recipient : connection.getSession().getEnvelopes().getLast().getRcpts()) {
-                    processFailure(connection, config, recipient);
-                }
-            } else {
-                log.error("Dovecot LDA delivery failure for outbound message uid={}", connection.getSession().getUID());
-                processFailure(connection, config, envelope.getMail());
+        saveInline(connection, mailboxes, config, local -> {
+            DovecotLdaClient client = new DovecotLdaClient(new RelaySession(local).setMailbox(folder));
+            if (config.isChaosHeaders() && emailParser != null) {
+                client.setChaosHeaders(new ChaosHeaders(emailParser));
             }
-        } else {
-            log.error("Dovecot LDA complete delivery failure");
-            throw new IOException("Storage unable to save to Dovecot LDA");
-        }
+            client.send();
+
+            EnvelopeTransactionList transactions = local.getSessionTransactionList().getEnvelopes().getLast();
+            // A submitted message has a single delivery, to the sender's own mailbox.
+            boolean failed = local.isInbound()
+                    ? transactions.getFailedRecipients().size() == local.getEnvelopes().getLast().getRcpts().size()
+                    : transactions.getMail().isError();
+            if (failed && !RecipientDirectory.isEnabled()) {
+                log.error("Dovecot LDA complete delivery failure");
+                throw new IOException("Storage unable to save to Dovecot LDA");
+            }
+            return transactions.getFailedRecipients();
+        });
+    }
+
+    private static String getLdaFolder(Connection connection, ServerConfig config) {
+        return RecipientDirectory.isEnabled() || connection.getSession().isInbound()
+                ? config.getDovecot().getSaveLda().getInboxFolder()
+                : config.getDovecot().getSaveLda().getSentFolder();
     }
 
     /**
-     * Resolves aliases for a list of recipient addresses using SQL lookup.
-     * If no SQL lookup is configured, returns the original list unchanged.
-     *
-     * @param recipients List of recipient email addresses.
-     * @return List with aliases resolved to real destination addresses.
-     */
-    private List<String> resolveAliases(List<String> recipients) {
-        SqlUserLookup lookup = SqlAuthManager.getUserLookup();
-        if (lookup == null) {
-            return recipients;
-        }
-        List<String> resolved = new ArrayList<>();
-        for (String recipient : recipients) {
-            Optional<String> alias = lookup.resolveAlias(recipient);
-            if (alias.isPresent()) {
-                log.debug("Resolved alias {} -> {}", recipient, alias.get());
-                resolved.add(alias.get());
-            } else {
-                resolved.add(recipient);
-            }
-        }
-        return resolved;
-    }
-
-    /**
-     * Filters recipients down to local mailbox users when SQL user lookup is available.
+     * Selects the mailboxes to deliver to, and leaves the other recipients to the outbound relay.
      * <p>
      * Outbound messages may carry external recipients which the mailbox server does not host.
      * Delivering those over LMTP only produces rejections and retries, and mailbox servers that
-     * create mailboxes on delivery would create them for external addresses. Recipients are kept
-     * when lookup is disabled or unavailable so delivery behaviour is unchanged in those setups.
+     * create mailboxes on delivery would create them for external addresses. A recipient the lookup
+     * finds is not relayed either, or it would get a second copy through the MX of its own domain.
+     * Without a lookup nothing tells the two apart, so every recipient is delivered to and relayed.
      *
-     * @param recipients Alias-resolved recipient addresses.
-     * @param config     Server configuration.
-     * @return Recipients that are local mailbox users.
+     * @param envelope Received envelope.
+     * @param config   Server configuration.
+     * @param outbound True when the relay takes the recipients that are not mailboxes.
+     * @return Mailboxes, each once.
+     * @throws IOException If the lookup fails and the relay would get the recipients delivered to anyway.
      */
-    private List<String> filterLocalRecipients(List<String> recipients, ServerConfig config) {
-        SqlUserLookup lookup = SqlAuthManager.getUserLookup();
-        if (lookup == null || !config.getDovecot().isUserLookup()) {
-            return recipients;
+    private List<String> selectMailboxRecipients(MessageEnvelope envelope, ServerConfig config,
+                                                 boolean outbound) throws IOException {
+        List<String> resolved = resolveRecipients(envelope);
+        SqlUserLookup lookup = getUserLookup();
+        if (RecipientDirectory.isEnabled() || lookup == null || !config.getDovecot().isUserLookup()) {
+            return distinctMailboxes(resolved);
         }
-        return filterLocalRecipients(recipients, recipient -> lookup.lookup(recipient).isPresent());
+        if (!outbound) {
+            return distinctMailboxes(filterLocalRecipients(resolved, recipient -> lookup.lookup(recipient).isPresent()));
+        }
+
+        List<String> mailboxes = new ArrayList<>();
+        try {
+            for (String recipient : resolved) {
+                if (lookup.lookup(recipient).isPresent()) {
+                    mailboxes.add(recipient);
+                }
+            }
+        } catch (RuntimeException e) {
+            throw new IOException("Local user lookup failed for a submitted message: " + e.getMessage(), e);
+        }
+        envelope.setRelayRecipients(resolved.stream().filter(recipient -> !mailboxes.contains(recipient)).toList());
+        return distinctMailboxes(mailboxes);
     }
 
     /**
@@ -504,74 +354,27 @@ public class DovecotStorageProcessor extends AbstractStorageProcessor {
      * @param config     Server configuration.
      * @param mailbox    The email address of the rejected mailbox.
      */
+    @Override
     protected void processFailure(Connection connection, ServerConfig config, String mailbox) throws IOException {
-        String sender = connection.getSession().getEnvelopes().getLast().getMail();
-
-        // Build the session.
-        RelaySession relaySession = new RelaySession(Factories.getSession())
-                .setProtocol("esmtp");
-
-        // Create the envelope.
-        MessageEnvelope envelope = new MessageEnvelope();
-        relaySession.getSession().addEnvelope(envelope);
-
+        MessageEnvelope envelope = connection.getSession().getEnvelopes().getLast();
         var dovecotConfig = config.getDovecot();
 
         // Queue bounce email.
         if (dovecotConfig.getFailureBehaviour().equalsIgnoreCase("bounce")) {
-
-            // Clone only to build the bounce; release its references afterwards.
-            // clone() acquired a reference on each shared message source and this
-            // clone is never Session.close()d, so clearEnvelopes() (which releases
-            // reference-counted sources) balances the acquire and avoids a leak.
-            var bounceSource = connection.getSession().clone();
-            try {
-                BounceMessageGenerator bounce = new BounceMessageGenerator(new RelaySession(bounceSource), mailbox);
-                relaySession = bounce.toRelaySession();
-                if (relaySession == null) {
-                    log.info("Suppressing delivery status notification for null reverse path");
-                    return;
-                }
-                if (!QueueFiles.persistEnvelopeFiles(relaySession)) {
-                    QueueFiles.deletePersistedFiles(relaySession);
-                    throw new IOException("Failed to persist Dovecot delivery status notification");
-                }
-            } finally {
-                bounceSource.clearEnvelopes();
+            RelaySession bounce = createBounce(connection, mailbox);
+            if (bounce != null) {
+                log.info("Bouncing rejected mailbox='{}' sender='{}' uid={}", mailbox, envelope.getMail(), connection.getSession().getUID());
+                QueueFiles.enqueue(bounce);
             }
-
-            log.info("Bouncing rejected mailbox='{}' sender='{}' uid={}", mailbox, sender, connection.getSession().getUID());
-        }
-        // Queue retry delivery.
-        else {
-            envelope.setFile(connection.getSession().getEnvelopes().getLast().getFile());
-            envelope.setMessageSource(connection.getSession().getEnvelopes().getLast().getMessageSource());
-            envelope.setMail(sender); // Set sender.
-            envelope.setRcpts(new ArrayList<>(List.of(mailbox))); // Set recipient.
-            relaySession.getSession().setDirection(RecipientDirectory.isEnabled()
-                    ? com.mimecast.robin.smtp.session.EmailDirection.INBOUND : connection.getSession().getDirection());
-
-            // Determine protocol to queue based on enabled backend: LMTP takes precedence.
-            if (dovecotConfig.getSaveLmtp().isEnabled()) {
-                relaySession.setProtocol("lmtp");
-                // Set LMTP servers and port directly to avoid MX resolution.
-                var lmtpConfig = dovecotConfig.getSaveLmtp();
-                relaySession.getSession()
-                        .setMx(lmtpConfig.getServers())
-                        .setPort(lmtpConfig.getPort())
-                        .setTls(lmtpConfig.isTls())
-                        .setLhlo(Config.getServer().getHostname());
-            } else if (dovecotConfig.getSaveLda().isEnabled()) {
-                relaySession.setProtocol("dovecot-lda");
-                relaySession.setMailbox(RecipientDirectory.isEnabled() || connection.getSession().isInbound()
-                        ? dovecotConfig.getSaveLda().getInboxFolder()
-                        : dovecotConfig.getSaveLda().getSentFolder());
-            }
+            return;
         }
 
+        // Queue retry delivery with the enabled backend: LMTP takes precedence.
         log.info("Enqueuing failed mailbox='{}' for action={} uid={}", mailbox, dovecotConfig.getFailureBehaviour(), connection.getSession().getUID());
-
-        // Queue for retry, persisting any envelope files (no-op for bytes-only envelopes) first.
-        QueueFiles.enqueue(relaySession);
+        if (dovecotConfig.getSaveLmtp().isEnabled()) {
+            enqueueLmtpDelivery(connection, envelope, List.of(mailbox), config);
+        } else {
+            enqueueLdaDelivery(connection, envelope, List.of(mailbox), getLdaFolder(connection, config));
+        }
     }
 }

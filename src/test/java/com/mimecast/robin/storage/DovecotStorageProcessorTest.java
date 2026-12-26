@@ -1,5 +1,6 @@
 package com.mimecast.robin.storage;
 
+import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.main.Foundation;
@@ -9,7 +10,10 @@ import com.mimecast.robin.queue.QueueItem;
 import com.mimecast.robin.queue.QueueListFilter;
 import com.mimecast.robin.queue.QueueUnavailableException;
 import com.mimecast.robin.queue.RelaySession;
+import com.mimecast.robin.queue.relay.RelayMessage;
+import com.mimecast.robin.sasl.SqlUserLookup;
 import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.RefCountedFileMessageSource;
 import com.mimecast.robin.smtp.connection.Connection;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.session.Session;
@@ -28,11 +32,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -275,6 +282,139 @@ class DovecotStorageProcessorTest {
             }
             Files.deleteIfExists(original);
         }
+    }
+
+    @Test
+    void submittedMailGoesInlineToLocalMailboxesAndToTheQueueForExternalOnes() throws Exception {
+        useLmtp(true);
+        List<String> delivered = new ArrayList<>();
+        Connection connection = createSubmission(List.of("bob@example.com", "x@example.net"));
+        MessageEnvelope envelope = connection.getSession().getEnvelopes().getLast();
+        Path original = Path.of(envelope.getFile());
+        envelope.setMessageSource(new RefCountedFileMessageSource(original));
+
+        assertTrue(processorWithLookup(delivered, false).process(connection, null));
+        assertSame(envelope, connection.getSession().getEnvelopes().getLast());
+        new RelayMessage(connection).setRelayConfig(outboundMx()).relay();
+
+        assertEquals(List.of("bob@example.com"), delivered);
+        assertEquals(List.of("mx x@example.net"), queuedRecipients());
+        assertTrue(Files.exists(original), "the received envelope still holds its message");
+        connection.getSession().close();
+        assertFalse(Files.exists(original), "the message is freed once the session ends");
+    }
+
+    @Test
+    void submittedMailForLocalMailboxesOnlyIsNotRelayed() throws Exception {
+        useLmtp(true);
+        List<String> delivered = new ArrayList<>();
+        Connection connection = createSubmission(List.of("bob@example.com", "alice@example.com"));
+        connection.getSession().getEnvelopes().getLast().addBotAddress("bot@example.com", "session").addRcpt("bot@example.com");
+
+        assertTrue(processorWithLookup(delivered, false).process(connection, null));
+        new RelayMessage(connection).setRelayConfig(outboundMx()).relay();
+
+        assertEquals(List.of("bob@example.com", "alice@example.com"), delivered);
+        assertEquals(List.of(), queuedRecipients());
+        connection.getSession().close();
+    }
+
+    @Test
+    void submittedMailQueuedForLmtpIsNotQueuedForItsOwnMxToo() throws Exception {
+        useLmtp(false);
+        Connection connection = createSubmission(List.of("bob@example.com", "x@example.net"));
+
+        assertTrue(processorWithLookup(new ArrayList<>(), false).process(connection, null));
+        new RelayMessage(connection).setRelayConfig(outboundMx()).relay();
+
+        assertEquals(List.of("lmtp bob@example.com", "mx x@example.net"), queuedRecipients());
+        connection.getSession().close();
+    }
+
+    @Test
+    void submittedMailIsRefusedWhileTheLookupFails() throws Exception {
+        useLmtp(true);
+        List<String> delivered = new ArrayList<>();
+        Connection connection = createSubmission(List.of("bob@example.com", "x@example.net"));
+
+        assertThrows(IOException.class, () -> processorWithLookup(delivered, true).process(connection, null));
+
+        assertEquals(List.of(), delivered);
+        assertEquals(List.of(), queuedRecipients());
+        connection.getSession().close();
+    }
+
+    @Test
+    void anAliasAndItsMailboxGetOneCopy() throws Exception {
+        useLmtp(true);
+        List<String> delivered = new ArrayList<>();
+        Connection connection = createSubmission(List.of("robert@example.com", "bob@example.com"));
+
+        assertTrue(processorWithLookup(delivered, false).process(connection, null));
+        new RelayMessage(connection).setRelayConfig(outboundMx()).relay();
+
+        assertEquals(List.of("bob@example.com"), delivered);
+        assertEquals(List.of(), queuedRecipients());
+        connection.getSession().close();
+    }
+
+    private static void useLmtp(boolean inline) {
+        Config.getServer().getDovecot().getMap().put("saveLmtp", java.util.Map.of("enabled", true, "inline", inline));
+    }
+
+    private static BasicConfig outboundMx() {
+        return new BasicConfig(java.util.Map.of("outboundEnabled", true, "outboundMxEnabled", true,
+                "disableRelayHeader", true));
+    }
+
+    /**
+     * Processor whose lookup knows the users of example.com, and robert as an alias of bob.
+     */
+    private static DovecotStorageProcessor processorWithLookup(List<String> delivered, boolean lookupFails) {
+        var delivery = new PooledLmtpDelivery() {
+            @Override public boolean deliver(Session session, long attempts, int delay) {
+                var tx = new EnvelopeTransactionList();
+                for (String recipient : session.getEnvelopes().getLast().getRcpts()) {
+                    delivered.add(recipient);
+                    tx.addTransaction("LMTP", "RCPT TO:<" + recipient + ">", "250 Delivered");
+                }
+                session.getSessionTransactionList().addEnvelope(tx);
+                return true;
+            }
+        };
+        var lookup = new SqlUserLookup((com.zaxxer.hikari.HikariDataSource) null, "") {
+            @Override public Optional<UserRecord> lookup(String address) {
+                if (lookupFails) throw new IllegalStateException("SQL user lookup unavailable");
+                return address.endsWith("@example.com")
+                        ? Optional.of(new UserRecord(address, "/", 1, 1, "")) : Optional.empty();
+            }
+            @Override public Optional<String> resolveAlias(String address) {
+                return address.equals("robert@example.com") ? Optional.of("bob@example.com") : Optional.empty();
+            }
+        };
+        return new DovecotStorageProcessor(delivery) {
+            @Override protected SqlUserLookup getUserLookup() { return lookup; }
+        };
+    }
+
+    private Connection createSubmission(List<String> recipients) throws IOException {
+        Connection connection = createInboundConnection(recipients);
+        connection.getSession().setDirection(EmailDirection.OUTBOUND).setAuth(true);
+        return connection;
+    }
+
+    /**
+     * Lists the queued deliveries as protocol and recipient, deleting their files.
+     */
+    private List<String> queuedRecipients() throws IOException {
+        List<String> queued = new ArrayList<>();
+        for (var item : queue.list(0, 10, QueueListFilter.activeOnly()).items()) {
+            for (MessageEnvelope envelope : item.getPayload().getSession().getEnvelopes()) {
+                envelope.getRcpts().forEach(recipient -> queued.add(item.getProtocol() + " " + recipient));
+                Files.deleteIfExists(Path.of(envelope.getFile()));
+            }
+        }
+        return queued.stream().sorted().toList();
     }
 
     private Connection createInboundConnection(List<String> recipients) throws IOException {

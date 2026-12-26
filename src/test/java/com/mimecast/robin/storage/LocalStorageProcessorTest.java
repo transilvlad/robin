@@ -1,11 +1,17 @@
 package com.mimecast.robin.storage;
 
 import com.mimecast.robin.main.Config;
+import com.mimecast.robin.main.Factories;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.mime.EmailParser;
+import com.mimecast.robin.queue.InMemoryQueueDatabase;
+import com.mimecast.robin.queue.PersistentQueue;
+import com.mimecast.robin.queue.QueueListFilter;
+import com.mimecast.robin.queue.RelaySession;
 import com.mimecast.robin.scanners.ScannerDeliveryMetadata;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
+import com.mimecast.robin.smtp.connection.ConnectionMock;
 import com.mimecast.robin.smtp.session.EmailDirection;
 import com.mimecast.robin.smtp.session.Session;
 import org.junit.jupiter.api.AfterEach;
@@ -14,12 +20,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 import javax.naming.ConfigurationException;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.io.ByteArrayInputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,8 +43,10 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@Isolated
 @Execution(ExecutionMode.SAME_THREAD)
 @ResourceLock(value = "storage-config", mode = ResourceAccessMode.READ_WRITE)
 class LocalStorageProcessorTest {
@@ -99,6 +112,145 @@ class LocalStorageProcessorTest {
 
             // Should return true (success) but not create any files
             assertTrue(result);
+        }
+    }
+
+    @Test
+    void aRecipientWhoseMailboxCannotBeWrittenRefusesTheMessage(@TempDir Path base) throws IOException {
+        Config.getServer().getStorage().getMap().put("localMailbox", true);
+        Config.getServer().getStorage().getMap().put("path", base.toString());
+        Config.getServer().getStorage().getMap().put("inboundFolder", "new");
+        // The folder of this mailbox cannot be made.
+        Files.createDirectories(base.resolve("example.com"));
+        Files.writeString(base.resolve("example.com").resolve("full"), "");
+
+        Connection connection = new Connection(new Session());
+        connection.getSession().setDirection(EmailDirection.INBOUND);
+        Path message = Files.writeString(base.resolve("test-email.eml"), TEST_EMAIL_CONTENT);
+        connection.getSession().addEnvelope(new MessageEnvelope().addRcpt("user@example.com").addRcpt("full@example.com")
+                .setFile(message.toString()));
+
+        assertThrows(IOException.class, () -> new LocalStorageProcessor().process(connection, null));
+
+        // The sender sends it again, which stores it for the other recipient too.
+        try (var files = Files.walk(base.resolve("example.com").resolve("user"))) {
+            assertEquals(List.of(), files.filter(Files::isRegularFile).toList());
+        }
+    }
+
+    @Test
+    void aLocalPartWithAnAtSignIsStored(@TempDir Path base) throws IOException {
+        Connection connection = inboundTo(base, new MessageEnvelope().addRcpt("a@b@example.com"));
+
+        assertTrue(new LocalStorageProcessor().process(connection, null));
+
+        try (var files = Files.walk(base.resolve("example.com"))) {
+            assertEquals(1, files.filter(Files::isRegularFile).count());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"nowhere", "@example.com", "user@", "user@..", "bad\u0000name@example.com"})
+    void aRecipientWithoutAMailboxDoesNotKeepTheOthersFromTheirCopy(String refused, @TempDir Path base) throws Exception {
+        PersistentQueue.getInstance().close();
+        Factories.setQueueDatabase(InMemoryQueueDatabase::new);
+        PersistentQueue<RelaySession> queue = PersistentQueue.getInstance();
+        try {
+            Connection connection = inboundTo(base, new MessageEnvelope().setMail("sender@example.org")
+                    .addRcpt("user@example.com").addRcpt(refused).addRcpt("other@example.com"));
+
+            assertTrue(new LocalStorageProcessor().process(connection, null));
+
+            for (String user : List.of("user", "other")) {
+                assertEquals(TEST_EMAIL_CONTENT, Files.readString(base.resolve("example.com").resolve(user)
+                        .resolve("new").resolve("test-email.eml")));
+            }
+            var items = queue.list(0, 10, QueueListFilter.activeOnly()).items();
+            assertEquals(1, items.size());
+            MessageEnvelope notice = items.getFirst().getPayload().getSession().getEnvelopes().getFirst();
+            assertEquals(List.of("sender@example.org"), notice.getRcpts());
+            assertTrue(new String(notice.readMessageBytes(), StandardCharsets.UTF_8).contains("550 5.1.1 "));
+            Files.deleteIfExists(Path.of(notice.getFile()));
+        } finally {
+            queue.clear();
+            queue.close();
+            Factories.setQueueDatabase(null);
+        }
+    }
+
+    @Test
+    void aRefusedMessageLeavesTheEarlierOneOfItsName(@TempDir Path base) throws IOException {
+        Path mailbox = Files.createDirectories(base.resolve("example.com").resolve("user").resolve("new"));
+        Files.writeString(base.resolve("example.com").resolve("full"), "");
+        Path earlier = Files.writeString(mailbox.resolve("test-email.eml"), "Subject: Earlier\r\n\r\n");
+        // The first mailbox twice, as an alias may name it again.
+        Connection connection = inboundTo(base, new MessageEnvelope().addRcpt("user@example.com")
+                .addRcpt("user@example.com").addRcpt("other@example.com").addRcpt("full@example.com"));
+
+        assertThrows(Exception.class, () -> new LocalStorageProcessor().process(connection, null));
+
+        assertEquals("Subject: Earlier\r\n\r\n", Files.readString(earlier));
+        try (var files = Files.walk(base.resolve("example.com"))) {
+            assertEquals(List.of(base.resolve("example.com").resolve("full"), earlier),
+                    files.filter(Files::isRegularFile).sorted().toList());
+        }
+    }
+
+    @Test
+    void aMessageReplacesTheEarlierOneOfItsName(@TempDir Path base) throws IOException {
+        Path mailbox = Files.createDirectories(base.resolve("example.com").resolve("user").resolve("new"));
+        Path earlier = Files.writeString(mailbox.resolve("test-email.eml"), "Subject: Earlier\r\n\r\n");
+
+        assertTrue(new LocalStorageProcessor().process(inboundTo(base, new MessageEnvelope().addRcpt("user@example.com")), null));
+
+        assertEquals(TEST_EMAIL_CONTENT, Files.readString(earlier));
+        try (var files = Files.list(mailbox)) {
+            assertEquals(List.of(earlier), files.toList());
+        }
+    }
+
+    /**
+     * Gets a connection that received the test message for local mailboxes under the given folder.
+     */
+    private static Connection inboundTo(Path base, MessageEnvelope envelope) throws IOException {
+        Config.getServer().getStorage().getMap().put("localMailbox", true);
+        Config.getServer().getStorage().getMap().put("path", base.toString());
+        Config.getServer().getStorage().getMap().put("inboundFolder", "new");
+        Connection connection = new Connection(new Session());
+        connection.getSession().setDirection(EmailDirection.INBOUND);
+        connection.getSession().addEnvelope(envelope.setFile(
+                Files.writeString(base.resolve("test-email.eml"), TEST_EMAIL_CONTENT).toString()));
+        return connection;
+    }
+
+    @Test
+    void aMessageOnlyGetsItsNameOnceItIsComplete(@TempDir Path base) throws IOException {
+        Config.getServer().getStorage().getMap().put("localMailbox", true);
+        Config.getServer().getStorage().getMap().put("path", base.toString());
+        Config.getServer().getStorage().getMap().put("inboundFolder", "new");
+        Path mailbox = base.resolve("example.com").resolve("user").resolve("new");
+
+        Connection connection = new Connection(new Session());
+        connection.getSession().setDirection(EmailDirection.INBOUND);
+        Path message = Files.writeString(base.resolve("test-email.eml"), TEST_EMAIL_CONTENT);
+        MessageEnvelope envelope = new MessageEnvelope() {
+            @Override
+            public InputStream openMessageStream() {
+                return new SequenceInputStream(new ByteArrayInputStream("Subject: Part\r\n".getBytes(StandardCharsets.UTF_8)), new InputStream() {
+                    @Override
+                    public int read() throws IOException {
+                        assertFalse(Files.exists(mailbox.resolve("test-email.eml")));
+                        throw new IOException("No space left on device");
+                    }
+                });
+            }
+        };
+        connection.getSession().addEnvelope(envelope.addRcpt("user@example.com").setFile(message.toString()));
+
+        assertThrows(IOException.class, () -> new LocalStorageProcessor().process(connection, null));
+
+        try (var files = Files.list(mailbox)) {
+            assertEquals(List.of(), files.toList());
         }
     }
 
@@ -334,7 +486,7 @@ class LocalStorageProcessorTest {
 
         LocalStorageProcessor processor = new LocalStorageProcessor();
 
-        Connection connection = new Connection(new Session());
+        ConnectionMock connection = new ConnectionMock(new StringBuilder());
         connection.getSession().setDirection(EmailDirection.INBOUND);
         MessageEnvelope envelope = new MessageEnvelope()
                 .addRcpt("invalid-email-format");  // No @ sign
@@ -353,10 +505,9 @@ class LocalStorageProcessorTest {
 
         // Process
         try (EmailParser parser = new EmailParser(tmpFile.toString()).parse()) {
-            boolean result = processor.process(connection, parser);
-
-            // Should still return true (success) but skip invalid email
-            assertTrue(result);
+            // Accepting the message would lose the copy of its only recipient, and a retry could not place it either.
+            assertFalse(processor.process(connection, parser));
+            assertTrue(connection.getOutput().startsWith("550 5.1.1 "), connection.getOutput());
         }
     }
 }
