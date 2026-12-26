@@ -83,6 +83,25 @@ class ServerConfigTest {
     }
 
     @Test
+    void anInboundRelayWithTlsCannotGreetWithHelo() {
+        ServerConfig config = relay(true, "SMTP", true);
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, config::validate,
+                "Fails at load, or every message would wait in the queue until it expires");
+        assertTrue(error.getMessage().contains(" relay: tls: true needs protocol: \"esmtp\""), error.getMessage());
+
+        for (ServerConfig valid : List.of(relay(true, "ESMTP", true), relay(true, "smtp", false),
+                // The host and its protocol are only used for incoming mail.
+                relay(false, "smtp", true))) {
+            assertDoesNotThrow(valid::validate, valid.getMap().toString());
+        }
+    }
+
+    private static ServerConfig relay(boolean inbound, String protocol, boolean tls) {
+        return new ServerConfig(new HashMap<>(Map.of("relay", new HashMap<>(Map.of(
+                "inboundEnabled", inbound, "protocol", protocol, "tls", tls)))));
+    }
+
+    @Test
     void isAuth() {
         assertTrue(Config.getServer().isAuth());
     }

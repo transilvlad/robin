@@ -226,6 +226,16 @@ public final class ScannerConfig {
     }
 
     /**
+     * Gets the stages that a policy uses.
+     *
+     * @return Stages, each once.
+     */
+    public List<Stage> getUsedStages() {
+        return stages.values().stream().filter(stage -> policies.stream()
+                .anyMatch(policy -> policy.stages().stream().anyMatch(step -> step.stage().equals(stage.id())))).toList();
+    }
+
+    /**
      * Gets the first policy matching a recipient and direction.
      *
      * @param recipient Envelope recipient.

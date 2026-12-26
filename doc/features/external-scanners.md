@@ -44,7 +44,8 @@ fictional HTTPS provider without an external scanning service.
       id: "advanced",
       url: "https://advanced-scanner.example.net/api",
       token: "{$secret:ADVANCED_SCANNER_TOKEN}",
-      timeoutSeconds: 30
+      timeoutSeconds: 30,
+      maxMessageBytes: 20971520
     }
   ],
   policies: [
@@ -59,7 +60,9 @@ fictional HTTPS provider without an external scanning service.
         none: "none",
         tag: "tag",
         reject: "reject",
-        defer: "defer"
+        defer: "defer",
+        hold: "defer",
+        quarantine: "reject"
       },
       allowedHeaders: ["X-Scanner-Result"],
       stages: [
@@ -96,7 +99,14 @@ small enough to stay below the SMTP sender's DATA reply timeout (RFC 5321
 suggests 10 minutes).
 `maxMessageBytes` bounds original MIME bytes (default 10 MiB, maximum 100 MiB).
 `maxResponseBytes` bounds the decoded HTTP response (default 64 KiB, maximum
-1 MiB). A message over the limit counts as a failure and is never sent truncated.
+1 MiB). A message over the limit counts as a failure and is never sent truncated:
+with `onFailure: "defer"` it is deferred on every retry, with `continue` it is
+delivered unscanned. Set `maxMessageBytes` to at least the `emailSizeLimit` of
+the listeners. Robin logs a warning naming both values when it loads a
+configuration where it is lower. Keep it lower only for a scanner that itself
+accepts less, such as `basic` above at 10 MiB: messages between the two limits
+are then never sent to that stage, and `onFailure` decides them, so choose it for
+those messages too rather than lowering `emailSizeLimit` for all mail.
 The message is Base64-encoded while it is streamed from storage, so request size
 grows by about a third but memory use does not grow with message size. Each stage
 reads the stored message as received, before Rspamd or scanner changes to the
@@ -139,8 +149,12 @@ run and its own failure policy determines whether delivery can continue.
 Recommendations `none`, `tag`, `reject` and `defer` map to the same Robin action
 by default. `actions` can explicitly override any recommendation to one of those
 four actions. The inline processor has no hold or quarantine store, so an
-unmapped `hold` or `quarantine` recommendation is handled as a failure. Map them
-in `actions` (for example to `defer`) to choose another outcome. An inconclusive
+unmapped `hold` or `quarantine` recommendation is handled as a failure, except
+that `onFailure: "continue"` does not apply: the message is deferred, and the log
+names the stage, recommendation and policy, as a scanner that wants a message
+kept back must not have it delivered untagged. Map them in `actions` (for
+example to `reject`, or to `tag` to deliver it marked) to choose another
+outcome; a message that is deferred is deferred again on each retry. An inconclusive
 result always uses `onInconclusive` and ignores its recommendation.
 
 `mode: "observe"` runs and records the same chain and proposed decisions but

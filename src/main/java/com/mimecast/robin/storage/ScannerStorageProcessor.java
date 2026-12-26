@@ -203,11 +203,14 @@ public final class ScannerStorageProcessor extends AbstractStorageProcessor {
                         action = policy.actions().getOrDefault(recommendation, recommendation);
                         if (action.equals("hold") || action.equals("quarantine")) {
                             record.put("policy_error", "unsupported_action");
-                            action = failureAction(onFailure);
-                            continueChain = onFailure.equals("continue");
+                            // The scanner wants the message kept from its recipients, so a stage that lets
+                            // mail pass when it fails must not deliver it as if nothing was found.
+                            String wanted = action;
+                            action = onFailure.equals("continue") ? "defer" : onFailure;
+                            continueChain = policy.observe() && onFailure.equals("continue");
                             SmtpMetrics.incrementEmailScannerFailure();
-                            log.warn("External scanner {} requested an unmapped durable action for policy {}",
-                                    stage.id(), policy.id());
+                            log.warn("External scanner {} recommends {}, which policy {} does not map to an action: {}",
+                                    stage.id(), wanted, policy.id(), policy.observe() ? "observed only" : action);
                         } else {
                             continueChain = step.continueOn().contains(verdict);
                         }

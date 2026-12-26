@@ -49,6 +49,22 @@ class ScannerConfigTest {
     }
 
     @Test
+    void warnsOfMessagesTooLargeToScan() {
+        Map<String, Object> scanners = Map.of("enabled", true, "stages", List.of(stage()),
+                "policies", List.of(policy("default", "both", "*")));
+
+        List<String> warnings = new ServerConfig(new HashMap<>(Map.of("scanners", scanners,
+                "smtpPort", 25L, "securePort", 0L, "submissionPort", 587L,
+                "smtpConfig", Map.of("emailSizeLimit", 20971520L),
+                "secureConfig", Map.of("emailSizeLimit", 20971520L),
+                "submissionConfig", Map.of("emailSizeLimit", 10485760L)))).scannerSizeWarnings();
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().startsWith("smtpConfig.emailSizeLimit is 20971520 bytes, but scanner stage first"
+                + " is sent at most 10485760 bytes (maxMessageBytes)"), warnings.getFirst());
+    }
+
+    @Test
     void capsPolicyChainTimeout() {
         List<Map<String, Object>> stages = List.of(
                 Map.of("id", "first", "url", "https://first.example", "token", "synthetic", "timeoutSeconds", 200),

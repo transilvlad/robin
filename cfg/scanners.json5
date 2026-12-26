@@ -1,6 +1,35 @@
 {
   // External scanners run after Rspamd and ClamAV, before delivery.
   enabled: false,
-  stages: [],
-  policies: []
+  stages: [
+    // {
+    //   id: "content",
+    //   url: "https://scanner.example.net",
+    //   token: "{$secret:SCANNER_TOKEN}",
+    //   timeoutSeconds: 30,
+    //
+    //   // The largest message this scanner accepts, in bytes. Larger ones, up to the
+    //   // listeners' emailSizeLimit, are not sent to it: onFailure decides them.
+    //   maxMessageBytes: 10485760
+    // }
+  ],
+  policies: [
+    // {
+    //   id: "inbound",
+    //   direction: "inbound",
+    //   recipientDomains: ["example.org"],
+    //   mode: "enforce",
+    //   // defer refuses a message over maxMessageBytes on every retry;
+    //   // continue delivers it without this scan.
+    //   onFailure: "defer",
+    //   onInconclusive: "defer",
+    //   actions: {
+    //     none: "none", tag: "tag", reject: "reject", defer: "defer",
+    //     // Robin has no store for held mail; choose none, tag, reject or defer.
+    //     hold: "defer", quarantine: "reject"
+    //   },
+    //   allowedHeaders: ["X-Scanner-Result"],
+    //   stages: [{ stage: "content" }]
+    // }
+  ]
 }

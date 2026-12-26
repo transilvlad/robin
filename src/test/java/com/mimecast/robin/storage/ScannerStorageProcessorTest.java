@@ -328,6 +328,27 @@ class ScannerStorageProcessorTest {
         assertTrue(envelope.getScanResults().stream().anyMatch(result -> result.containsKey("policy_error")));
     }
 
+    @ParameterizedTest
+    @CsvSource({"hold,continue,451", "quarantine,continue,451", "quarantine,defer,451", "quarantine,reject,550"})
+    void aRecommendationToKeepTheMessageBackIsNeverDelivered(String recommendation, String onFailure, String code) throws Exception {
+        configure(List.of(policy("standard", "*", Map.of("onFailure", onFailure))));
+
+        assertFalse(processor((stage, request) -> completed(request, "malicious", recommendation)).process(connection, null));
+
+        assertTrue(connection.getOutput().startsWith(code), connection.getOutput());
+        assertEquals("unsupported_action", envelope.getScanResults().getFirst().get("policy_error"));
+    }
+
+    @Test
+    void aMappedRecommendationToKeepTheMessageBackFollowsItsMapping() throws Exception {
+        configure(List.of(policy("standard", "*", Map.of("onFailure", "continue", "actions", Map.of("quarantine", "tag"),
+                "allowedHeaders", List.of("X-Scanner-Result")))));
+
+        assertTrue(processor((stage, request) -> completed(request, "malicious", "quarantine")).process(connection, null));
+
+        assertEquals("tag", envelope.getScanResults().getFirst().get("action"));
+    }
+
     @Test
     void strictestGroupDecisionWins() throws Exception {
         envelope.setRcpts(List.of("alice@example.org", "bob@other.org"));

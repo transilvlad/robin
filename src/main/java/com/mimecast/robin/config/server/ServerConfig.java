@@ -731,12 +731,12 @@ public class ServerConfig extends ConfigFoundation {
         for (Map.Entry<String, Object> entry : config.entrySet()) {
             Object value = entry.getValue();
             if (value instanceof String) {
-                processed.put(entry.getKey(), Magic.magicReplace((String) value, session));
+                processed.put(entry.getKey(), Magic.configMagicReplace((String) value, session));
             } else if (value instanceof List) {
                 List<Object> list = new ArrayList<>();
                 for (Object item : (List<?>) value) {
                     if (item instanceof String) {
-                        list.add(Magic.magicReplace((String) item, session));
+                        list.add(Magic.configMagicReplace((String) item, session));
                     } else {
                         list.add(item);
                     }
@@ -855,6 +855,7 @@ public class ServerConfig extends ConfigFoundation {
         validateSection("blocklist", "", () -> getBlocklistConfig().validate());
         validateSection("whitelist", "", () -> getWhitelistConfig().validate());
         validateSection("dovecot", "", () -> getDovecot().validate());
+        validateSection("relay", "", this::validateRelay);
         validateSection("rspamd", "dkimSigning", () -> getRspamd().getDkimSigning().validate());
         validateSection("distributedRate", "", () -> {
             DistributedRateConfig distributedRate = getDistributedRateConfig();
@@ -875,6 +876,54 @@ public class ServerConfig extends ConfigFoundation {
                 securityRecord.getPgsql().validate();
             }
         });
+        scannerSizeWarnings().forEach(log::warn);
+    }
+
+    /**
+     * Checks that the inbound relay can do what its settings ask, as no message would ever reach it otherwise.
+     */
+    private void validateRelay() {
+        BasicConfig relay = getRelay();
+        if (relay.getBooleanProperty("inboundEnabled") && relay.getBooleanProperty("tls")
+                && "smtp".equalsIgnoreCase(relay.getStringProperty("protocol", ""))) {
+            throw new IllegalArgumentException("tls: true needs protocol: \"esmtp\", as \"smtp\" greets with HELO,"
+                    + " where a server cannot offer STARTTLS");
+        }
+    }
+
+    /**
+     * Finds listeners that accept messages larger than an external scanner is sent: each of those messages has
+     * the stage's onFailure, which defers it on every retry or delivers it unscanned.
+     *
+     * @return Warnings naming both limits.
+     */
+    List<String> scannerSizeWarnings() {
+        ScannerConfig scanners = getScanners();
+        if (!scanners.isEnabled()) {
+            return List.of();
+        }
+        Map<String, ListenerConfig> listeners = new LinkedHashMap<>();
+        if (getSmtpPort() != 0) {
+            listeners.put("smtpConfig", getSmtpConfig());
+        }
+        if (getSecurePort() != 0) {
+            listeners.put("secureConfig", getSecureConfig());
+        }
+        if (getSubmissionPort() != 0) {
+            listeners.put("submissionConfig", getSubmissionConfig());
+        }
+        List<String> warnings = new ArrayList<>();
+        for (var listener : listeners.entrySet()) {
+            int accepted = listener.getValue().getEmailSizeLimit();
+            for (ScannerConfig.Stage stage : scanners.getUsedStages()) {
+                if (accepted > stage.maxMessageBytes()) {
+                    warnings.add(listener.getKey() + ".emailSizeLimit is " + accepted + " bytes, but scanner stage "
+                            + stage.id() + " is sent at most " + stage.maxMessageBytes() + " bytes (maxMessageBytes): "
+                            + "larger messages are never scanned and have its onFailure");
+                }
+            }
+        }
+        return warnings;
     }
 
     /**
