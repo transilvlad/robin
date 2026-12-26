@@ -1,4 +1,4 @@
-# Robin Admin's gateway configuration, from its release 1.8.0 (caddy/Caddyfile).
+# Robin Admin's gateway configuration, from its release 1.9.1 (caddy/Caddyfile).
 # Mounted from here, not from Compose's download cache in one user's home folder;
 # compare it with the release's file when ROBIN_ADMIN_VERSION changes.
 {

@@ -200,7 +200,7 @@ database credential. Both private HTTP endpoints use Basic authentication;
 keep their network isolated because Basic does not encrypt credentials.
 The default demo endpoints remain unauthenticated, but Admin still requires this
 setting to issue management requests.
-The pinned public Admin release is 1.8.0 (`ROBIN_ADMIN_VERSION` in
+The pinned public Admin release is 1.9.1 (`ROBIN_ADMIN_VERSION` in
 `.suite/.env.example`). It authenticates management reload/status requests, which
 releases before 1.2.0 do not. Set `SUITE_LOG_MOUNT`
 to this checkout's absolute `log` directory for the co-located agent.
@@ -321,7 +321,7 @@ file is written for Robin. A domain without an active key in Admin is sent
 unsigned. While Admin does not answer, Robin uses its last answer for the
 domain, up to a day old, and refuses only the mail of domains it has none for
 with a temporary failure, so senders retry it; a key Admin refuses sends it unsigned and logs an
-ERROR. Robin Admin has this API since 1.8.0, the release the suite pins; an
+ERROR. Robin Admin has this API since 1.8.0; an
 older one answers 404, and mail is sent unsigned. See
 [keys from Robin Admin](../features/rspamd.md#keys-from-robin-admin). To rotate
 the API key, replace the file, then recreate `suite-robin` and Admin's backend.
@@ -337,7 +337,7 @@ replaces the file below nor changes the selector Rspamd signs with. Do not take 
 key's state on that page as proof that production mail is signed with it. To
 manage production keys in Admin instead, change the signer first: let Admin manage
 `dkim_signing.conf`, or turn on Robin's own signing and Rspamd's off, as
-[Robin Admin's DKIM guide](https://github.com/transilvlad/robin-admin/blob/v1.8.0/doc/dkim-keys.md#where-keys-live)
+[Robin Admin's DKIM guide](https://github.com/transilvlad/robin-admin/blob/v1.9.1/doc/dkim-keys.md#where-keys-live)
 describes, and check a sent message's `DKIM-Signature` before relying on it.
 Provision a domain-specific DKIM private key at
 `.suite/etc/rspamd/production/local.d/dkim/<domain>.default.key` and publish its
