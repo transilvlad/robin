@@ -90,6 +90,7 @@ os.execv('/usr/bin/install', ['install', *args])
             ("/etc/postgresql/suite-lib.sh", lib),
             ("/etc/postgresql/suite-hba.sh", hba), ("/etc/postgresql/suite-replication-role.sh", role),
             ("/var/lib/postgresql/pgbackrest-s3-queue", self.queue),
+            ("/var/lib/postgresql/pgbackrest-archive-gap", self.root / "archive-gap"),
             ("/etc/postgresql/suite-pgbackrest-archive-s3.sh", tools / "archive-s3"),
         ):
             source = source.replace(original, str(replacement))
@@ -190,6 +191,18 @@ os.execv('/usr/bin/install', ['install', *args])
         result = self.start()
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["/etc/postgresql/suite-hba.conf", "true"], self.hba.read_text().splitlines())
+
+    def test_a_gap_in_the_archive_is_reported_at_every_start(self):
+        self.enable_wal_archiving()
+        self.assertNotIn("archive has a gap", self.start().stderr)
+        (self.root / "archive-gap").write_text("2026-10-20T00:00:00Z 000000010000000000000003 was left out\n")
+        for _ in range(2):
+            result = self.start()
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("archive has a gap: 2026-10-20T00:00:00Z 000000010000000000000003", result.stderr)
+        # A full data volume leaves the file empty.
+        (self.root / "archive-gap").write_text("")
+        self.assertIn("archive has a gap: the data volume was too full", self.start().stderr)
 
     def test_backup_storage_does_not_decide_whether_postgresql_starts(self):
         self.enable_wal_archiving()
@@ -480,6 +493,8 @@ class ArchivePushTest(unittest.TestCase):
         source = (SUITE / "etc" / "postgres" / "pgbackrest-archive-push.sh").read_text()
         source = source.replace("/etc/postgresql/suite-lib.sh", str(suite_lib(self.root)))
         self.script = self.root / "archive-push.sh"
+        self.gap = self.root / "archive-gap"
+        source = source.replace("/var/lib/postgresql/pgbackrest-archive-gap", str(self.gap))
         self.script.write_text(source.replace("/var/lib/postgresql/pgbackrest-s3-queue", str(self.queue)))
         self.environment = {key: value for key, value in os.environ.items()
                             if not key.startswith(("PGBACKREST_", "POSTGRES_S3_"))}
@@ -502,6 +517,7 @@ class ArchivePushTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["archive-push", str(self.wal)], call["args"])
         self.assertEqual([], list(self.queue.iterdir()))
+        self.assertFalse(self.gap.exists())
 
     def test_with_s3_the_local_repository_alone_is_pushed_and_the_segment_queued(self):
         self.enable_s3()
@@ -520,6 +536,37 @@ class ArchivePushTest(unittest.TestCase):
         result, _ = self.push()
         self.assertEqual(103, result.returncode)
         self.assertEqual([], list(self.queue.iterdir()))
+
+    def test_wal_dropped_from_the_archive_leaves_a_lasting_record(self):
+        stub = self.root / "bin" / "pgbackrest"
+        original = stub.read_text()
+        for s3 in (False, True):
+            with self.subTest(s3=s3):
+                if s3:
+                    self.enable_s3()
+                    self.gap.unlink()
+                # pgBackRest reports success for a segment it leaves out.
+                stub.write_text("#!/bin/sh\necho \"P00   WARN: dropped WAL file '${2##*/}' because archive queue exceeded 4GB\"\n")
+                for name in ("000000010000000000000003", "000000010000000000000004"):
+                    self.wal = self.wal.parent / name
+                    self.wal.write_bytes(b"w")
+                    result, _ = self.push()
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertIn("dropped WAL file", result.stderr)
+                    self.assertIn("point-in-time recovery cannot cross", result.stderr)
+                # An archive that works again does not close the gap.
+                stub.write_text(original)
+                self.assertEqual(0, self.push()[0].returncode)
+                self.assertRegex(self.gap.read_text(), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ 000000010000000000000003 was")
+                self.assertEqual(1, len(self.gap.read_text().splitlines()))
+
+    def test_a_gap_record_a_full_volume_left_empty_is_written_by_the_next_drop(self):
+        (self.root / "bin" / "pgbackrest").write_text("#!/bin/sh\necho 'dropped WAL file'\n")
+        self.gap.write_text("")
+        for _ in range(2):
+            self.assertEqual(0, self.push()[0].returncode)
+            self.assertRegex(self.gap.read_text(), r"Z 000000010000000000000003 was left out .* before it\n$")
+            self.assertEqual(1, len(self.gap.read_text().splitlines()))
 
     def test_a_full_queue_leaves_the_segment_out_of_the_s3_copy_only(self):
         self.enable_s3()

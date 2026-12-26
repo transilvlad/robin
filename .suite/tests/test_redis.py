@@ -60,6 +60,20 @@ class RedisDurabilityDockerTest(unittest.TestCase):
             self.assertEqual("appendfsync\neverysec", self.command(fixture, "config", "get", "appendfsync"))
             self.assertEqual("maxmemory\n201326592", self.command(fixture, "config", "get", "maxmemory"))
 
+    def test_a_first_start_that_failed_does_not_block_the_next(self):
+        with DockerFixture() as fixture:
+            service = production_redis(fixture, production_model(fixture))
+            secret = next(mount for mount in service["volumes"] if ":/run/secrets/redis_auth.acl" in mount)
+            broken = fixture.root / "broken.acl"
+            broken.write_text("user default not-a-rule\n")
+            service["volumes"][service["volumes"].index(secret)] = f"{broken}:/run/secrets/redis_auth.acl:ro"
+            with self.assertRaises(RuntimeError) as failed:
+                fixture.start()
+            self.assertNotIn("requires verified AOF conversion", str(failed.exception))
+            service["volumes"][service["volumes"].index(f"{broken}:/run/secrets/redis_auth.acl:ro")] = secret
+            fixture.start()
+            self.assertEqual("OK", self.command(fixture, "set", "fixture:first", "yes"))
+
     def test_rdb_only_upgrade_refuses_until_explicit_online_aof_conversion(self):
         with DockerFixture() as fixture:
             service = production_redis(fixture, production_model(fixture))

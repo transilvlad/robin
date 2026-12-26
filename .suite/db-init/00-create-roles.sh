@@ -3,9 +3,12 @@
 set -euo pipefail
 
 # Credentials stay out of SQL files and psql command-line arguments.
-export MTA_DB_PASSWORD="$(cat /run/secrets/mta_db_password)"
-export MAILBOX_DB_PASSWORD="$(cat /run/secrets/mailbox_db_password)"
-export ROUNDCUBE_DB_PASSWORD="$(cat /run/secrets/roundcube_db_password)"
+# This runs as postgres, for which postgres-entrypoint.sh copies the secrets.
+secrets=/dev/shm/suite-db-init
+[ -d "$secrets" ] || secrets=/run/secrets
+export MTA_DB_PASSWORD="$(cat "$secrets/mta_db_password")"
+export MAILBOX_DB_PASSWORD="$(cat "$secrets/mailbox_db_password")"
+export ROUNDCUBE_DB_PASSWORD="$(cat "$secrets/roundcube_db_password")"
 : "${DB_PASSWORD:?Set the Robin Admin database password}"
 : "${MONITOR_DB_PASSWORD:?Set the PostgreSQL monitoring password}"
 for name in POSTGRES_PASSWORD MTA_DB_PASSWORD MAILBOX_DB_PASSWORD ROUNDCUBE_DB_PASSWORD DB_PASSWORD MONITOR_DB_PASSWORD; do

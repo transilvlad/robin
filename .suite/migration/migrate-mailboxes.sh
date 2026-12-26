@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copies mailboxes from the Dovecot backend's store into Cyrus IMAP with imapsync.
 #
-# Usage: .suite/migration/migrate-mailboxes.sh [user@domain ...]
+# Usage: sudo bash .suite/migration/migrate-mailboxes.sh [user@domain ...]
 #
 # Without arguments every user in Robin's users table is copied. Run it with
 # suite-cyrus up and suite-dovecot stopped. imapsync is incremental, so the
@@ -35,8 +35,12 @@ if ! running suite-cyrus || ! running suite-postgres; then
     echo "ERROR: suite-cyrus and suite-postgres must be running." >&2
     exit 1
 fi
+if [ -d "$SUITE_DIR/secrets" ] && [ ! -x "$SUITE_DIR/secrets" ]; then
+    echo "ERROR: only root can read $SUITE_DIR/secrets; run: sudo bash $MIGRATION_DIR/migrate-mailboxes.sh" >&2
+    exit 1
+fi
 if [ ! -s "$SUITE_DIR/secrets/cyrus_admin_password" ]; then
-    echo "ERROR: missing Cyrus admin password; run .suite/init-secrets.sh." >&2
+    echo "ERROR: missing Cyrus admin password; run: sudo bash $SUITE_DIR/init-secrets.sh" >&2
     exit 1
 fi
 

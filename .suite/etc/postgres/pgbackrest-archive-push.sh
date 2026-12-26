@@ -12,10 +12,35 @@ set -eu
 . /etc/postgresql/suite-lib.sh
 
 wal="$1"
+gap=/var/lib/postgresql/pgbackrest-archive-gap
+
+# Once more WAL waits than PGBACKREST_ARCHIVE_PUSH_QUEUE_MAX, pgBackRest drops it
+# and reports success, so PostgreSQL counts no failure. This keeps a file that
+# says since when, until an operator removes it after a new full backup.
+push() {
+    status=0
+    output="$("$@" 2>&1)" || status=$?
+    [ -z "$output" ] || printf '%s\n' "$output" >&2
+    case "$output" in
+        *"dropped WAL file"*)
+            # A full data volume can leave the file empty; the next drop then says
+            # that it was not the first.
+            if [ ! -s "$gap" ]; then
+                first="was the first WAL segment left out of the archive"
+                [ ! -e "$gap" ] || first="was left out of the archive, and at least one WAL segment before it"
+                echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ${wal##*/} $first" > "$gap" || true
+            fi
+            echo "WARNING: The WAL archive has a gap that point-in-time recovery cannot cross ($gap)" >&2
+            ;;
+    esac
+    return "$status"
+}
+
 if [ -z "${PGBACKREST_REPO2_TYPE:-}" ]; then
-    exec pgbackrest archive-push "$wal"
+    push pgbackrest archive-push "$wal"
+    exit 0
 fi
-pgbackrest_repo 1 archive-push "$wal"
+push pgbackrest_repo 1 archive-push "$wal"
 
 # The segment is safe locally: nothing from here on fails archive_command, which
 # would keep it in pg_wal. A full queue, or one it cannot be copied to, leaves

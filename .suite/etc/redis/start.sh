@@ -10,7 +10,8 @@ done
 
 # Starting AOF mode over an RDB-only dataset can silently start an empty database.
 if [ ! -s /data/appendonlydir/appendonly.aof.manifest ]; then
-    existing="$(find /data -mindepth 1 -maxdepth 1 -print -quit)"
+    # A first start that failed leaves only the redis.conf written below.
+    existing="$(find /data -mindepth 1 -maxdepth 1 ! -name redis.conf -print -quit)"
     if [ -n "$existing" ]; then
         echo "ERROR: Existing Redis state requires verified AOF conversion before production startup; preserve the data and follow suite-operations.md" >&2
         exit 1

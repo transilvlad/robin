@@ -36,6 +36,15 @@ services:
   imapsync:
     image: ${IMAPSYNC_IMAGE:-gilleslamiral/imapsync:latest}
     entrypoint: ["imapsync"]
+    # The image runs as nobody, which cannot read the secret files on Linux. Root
+    # needs the capability for files the installing user owns, and no other.
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_READ_SEARCH
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       migration-dovecot:
         condition: service_healthy

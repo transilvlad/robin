@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import unittest
 import urllib.error
 import urllib.request
@@ -37,7 +38,14 @@ def production_redis(fixture, model, volume="database"):
     return service
 
 
+@unittest.skipIf(sys.platform == "linux" and os.geteuid() != 0,
+                 "init-secrets.sh needs root on Linux to give files to the containers' users")
 class SuiteSecretsTest(unittest.TestCase):
+    # Files a container reads as another user than root, given to that user's
+    # group on Linux only; test_first_start.py checks who can read each.
+    SHARED = {"rspamd_controller.inc", "rspamd_redis.inc", "roundcube_des_key",
+              "robin_admin_dkim_api_key"} if sys.platform == "linux" else set()
+
     def initialize(self, root):
         script = root / "init-secrets.sh"
         shutil.copyfile(SUITE / script.name, script)
@@ -59,7 +67,8 @@ class SuiteSecretsTest(unittest.TestCase):
             run(bash(), str(script))
             self.assertEqual(original, {file.name: file.read_bytes() for file in secrets.iterdir()})
             if os.name != "nt":
-                self.assertTrue(all(file.stat().st_mode & 0o777 == 0o600 for file in secrets.iterdir()))
+                self.assertEqual(self.SHARED, {file.name for file in secrets.iterdir()
+                                               if file.stat().st_mode & 0o777 != 0o600})
 
     def test_stale_derived_config_refuses_rotation_until_explicitly_regenerated(self):
         with DockerFixture() as fixture:
@@ -98,7 +107,7 @@ class SuiteSecretsTest(unittest.TestCase):
             run(bash(), str(script))
             self.assertEqual(added, key.read_bytes(), "An existing key is never replaced")
             if os.name != "nt":
-                self.assertEqual(0o600, key.stat().st_mode & 0o777)
+                self.assertEqual(0o640 if key.name in self.SHARED else 0o600, key.stat().st_mode & 0o777)
 
     def test_a_directory_docker_left_for_a_missing_secret_is_refused_until_removed(self):
         with DockerFixture() as fixture:
