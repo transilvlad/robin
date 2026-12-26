@@ -123,7 +123,25 @@ public class Magic {
      * @return Map of String, Object.
      */
     public static String magicReplace(String magicString, Session session, boolean nullString) {
+        return magicReplace(magicString, session, nullString, false);
+    }
 
+    /**
+     * Session magic replace for a value of Robin's own server configuration, which can also name a Vault secret,
+     * as {@code {$vault.keystore.password}}.
+     * <p>Never use it for a value that a client, a message or an API request supplies: the secret would be sent
+     * wherever that value goes.
+     *
+     * @param magicString Configured value.
+     * @param session     Session instance.
+     * @return Value with its variables replaced.
+     * @throws IllegalStateException If Vault is enabled but does not give the secret.
+     */
+    public static String configMagicReplace(String magicString, Session session) {
+        return magicReplace(magicString, session, false, true);
+    }
+
+    private static String magicReplace(String magicString, Session session, boolean nullString, boolean vault) {
         Matcher matcher = magicVariablePattern.matcher(magicString);
 
         while (matcher.find()) {
@@ -140,7 +158,13 @@ public class Magic {
             String value = null;
 
             // Magic variables.
-            if (session.hasMagic(magicName)) {
+            if (vault && magicName.startsWith("vault.") && VaultMagicProvider.isEnabled()) {
+                value = VaultMagicProvider.getSecret(magicName);
+                if (value == null) {
+                    // The reference itself must not be used as the password.
+                    throw new IllegalStateException("Missing required Vault secret: " + magicName);
+                }
+            } else if (session.hasMagic(magicName)) {
                 value = getMagicValue(magicName, magicRow, session);
             }
 
@@ -198,11 +222,6 @@ public class Magic {
                     Integer.parseInt(row);
 
             value = values.get(key);
-        }
-
-        // If not found in session magic, try Vault secrets.
-        if (value == null) {
-            value = VaultMagicProvider.getSecret(magicName);
         }
 
         return value;

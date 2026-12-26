@@ -3,6 +3,7 @@ package com.mimecast.robin.bots;
 import com.mimecast.robin.config.server.BotConfig;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.Connection;
+import com.mimecast.robin.smtp.connection.LogCapture;
 import com.mimecast.robin.smtp.session.Session;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -15,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -76,6 +78,22 @@ class BotEndpointCallerTest {
             RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
             assertNotNull(request);
             assertEquals("Bearer token123", request.getHeader("Authorization"));
+        }
+    }
+
+    @Test
+    void aHeaderValueThatIsNotValidIsNotLogged() {
+        String secret = UUID.randomUUID().toString();
+        Session session = new Session();
+        session.addEnvelope(new MessageEnvelope().setMail("sender@example.com").addRcpt("recipient@example.com"));
+        BotConfig.BotDefinition botDefinition = new BotConfig.BotDefinition(new HashMap<>(Map.of(
+                "endpoint", "http://localhost:1/" + secret.hashCode(), "headers", Map.of("X-Api-Key", secret + "\u0001"))));
+
+        try (LogCapture capture = new LogCapture(BotEndpointCallerTest.class)) {
+            BotEndpointCaller.postJson("{}", new Connection(session), botDefinition, "dmarc", LogManager.getLogger(BotEndpointCallerTest.class));
+
+            assertTrue(capture.getLog().contains("X-Api-Key"), "The log names the header");
+            assertFalse(capture.getLog().contains(secret), "The log has no value");
         }
     }
 

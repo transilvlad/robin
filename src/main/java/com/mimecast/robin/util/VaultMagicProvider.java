@@ -20,12 +20,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * // Initialize with VaultClient
  * VaultMagicProvider.initialize(vaultClient);
  *
- * // Register Vault paths for secrets
- * VaultMagicProvider.registerSecretPath("secret/data/robin/passwords");
- *
- * // Use in magic variables
+ * // Use in values of the server configuration: key "password" of secret/data/vault/keystore
  * String config = "password={$vault.keystore.password}";
- * String replaced = Magic.magicReplace(config, session);
+ * String replaced = Magic.configMagicReplace(config, session);
  * </pre>
  */
 public class VaultMagicProvider {
@@ -34,6 +31,7 @@ public class VaultMagicProvider {
     private static VaultClient vaultClient;
     private static final Map<String, String> secretsCache = new ConcurrentHashMap<>();
     private static boolean initialized = false;
+    private static volatile boolean unavailable = false;
 
     /**
      * Private constructor to prevent instantiation.
@@ -55,6 +53,7 @@ public class VaultMagicProvider {
 
         vaultClient = client;
         initialized = true;
+        unavailable = false;
 
         if (client.isEnabled()) {
             log.info("VaultMagicProvider initialized and enabled");
@@ -64,12 +63,21 @@ public class VaultMagicProvider {
     }
 
     /**
+     * Records that Vault is enabled but its client could not be made, so every secret is missing.
+     * <p>Without this a reference would be sent as it is written, in place of the password it names.
+     */
+    public static synchronized void setUnavailable() {
+        unavailable = true;
+        clearCache();
+    }
+
+    /**
      * Checks if Vault magic provider is initialized and enabled.
      *
-     * @return true if initialized and Vault is enabled.
+     * @return true if initialized and Vault is enabled, also when its client could not be made.
      */
     public static boolean isEnabled() {
-        return initialized && vaultClient != null && vaultClient.isEnabled();
+        return unavailable || initialized && vaultClient != null && vaultClient.isEnabled();
     }
 
 
@@ -81,7 +89,7 @@ public class VaultMagicProvider {
      * @return Secret value, or null if not found.
      */
     public static String getSecret(String magicVariableName) {
-        if (!isEnabled()) {
+        if (unavailable || !isEnabled()) {
             return null;
         }
 
@@ -96,6 +104,8 @@ public class VaultMagicProvider {
         // Converts to: secret/data/prefix/path1/path2/.../pathN with key: keyname.
         String secret = autoResolveAndFetch(magicVariableName);
         if (secret != null) {
+            // A secret written from a file ends with its last line break, which no header or password has.
+            secret = secret.replaceFirst("[\\r\\n]+\\z", "");
             secretsCache.put(magicVariableName, secret);
             log.debug("Auto-resolved and cached Vault secret: {}", magicVariableName);
             return secret;

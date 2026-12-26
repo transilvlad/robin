@@ -51,6 +51,40 @@ The file is automatically loaded when needed by the application:
 - **`skipTlsVerification`**: Set to `true` only in development environments to skip TLS verification.
 - **`connectTimeout`**, **`readTimeout`**, **`writeTimeout`**: Timeout values in seconds for different operations.
 
+## Using Secrets
+
+Name a secret as `{$vault.<path>.<key>}`. The last part is the key, and the parts before it, `vault` included,
+are the path beneath the `secret/data/` of a KV version 2 engine mounted as `secret`:
+
+| Reference | Path | Key |
+| --- | --- | --- |
+| `{$vault.keystore.password}` | `secret/data/vault/keystore` | `password` |
+| `{$vault.robin.api.token}` | `secret/data/vault/robin/api` | `token` |
+
+```bash
+vault kv put secret/vault/robin/api token=...
+```
+
+A reference can be part of a value, as in `"admin:{$vault.robin.api.password}"`. It works in these settings:
+
+- `service` and `api` in `server.json5`: their own values, such as `authValue`.
+- `webhooks.json5`: `authValue` and `headers`.
+- `bots.json5`: the authentication value and headers of a bot's endpoint.
+- `prometheus.json5`: labels, headers and authentication.
+- `proxy.json5`: `authUsername` and `authPassword`.
+
+Other settings, such as database passwords, are read before Vault is, so use `{$secret:NAME}` for them, with a
+file that Vault Agent can write. References in messages, test cases or API requests are never looked up, whatever variables they define.
+
+Secrets are fetched when first needed and kept in memory until Robin restarts. While Vault is enabled, a
+secret it does not give is an error, logged with its name, and the reference is never used in its place:
+Robin does not start without a secret of `service` or `api`, a webhook call or bot report fails, metrics are not sent, and
+a proxied recipient is refused with a temporary error. The same holds when Vault is enabled but its settings in
+`vault.json5` cannot be used, which is logged at startup.
+
+Line breaks at the end of a secret, as in one written from a file, are removed. A secret that is still not
+valid in an HTTP header fails the call, and the log names only the header.
+
 ## Security Best Practices
 
 ### 1. Token Management
@@ -89,7 +123,7 @@ vault: {
 Implement token rotation by:
 1. Using Vault's renewable tokens
 2. Periodically updating the token file
-3. Restarting the application or reloading configuration
+3. Restarting the application, as the token is read at startup
 
 ### 4. Least Privilege
 
@@ -97,11 +131,11 @@ Configure Vault policies to grant minimal required permissions:
 
 ```hcl
 # Example Vault policy for Robin
-path "secret/data/robin/*" {
+path "secret/data/vault/*" {
   capabilities = ["read"]
 }
 
-path "secret/metadata/robin/*" {
+path "secret/metadata/vault/*" {
   capabilities = ["list"]
 }
 ```

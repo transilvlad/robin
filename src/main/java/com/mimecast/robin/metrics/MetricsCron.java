@@ -135,7 +135,7 @@ public class MetricsCron {
         if (config.getMapProperty("labels") != null) {
             for (Object o : config.getMapProperty("labels").entrySet()) {
                 Map.Entry<?, ?> e = (Map.Entry<?, ?>) o;
-                labels.put(String.valueOf(e.getKey()), Magic.magicReplace(String.valueOf(e.getValue()), session));
+                labels.put(String.valueOf(e.getKey()), Magic.configMagicReplace(String.valueOf(e.getValue()), session));
             }
         }
         staticLabels = labels;
@@ -152,19 +152,19 @@ public class MetricsCron {
         if (config.getMapProperty("headers") != null) {
             for (Object o : config.getMapProperty("headers").entrySet()) {
                 Map.Entry<?, ?> e = (Map.Entry<?, ?>) o;
-                hdrs.put(String.valueOf(e.getKey()), Magic.magicReplace(String.valueOf(e.getValue()), session));
+                hdrs.put(String.valueOf(e.getKey()), Magic.configMagicReplace(String.valueOf(e.getValue()), session));
             }
         }
         headers = hdrs;
 
         // Parse authentication settings.
-        bearerToken = Magic.magicReplace(config.getStringProperty("bearerToken", ""), session);
-        basicUser = Magic.magicReplace(config.getStringProperty("basicAuthUser", ""), session);
-        basicPass = Magic.magicReplace(config.getStringProperty("basicAuthPassword", ""), session);
+        bearerToken = Magic.configMagicReplace(config.getStringProperty("bearerToken", ""), session);
+        basicUser = Magic.configMagicReplace(config.getStringProperty("basicAuthUser", ""), session);
+        basicPass = Magic.configMagicReplace(config.getStringProperty("basicAuthPassword", ""), session);
 
         // Parse multi-tenancy header.
-        tenantHeaderName = Magic.magicReplace(config.getStringProperty("tenantHeaderName", ""), session);
-        tenantHeaderValue = Magic.magicReplace(config.getStringProperty("tenantHeaderValue", ""), session);
+        tenantHeaderName = Magic.configMagicReplace(config.getStringProperty("tenantHeaderName", ""), session);
+        tenantHeaderValue = Magic.configMagicReplace(config.getStringProperty("tenantHeaderValue", ""), session);
 
         // Compile include/exclude filters.
         includes = new ArrayList<>();
@@ -207,16 +207,27 @@ public class MetricsCron {
         }
 
         if (!bearerToken.isBlank()) {
-            hb.add("Authorization", "Bearer " + bearerToken);
+            addHeader(hb, "Authorization", "Bearer " + bearerToken);
         } else if (!basicUser.isBlank() || !basicPass.isBlank()) {
             String creds = Base64.getEncoder().encodeToString((basicUser + ":" + basicPass).getBytes());
             hb.add("Authorization", "Basic " + creds);
         }
         if (!tenantHeaderName.isBlank() && !tenantHeaderValue.isBlank()) {
-            hb.add(tenantHeaderName, tenantHeaderValue);
+            addHeader(hb, tenantHeaderName, tenantHeaderValue);
         }
-        for (Map.Entry<String, String> e : headers.entrySet()) hb.add(e.getKey(), e.getValue());
+        for (Map.Entry<String, String> e : headers.entrySet()) addHeader(hb, e.getKey(), e.getValue());
         staticHeaders = hb.build();
+    }
+
+    /**
+     * Adds a header whose value may be a secret, which the error for one that is not valid must not show.
+     */
+    private static void addHeader(Headers.Builder builder, String name, String value) {
+        try {
+            builder.add(name, value);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid name or value of HTTP header: " + name);
+        }
     }
 
     /**

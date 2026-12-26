@@ -368,8 +368,8 @@ public class Server extends Foundation {
                 log.info("Vault integration initialized successfully - secrets will be fetched on-demand");
             }
         } catch (Exception e) {
-            log.error("Failed to initialize Vault integration: {}", e.getMessage());
-            log.warn("Continuing without Vault integration");
+            log.error("Failed to initialize Vault integration, every setting that names a Vault secret fails: {}", e.getMessage());
+            VaultMagicProvider.setUnavailable();
         }
     }
 

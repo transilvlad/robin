@@ -75,11 +75,19 @@ public class VaultClientMockExtension implements BeforeAllCallback, AfterAllCall
                 String path = request.getPath();
                 String method = request.getMethod();
 
-                // KV v2 - secret/data/myapp/config
-                if (path.equals("/v1/secret/data/myapp/config") && method.equals("GET")) {
+                // KV v2 - secret/data/myapp/config, and the path of {$vault.keystore.*}
+                if ((path.equals("/v1/secret/data/myapp/config") || path.equals("/v1/secret/data/vault/keystore")) && method.equals("GET")) {
                     return new MockResponse()
                             .setResponseCode(200)
                             .setBody(getKvV2Response())
+                            .addHeader("Content-Type", "application/json");
+                }
+
+                // A secret written from a file, for {$vault.file.token}
+                if (path.equals("/v1/secret/data/vault/file") && method.equals("GET")) {
+                    return new MockResponse()
+                            .setResponseCode(200)
+                            .setBody("{\"data\":{\"data\":{\"token\":\"tokenFromAFile\\r\\n\"}}}")
                             .addHeader("Content-Type", "application/json");
                 }
 

@@ -198,7 +198,14 @@ public final class BotEndpointCaller {
                 .url(endpoint)
                 .post(RequestBody.create(payload, JSON))
                 .addHeader("Content-Type", "application/json");
-        headers.forEach(builder::header);
+        for (Map.Entry<String, String> header : headers.entrySet()) {
+            try {
+                builder.header(header.getKey(), header.getValue());
+            } catch (IllegalArgumentException e) {
+                // The message of the exception shows the value, which may be a secret.
+                return new Outcome(Result.REJECTED, "Invalid name or value of HTTP header: " + header.getKey());
+            }
+        }
 
         OkHttpClient client = insecure ? INSECURE_HTTP_CLIENT : HTTP_CLIENT;
         try (Response response = client.newCall(builder.build()).execute()) {
@@ -243,7 +250,7 @@ public final class BotEndpointCaller {
         }
 
         String authType = botDefinition.getAuthType();
-        String authValue = Magic.magicReplace(botDefinition.getAuthValue(), connection.getSession());
+        String authValue = Magic.configMagicReplace(botDefinition.getAuthValue(), connection.getSession());
         if ("basic".equalsIgnoreCase(authType) && !authValue.isEmpty()) {
             String encoded = Base64.getEncoder().encodeToString(authValue.getBytes(StandardCharsets.UTF_8));
             headers.put("Authorization", "Basic " + encoded);
@@ -267,7 +274,7 @@ public final class BotEndpointCaller {
         }
 
         for (Map.Entry<String, String> header : configured.entrySet()) {
-            String value = Magic.magicReplace(header.getValue(), connection.getSession());
+            String value = Magic.configMagicReplace(header.getValue(), connection.getSession());
             headers.put(header.getKey(), value);
         }
     }

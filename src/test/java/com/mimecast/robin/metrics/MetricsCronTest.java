@@ -1,5 +1,6 @@
 package com.mimecast.robin.metrics;
 
+import com.mimecast.robin.config.BasicConfig;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
@@ -92,6 +93,26 @@ class MetricsCronTest {
         // Test mixed characters
         assertEquals("http_status_2xx", sanitize.invoke(null, "http.status.2xx"));
         assertEquals("response_time_ms", sanitize.invoke(null, "response-time-ms"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"headers, X-Api-Key", "tenant, X-Tenant", "bearer, Authorization"})
+    void aHeaderValueThatIsNotValidIsNotShownByTheError(String setting, String header) {
+        String secret = UUID.randomUUID().toString();
+        String value = secret + "\u0001";
+        Map<String, Object> config = new HashMap<>(Map.of("enabled", true, "remoteWriteUrl", "http://localhost:1/"));
+        switch (setting) {
+            case "headers" -> config.put("headers", Map.of(header, value));
+            case "tenant" -> config.putAll(Map.of("tenantHeaderName", header, "tenantHeaderValue", value));
+            default -> config.put("bearerToken", value);
+        }
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> MetricsCron.run(new BasicConfig(config)));
+
+        assertTrue(error.getMessage().contains(header));
+        assertFalse(error.toString().contains(secret), "The error has no value");
+        assertNull(error.getCause());
     }
 
     @Test
