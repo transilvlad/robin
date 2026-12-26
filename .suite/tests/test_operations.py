@@ -39,6 +39,13 @@ class FileLogRetentionTest(unittest.TestCase):
             message = root / "store" / "queue" / "pending.eml"
             message.parent.mkdir(parents=True)
             message.write_bytes(b"accepted message must not be pruned")
+            # Every other log the suite's services keep open and do not rotate themselves.
+            others = [root / "log" / name for name in (
+                "postgres-standby/postgresql-standby.log", "cyrus/cyrus.log", "dovecot/dovecot.log",
+                "imap-proxy/error.log", "roundcube/errors.log", "roundcube/apache2/access.log")]
+            for other in others:
+                other.parent.mkdir(parents=True, exist_ok=True)
+                other.write_text("entry\n")
             active = logs / "postgresql.log"
             policy = root / "logrotate.conf"
             policy.write_text(
@@ -58,6 +65,9 @@ class FileLogRetentionTest(unittest.TestCase):
             archives = [path for path in logs.iterdir() if path != active]
             self.assertEqual(14, len(archives))
             self.assertEqual("generation-15\n", (logs / "postgresql.log.1").read_text())
+            for other in others:
+                self.assertEqual("", other.read_text(), other)
+                self.assertEqual("entry\n", other.with_name(other.name + ".1").read_text(), other)
             with gzip.open(logs / "postgresql.log.14.gz", "rt") as oldest:
                 self.assertEqual("generation-2\n", oldest.read())
             self.assertEqual(b"accepted message must not be pruned", message.read_bytes())
