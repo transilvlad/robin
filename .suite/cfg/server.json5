@@ -54,14 +54,16 @@
     commandTimeoutSeconds: 300, sessionTimeoutSeconds: 1800,
     stressCommandTimeoutSeconds: 10, stressThresholdPercent: 80
   },
+  // Webmail submits for every user from one container address, so this listener takes
+  // more from one IP; production also bounds each account.
   submissionConfig: {
     backlog: 50, errorLimit: 3, envelopeLimit: 100,
     maximumPoolSize: 130, minimumPoolSize: 2, recipientsLimit: 100,
     messageSizeLimit: 20971520, tarpitDelayMillis: 1000, transactionsLimit: 500,
-    maxConnectionsPerIp: 10, maxTotalConnections: 130, threadKeepAliveTime: 120,
+    maxConnectionsPerIp: 25, maxTotalConnections: 130, threadKeepAliveTime: 120,
     dosProtectionEnabled: true, maxCommandsPerMinute: 100,
     maxDataTimeoutSeconds: 300, rateLimitWindowSeconds: 60,
-    maxConnectionsPerWindow: 30, minDataRateBytesPerSecond: 10240,
+    maxConnectionsPerWindow: 150, minDataRateBytesPerSecond: 10240,
     commandTimeoutSeconds: 300, sessionTimeoutSeconds: 1800,
     stressCommandTimeoutSeconds: 10, stressThresholdPercent: 80
   }
