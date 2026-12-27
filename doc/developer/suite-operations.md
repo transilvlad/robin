@@ -779,6 +779,12 @@ the old files, before the upgrade, or with the new ones once a complete
 after recreating `suite-dovecot` alone, it refuses with "differs from current
 Compose inputs".
 
+With the files of 2.1.0 or earlier, run `recovery.py` from `.suite`
+(`cd .suite && sudo python3 recovery.py backup <folder>`), both for the backup
+before the upgrade and for a restore that goes back to that release. From another
+folder it does not find the Compose files `.env` names, and stops with "set by
+COMPOSE_FILE environment variable is invalid".
+
 The submission listener now takes 25 open connections and 150 a minute from one
 address, where it took 10 and 30, because webmail submits for every user from one.
 An existing installation keeps its stored `server.json5`: set
