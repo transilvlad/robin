@@ -690,6 +690,9 @@ class SuiteWiringTest(unittest.TestCase):
                                   "suite-" + backend, "robin1"}, set(entries))
                 self.assertEqual(backend, entries["suite-" + backend]["serviceType"])
                 self.assertEqual("robin", entries["robin1"]["serviceType"])
+                # Admin reaches a registered Robin's queue and metrics at the addresses registered with it.
+                self.assertEqual("http://mta-backend:8090", entries["robin1"]["apiUrl"])
+                self.assertEqual("http://mta-backend:8080", entries["robin1"]["metricsUrl"])
 
     def test_every_volume_an_image_declares_is_mounted(self):
         # Docker adds a volume without a name for any other, which recovery.py refuses to leave out.
