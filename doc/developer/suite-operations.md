@@ -54,6 +54,32 @@ do not enable both mailbox backends. Preserve existing volumes and configuration
 Recreate affected containers when applying changed images or container
 configuration; do not rerun fresh-install initialization as a recovery shortcut.
 
+## Compose commands while GitHub is unreachable
+
+The suite includes Robin Admin's Compose files from its GitHub repository, at
+the tag of `ROBIN_ADMIN_VERSION`, and Compose asks GitHub for that tag at every
+command. While GitHub does not answer, the containers keep running and Docker
+restarts them, but every `docker compose` command for the suite fails with
+`unable to access 'https://github.com/transilvlad/robin-admin.git/'`, those of
+a failover or a restore included. Keep a checkout of that tag on each host
+before it is needed:
+
+```sh
+git clone --depth 1 --branch v<ROBIN_ADMIN_VERSION> https://github.com/transilvlad/robin-admin.git /opt/robin-admin
+```
+
+and name its two files in `.suite/.env`, then or once GitHub is unreachable:
+
+```dotenv
+ROBIN_ADMIN_COMPOSE_FILE=/opt/robin-admin/docker-compose.yaml
+ROBIN_ADMIN_SUITE_COMPOSE_FILE=/opt/robin-admin/docker-compose.suite.yaml
+```
+
+The files are the same ones, so Compose recreates no container. Check out the
+new tag there whenever `ROBIN_ADMIN_VERSION` changes. On a host without a
+checkout, Compose's own copy from its last command is in
+`~/.cache/docker-compose/git` of the user who ran it.
+
 ## Cold backup
 
 `.suite/recovery.py` provides an explicit maintenance-window snapshot. It requires
