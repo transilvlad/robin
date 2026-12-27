@@ -318,7 +318,7 @@ class ComposeModelTest(unittest.TestCase):
                  for task in play["tasks"] if "ansible.builtin.command" in task]
         compose_tasks = [task for task in tasks if task["argv"][:2] == ["docker", "compose"]
                          and "version" not in task["argv"]]
-        self.assertEqual(2, len(compose_tasks))
+        self.assertEqual(3, len(compose_tasks))
         for backend in ("dovecot", "cyrus"):
             with self.subTest(backend=backend), DockerFixture() as fixture:
                 production_model(fixture, backend)
@@ -353,7 +353,7 @@ class ComposeModelTest(unittest.TestCase):
                     environment = {name: value for name, value in os.environ.items()
                                    if not name.startswith("COMPOSE_")}
                     options = task["argv"][:next(position for position, word in enumerate(task["argv"])
-                                                 if word in ("config", "up"))]
+                                                 if word in ("config", "up", "ps"))]
                     files = run(*(template_environment.from_string(word).render(**variables) for word in options),
                                 "config", "--no-env-resolution", "--format", "json", cwd=folder, env=environment)
                     self.assertEqual(services["suite-robin"]["image"],

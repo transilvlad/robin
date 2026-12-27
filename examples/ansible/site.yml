@@ -178,4 +178,26 @@
         chdir: "{{ robin_suite_install_dir }}/.suite"
         argv: [docker, compose, up, --detach, --build, --wait, --wait-timeout, "600"]
       changed_when: true
+      # Reported below: this task's own output stays hidden.
+      failed_when: false
+      register: suite_start
       no_log: true
+
+    - name: List the suite's containers after a failed start
+      ansible.builtin.command:
+        chdir: "{{ robin_suite_install_dir }}/.suite"
+        argv: [docker, compose, ps, --all, --format, "{{ '{{.Service}} ({{.Status}})' }}"]
+      changed_when: false
+      failed_when: false
+      register: suite_containers
+      when: suite_start.rc != 0
+
+    - name: Report a failed start
+      ansible.builtin.fail:
+        msg: >-
+          The suite did not start (exit code {{ suite_start.rc }}); the output of the start is hidden.
+          Containers: {{ suite_containers.stdout_lines | default([]) | join(', ') | default('none', true) }}.
+          For the reason, run "docker compose logs SERVICE" in
+          {{ robin_suite_install_dir }}/.suite on the host, or the start itself:
+          "docker compose up --detach --build --wait --wait-timeout 600".
+      when: suite_start.rc != 0
