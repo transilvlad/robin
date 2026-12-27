@@ -153,6 +153,32 @@ class SmtpAuditContextTest {
     }
 
     @Test
+    void auditRecords_reportTlsOnceNegotiatedNotWhenEnabled() {
+        Logger logger = (Logger) LogManager.getLogger("com.mimecast.robin.audit");
+        CapturingAppender appender = new CapturingAppender();
+        Level previousLevel = logger.getLevel();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.INFO);
+        try {
+            Session session = new Session().setTls(true);
+            new SmtpAuditContext("submission").recordConnection(session);
+            assertTrue(appender.messages().get(0).contains(" tls=false "));
+            assertTrue(SecurityRecord.pending(session, null, "data").detailsJson().contains("\"tls\":false"));
+
+            // As STARTTLS leaves the session, on a listener that TLS is not enabled for from the start.
+            session.setTls(false).setStartTls(true);
+            new SmtpAuditContext("submission").recordConnection(session);
+            assertTrue(appender.messages().get(1).contains(" tls=true "));
+            assertTrue(SecurityRecord.pending(session, null, "data").detailsJson().contains("\"tls\":true"));
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
+    }
+
+    @Test
     void messageOutcome_includesBoundedScannerResultAndFinalMailDisposition() {
         Logger logger = (Logger) LogManager.getLogger("com.mimecast.robin.audit");
         CapturingAppender appender = new CapturingAppender();

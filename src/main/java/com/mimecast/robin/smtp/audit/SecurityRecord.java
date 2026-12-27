@@ -82,7 +82,7 @@ public record SecurityRecord(
         details.put("remote_rbl", session.isFriendInRbl() ? value(session.getFriendRbl()) : "");
         details.put("helo", value(session.getEhlo() == null || session.getEhlo().isBlank()
                 ? session.getHelo() : session.getEhlo()));
-        details.put("tls", session.isTls());
+        details.put("tls", session.isStartTls());
         details.put("authenticated", session.isAuth());
         details.put("sender_domain", envelope == null ? "" : domain(envelope.getMail()));
         List<String> recipientDomains = new ArrayList<>();

@@ -185,7 +185,7 @@ public final class SmtpAuditContext {
                 value(session.getFriendRdns()),
                 listener,
                 session.isOutbound() ? "outbound" : "inbound",
-                session.isTls(),
+                session.isStartTls(),
                 session.isAuth(),
                 commands,
                 session.getEnvelopes().size(),
