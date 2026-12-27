@@ -78,7 +78,8 @@ The tool takes a host-local exclusive operation lock, stops every running
 service in this Compose project (including PostgreSQL), verifies there are no
 remaining running project containers or other mounted-data writers, then copies
 bind-mounted state and existing named volumes with numeric ownership preserved.
-Logs and the Docker socket are excluded. This is a **cold physical PostgreSQL
+Logs and the Docker socket are excluded; of the logs, only each folder's
+owner and mode are recorded. This is a **cold physical PostgreSQL
 snapshot**, not a portable logical dump. It also saves actual runtime images,
 image IDs, the Git revision, deployment inputs and previously running services.
 It does not rely on an image's mutable tag still pointing to the same build.
@@ -160,7 +161,8 @@ verification.
    and retain the original encryption keys; do not run `init-secrets.sh` first.
 3. Run the recovery command below. Existing deployment files/directories must
    match the snapshot; existing mail/database/queue data must be empty.
-   The tool restores TLS and data mounts, named volumes and saved images, but
+   The tool restores TLS and data mounts, named volumes and saved images, and
+   creates the log folders that are missing, owned as they were, but
    never starts services or runs new-database init scripts. All bind-archive
    roots and target basenames are checked before any data restore begins:
    a bad bind later in the inventory cannot create an earlier fresh volume
@@ -188,6 +190,11 @@ sudo python3 .suite/recovery.py restore /srv/restore --confirm-fresh-target
 
 # A new host has no suite network yet, and Compose does not create it.
 docker network inspect suite >/dev/null 2>&1 || docker network create suite
+
+# Only when the restore says the snapshot does not record the log folders, as
+# one taken with 2.2.0 or earlier does not: create them as init-suite.sh does.
+sudo mkdir -p log/{postgres,postgres-standby,clamav,clamav-2,rspamd,rspamd-2,robin,dovecot,cyrus,imap-proxy,roundcube}
+sudo chown 11333:11333 log/rspamd log/rspamd-2
 
 # Use the exact old runtime images. The image lock suppresses builds and pulls.
 # Include the production overlay only if it was used by the original deployment.

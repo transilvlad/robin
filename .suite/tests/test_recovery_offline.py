@@ -1,6 +1,6 @@
 """Portable archive/state checks only; no Docker calls or Linux lock simulation."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 import importlib.util
 import io
 import json
@@ -279,6 +279,59 @@ class RecoveryOfflineAcceptanceTest(unittest.TestCase):
                                        archive, "not-used-offline")
             execute.assert_not_called()
             self.assertFalse((root / "fresh").exists())
+
+
+    def test_log_folders_are_recorded_and_only_the_missing_ones_recreated_as_they_were(self):
+        with tempfile.TemporaryDirectory(prefix="robin-recovery-offline-") as directory:
+            suite, source, manifest, current = self.prepare(Path(directory))
+            logs = suite.parent / "log"
+            for name in ("scanner", "mail"):
+                (logs / name).mkdir(parents=True)
+            config = {"services": {"mail": {"volumes": [
+                {"type": "bind", "source": str(logs / "mail"), "target": "/var/log/mail"},
+                {"type": "bind", "source": str(logs / "scanner"), "target": "/var/log/scanner"},
+                {"type": "bind", "source": str(logs / "never-started"), "target": "/var/log/other"},
+                {"type": "bind", "source": str(suite.parent / "store"), "target": "/store"},
+                {"type": "volume", "source": "cache", "target": "/cache"}]}}}
+            recorded = recovery.log_directories(config, suite)
+            self.assertEqual([".", "mail", "scanner"], sorted(recorded))
+            self.assertEqual({"uid", "gid", "mode"}, set(recorded["scanner"]))
+            recorded["scanner"] = {"uid": 11333, "gid": 11333, "mode": 0o750}
+            manifest["logDirectories"] = recorded
+            self.write_manifest(source, manifest)
+            (logs / "scanner").rmdir()
+            with ExitStack() as stack:
+                self.mocked_host(stack, current)
+                chown = stack.enter_context(patch.object(recovery.os, "chown", create=True))
+                recovery.restore(suite, source, "not-used-offline")
+                chown.assert_called_once_with(logs / "scanner", 11333, 11333)
+                self.assertTrue((logs / "scanner").is_dir())
+                if sys.platform != "win32":
+                    self.assertEqual(0o750, (logs / "scanner").stat().st_mode & 0o777)
+
+    def test_log_folder_outside_the_log_folder_fails_before_any_restore_or_data_write(self):
+        with tempfile.TemporaryDirectory(prefix="robin-recovery-offline-") as directory:
+            suite, source, manifest, current = self.prepare(Path(directory))
+            for name in ("../outside", "/outside"):
+                with self.subTest(name=name), ExitStack() as stack:
+                    manifest["logDirectories"] = {name: {"uid": 0, "gid": 0, "mode": 0o755}}
+                    self.write_manifest(source, manifest)
+                    host = self.mocked_host(stack, current)
+                    with self.assertRaisesRegex(ValueError, "outside the log folder"):
+                        recovery.restore(suite, source, "not-used-offline")
+                    host["restore_mount"].assert_not_called()
+                    self.assertFalse((suite.parent / "outside").exists())
+                    self.assertFalse((suite.parent / "log").exists())
+
+    def test_snapshot_without_recorded_log_folders_leaves_them_to_the_operator(self):
+        with tempfile.TemporaryDirectory(prefix="robin-recovery-offline-") as directory:
+            suite, source, _, current = self.prepare(Path(directory))
+            with ExitStack() as stack:
+                self.mocked_host(stack, current)
+                printed = stack.enter_context(redirect_stdout(io.StringIO()))
+                recovery.restore(suite, source, "not-used-offline")
+                self.assertIn("does not record the log folders", printed.getvalue())
+                self.assertFalse((suite.parent / "log").exists())
 
 
 class RecoveryInputArchiveTest(unittest.TestCase):

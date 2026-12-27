@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 from pathlib import Path, PurePosixPath
+import stat
 import subprocess
 import sys
 import tarfile
@@ -245,6 +246,38 @@ def mounts(config, suite):
     return result
 
 
+def log_directories(config, suite):
+    """Logs are not backed up, but a fresh host needs their folders, owned as each service expects."""
+    logs = suite.parent / "log"
+    sources = {logs}
+    for definition in config["services"].values():
+        for mount in definition.get("volumes", []):
+            if mount["type"] == "bind":
+                source = Path(mount["source"]).resolve()
+                if logs in source.parents:
+                    sources.add(source)
+    result = {}
+    for source in sorted(sources):
+        if source.is_dir():
+            status = source.stat()
+            result[source.relative_to(logs).as_posix()] = {
+                "uid": status.st_uid, "gid": status.st_gid, "mode": stat.S_IMODE(status.st_mode)}
+    return result
+
+
+def missing_log_directories(suite, manifest):
+    logs = suite.parent / "log"
+    result = []
+    # A parent sorts ahead of the folders in it.
+    for name, owner in sorted(manifest["logDirectories"].items()):
+        if PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts:
+            raise ValueError(f"Snapshot log directory is outside the log folder: {name}")
+        path = logs / name
+        if not path.is_dir():
+            result.append((path, owner))
+    return result
+
+
 def archive_mount(mount, destination, helper):
     if mount["type"] == "bind":
         source = Path(mount["source"])
@@ -409,6 +442,7 @@ def backup(suite, destination, helper):
     # payloads and mailboxes. No cross-version database conversion is attempted.
     manifest = {"format": 1, "project": config["name"], "helper": helper, "revision": revision,
                 "running_before_backup": running, "mounts": {}, "images": {},
+                "logDirectories": log_directories(config, suite),
                 "operatorInputs": operator_inputs}
     for record in records:
         service = record["Config"]["Labels"]["com.docker.compose.service"]
@@ -479,6 +513,8 @@ def restore(suite, source, helper):
     revision = output("git", "-C", str(suite.parent), "rev-parse", "HEAD").strip()
     if revision != manifest["revision"]:
         raise ValueError("Restore the recorded Git revision first; upgrade only after recovery")
+    # Snapshots taken before the log folders were recorded leave them to the operator.
+    logs = missing_log_directories(suite, manifest) if "logDirectories" in manifest else None
     pending = {}
     for key, old in manifest["mounts"].items():
         if key not in current or current[key]["type"] != old["type"]:
@@ -509,8 +545,14 @@ def restore(suite, source, helper):
         pending[identity] = (mount, old)
     for mount, old in pending.values():
         restore_mount(mount, source / old["archive"], helper)
+    for path, owner in logs or ():
+        path.mkdir(parents=True)
+        os.chown(path, owner["uid"], owner["gid"])
+        path.chmod(owner["mode"])
     if (source / "images.tar").exists():
         run("docker", "image", "load", "--input", str(source / "images.tar"))
+    if logs is None:
+        print("This snapshot does not record the log folders: create them before startup (suite-operations.md).")
     print("Snapshot restored. Services remain stopped. Use the recorded images before startup.")
 
 

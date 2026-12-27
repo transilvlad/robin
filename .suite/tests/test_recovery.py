@@ -2,6 +2,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -188,7 +189,7 @@ class DockerRecoveryTest(unittest.TestCase):
                         "image": "postgres:18-alpine",
                         "environment": {"POSTGRES_PASSWORD": "disposable-test-only"},
                         "volumes": ["database:/var/lib/postgresql"],
-                        "healthcheck": {"test": ["CMD-SHELL", "pg_isready -U postgres"],
+                        "healthcheck": {"test": ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"],
                                         "interval": "1s", "timeout": "5s", "retries": 30}}},
                 "volumes": {"database": {}}}
             overlay = {
@@ -196,7 +197,7 @@ class DockerRecoveryTest(unittest.TestCase):
                     "mail": {"image": recovery.HELPER_IMAGE,
                              "command": ["sleep", "infinity"],
                              "volumes": ["payloads:/queue", "../mailboxes:/mailboxes",
-                                         "./settings:/settings:ro"]}},
+                                         "./settings:/settings:ro", "../log/mail:/var/log/mail"]}},
                 "volumes": {"payloads": {}}}
             (suite / "docker-compose.yaml").write_text(json.dumps(config))
             (suite / "docker-compose.mail.yaml").write_text(json.dumps(overlay))
@@ -205,6 +206,8 @@ class DockerRecoveryTest(unittest.TestCase):
                                         "COMPOSE_FILE=docker-compose.yaml:docker-compose.mail.yaml\n")
             (root / "mailboxes").mkdir()
             (root / "mailboxes" / "message").write_bytes(b"mailbox contents")
+            (root / "log" / "mail").mkdir(parents=True)
+            os.chown(root / "log" / "mail", 11333, 11333)
             recovery.run("git", "init", "--quiet", str(root))
             recovery.run("git", "-C", str(root), "add", ".suite")
             recovery.run("git", "-C", str(root), "-c", "user.name=Recovery test",
@@ -227,6 +230,9 @@ class DockerRecoveryTest(unittest.TestCase):
                 self.assertFalse(any(item["State"]["Running"] for item in recovery.containers(suite)))
                 recovery.run(*command, "down", "--volumes")
                 (root / "mailboxes" / "message").unlink()
+                # Logs are not in the snapshot, and a fresh host has no folders for them.
+                (root / "log" / "mail" / "mail.log").write_text("not backed up")
+                shutil.rmtree(root / "log")
                 # Fail-safe preflight: refuse existing mail, before creating volumes.
                 (root / "mailboxes" / "existing").write_text("must not be overwritten")
                 with self.assertRaisesRegex(ValueError, "non-empty"):
@@ -237,6 +243,8 @@ class DockerRecoveryTest(unittest.TestCase):
                 self.assertEqual([], recovery.containers(suite))
                 self.assertEqual(b"mailbox contents", (root / "mailboxes" / "message").read_bytes())
                 self.assertEqual(5000, (root / "mailboxes" / "message").stat().st_uid)
+                self.assertEqual([], list((root / "log" / "mail").iterdir()))
+                self.assertEqual(11333, (root / "log" / "mail").stat().st_uid)
                 locked = [*command, "-f", str(snapshot / "images.yaml")]
                 recovery.run(*locked, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "90")
                 rows = recovery.output(*command, "exec", "-T", "suite-postgres", "psql",
