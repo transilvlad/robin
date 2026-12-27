@@ -616,7 +616,11 @@ no copy of the primary's local one.
    also names the host the standby connects to, and publish PostgreSQL on a
    private address; without the certificate, PostgreSQL refuses to start. The
    overlay starts the standby only when it is named, so `docker compose up -d`
-   starts none here.
+   starts none here. It does not stop one that already runs on this host:
+   remove that one before the other host's starts
+   (`docker compose rm -sf suite-postgres-standby`). The two would share the
+   replication slot, and the second waits, logging
+   `replication slot "suite_standby" is active`.
 
    Through that port, PostgreSQL takes only TLS, refuses the `postgres`
    superuser, and asks every other role for its password, so allow only the
