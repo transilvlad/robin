@@ -109,7 +109,10 @@ services:
     image: clamav/clamav:latest
     platform: linux/amd64
     container_name: suite-clamav
+    # Updates the signatures before clamd loads them (etc/clamav/start.sh).
+    entrypoint: ["sh", "/etc/clamav/suite-start.sh"]
     volumes:
+      - ./etc/clamav/start.sh:/etc/clamav/suite-start.sh:ro
       - ../log/clamav:/var/log/clamav
       # Named volume: signature updates rewrite several hundred megabytes.
       - clamav-data:/var/lib/clamav
@@ -182,6 +185,7 @@ services:
       suite-clamav:
         condition: service_healthy
     volumes:
+      - ./etc/clamav/start.sh:/etc/clamav/suite-start.sh:ro
       - ../log/clamav-2:/var/log/clamav
       - clamav-data:/var/lib/clamav
 

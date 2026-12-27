@@ -95,3 +95,38 @@ class ClamavPolicyDockerTest(unittest.TestCase):
                     else:
                         with self.assertRaises(subprocess.CalledProcessError):
                             run(*command)
+
+    def test_start_updates_signatures_before_clamd_loads_them_and_starts_without_an_update(self):
+        with DockerFixture() as fixture:
+            image = production_model(fixture)["services"]["suite-clamav"]["image"]
+            binaries = fixture.root / "bin"
+            binaries.mkdir()
+            # Stand-ins for the download and the image's own start, which never returns.
+            for name, body in (("freshclam", 'echo "update set=$(grep -cE "^(NotifyClamd|UpdateLogFile) " "${3#*=}")'
+                                             ' kept=$(grep -c "^DatabaseOwner " "${3#*=}")"\n'
+                                             'exit "$UPDATE_STATUS"\n'),
+                               ("init", 'echo "init $*"\n')):
+                (binaries / name).write_bytes(f"#!/bin/sh\n{body}".encode())
+                (binaries / name).chmod(0o755)
+
+            def start(status, *arguments):
+                return subprocess.run(
+                    ["docker", "run", "--rm", "--network", "none", "--memory", "128m",
+                     "--name", fixture.project + "-start", "--entrypoint", "sh",
+                     "--env", f"UPDATE_STATUS={status}",
+                     "--env", "PATH=/fixture/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                     "--mount", f"type=bind,src={SUITE / 'etc' / 'clamav' / 'start.sh'},"
+                                "dst=/etc/clamav/suite-start.sh,readonly",
+                     "--mount", f"type=bind,src={binaries},dst=/fixture/bin,readonly",
+                     "--mount", f"type=bind,src={binaries / 'init'},dst=/init,readonly",
+                     image, "/etc/clamav/suite-start.sh", *arguments],
+                    check=True, text=True, capture_output=True, timeout=180)
+
+            updated = start(0)
+            self.assertEqual(["update set=0 kept=1", "init "], updated.stdout.splitlines())
+            self.assertEqual("", updated.stderr)
+            unreachable = start(1)
+            self.assertEqual(updated.stdout, unreachable.stdout)
+            self.assertIn("No signature update before start", unreachable.stderr)
+            # The replica's clamd option: no download, the signatures are the first scanner's.
+            self.assertEqual(["init --foreground"], start(1, "--foreground").stdout.splitlines())

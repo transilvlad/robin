@@ -745,7 +745,7 @@ running JVM and mail/TLS flows after deployment.
 This release needs Docker Compose 2.38.2 or later; `docker compose version` shows
 yours. [How to install it](robin-suite.md#host-requirements).
 
-Upgrading to this release recreates four containers whose definition changed:
+Upgrading to this release recreates five containers whose definition changed:
 
 - `suite-postgres` runs the suite's entrypoint in the demo profile too, which
   gives it its log folder. An existing database starts as before.
@@ -760,13 +760,15 @@ Upgrading to this release recreates four containers whose definition changed:
   the file with the release's `caddy/Caddyfile` when `ROBIN_ADMIN_VERSION` changes.
 - `suite-admin` gets a longer list of the suite's services,
   `FLEET_SERVICES_BOOTSTRAP_JSON`.
+- `suite-clamav` starts through `.suite/etc/clamav/start.sh`, which updates the
+  signatures before clamd loads them.
 
 Moving between Docker Compose 2.x and 5.x recreates containers by itself, even
 with unchanged files.
 
 `recovery.py backup` compares every container with the files. Take the backup with
 the old files, before the upgrade, or with the new ones once a complete
-`docker compose up -d` has recreated all four containers. In between, for example
+`docker compose up -d` has recreated all five containers. In between, for example
 after recreating `suite-dovecot` alone, it refuses with "differs from current
 Compose inputs".
 
@@ -1223,7 +1225,9 @@ compatibility, not proof those files contain malware. Do not silently disable
 these alerts to bypass a large or encrypted message. An alternative quarantine
 or encrypted-file exchange workflow requires an explicit policy change.
 
-FreshClam checks hourly. Health requires the running daemon to report loaded
+FreshClam checks hourly. `suite-clamav` also updates the signatures at each
+start, before clamd loads them, for up to two minutes; when that fails it
+starts on the signatures it has. Health requires the running daemon to report loaded
 signature metadata no older than 48 hours, rejects missing/invalid/future
 timestamps, and assumes the image's UTC clock. An unhealthy result raises an
 operational condition; it does not automatically restart the container or

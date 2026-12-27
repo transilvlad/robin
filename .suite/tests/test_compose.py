@@ -439,9 +439,9 @@ class ComposeModelTest(unittest.TestCase):
                         ("suite-rspamd", "suite-rspamd-2", "spam-backend", {"/var/lib/rspamd", "/var/log"}),
                         ("suite-clamav", "suite-clamav-2", "antivirus-backend", {"/var/log/clamav"})):
                     source, copy_ = services[first], services[replica]
-                    for key in ("image", "platform", "mem_limit", "memswap_limit", "cpus", "pids_limit",
-                                "healthcheck", "secrets", "restart", "security_opt", "stop_grace_period",
-                                "logging"):
+                    for key in ("image", "platform", "entrypoint", "mem_limit", "memswap_limit", "cpus",
+                                "pids_limit", "healthcheck", "secrets", "restart", "security_opt",
+                                "stop_grace_period", "logging"):
                         self.assertEqual(source.get(key), copy_.get(key), f"{replica} {key}")
                     self.assertEqual(replica, copy_["container_name"])
                     self.assertIn(alias, copy_["networks"]["suite-scan"]["aliases"])
@@ -455,6 +455,7 @@ class ComposeModelTest(unittest.TestCase):
                 # The replica shares the signatures and runs clamd alone, never downloading them.
                 self.assertEqual(services["suite-clamav"].get("environment"),
                                  services["suite-clamav-2"].get("environment"))
+                self.assertEqual(["sh", "/etc/clamav/suite-start.sh"], services["suite-clamav"]["entrypoint"])
                 self.assertIsNone(services["suite-clamav"].get("command"))
                 self.assertEqual(["--foreground"], services["suite-clamav-2"]["command"])
                 self.assertEqual({"suite-clamav": "service_healthy"},
