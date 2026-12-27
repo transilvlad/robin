@@ -703,6 +703,15 @@ docker compose exec -u postgres suite-postgres pgbackrest backup --repo=2 --type
 ```
 
 Then start the rest of the suite on this host with `docker compose up -d`.
+The standby carries PostgreSQL alone, so that suite has its users, domains and
+queue records but none of the files the lost host kept. Keep the mail
+certificate and, in production, the DKIM keys of
+`.suite/etc/rspamd/production/local.d/dkim` on this host with the secrets: without
+the keys, submitted mail is deferred, and Robin logs
+`Required Rspamd DKIM signature is missing`. Mailboxes start empty, and queued
+messages have records without their bodies: those files are only on the lost
+host's storage and in its [cold backups](#cold-backup).
+
 Before the old primary's host rejoins, stop its suite (`docker compose stop`).
 To make it the new standby, swap the hosts' addresses in both `.env` files and,
 once the old data is no longer needed, [rebuild the standby](#rebuilding-the-standby)
