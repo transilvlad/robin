@@ -156,6 +156,18 @@ if [ "${POSTGRES_WAL_ARCHIVE:-false}" = true ] || [ "${1:-}" = pgbackrest ]; the
         exec gosu postgres "$@"
     fi
     pgbackrest_setup --server
+    # A new database cannot archive to a repository that belongs to another, and
+    # an empty volume beside one is most often the wrong volume after a failover:
+    # the suite would start on a database without its users, domains or queue.
+    if [ "${1:-}" = postgres ] && [ ! -s "$PGDATA/PG_VERSION" ] && repository_in_use; then
+        echo "ERROR: Not creating a database in $PGDATA: this volume is empty, and the pgBackRest repository belongs to another database." >&2
+        echo "ERROR: After a failover, POSTGRES_DATA_VOLUME in .suite/.env must name the volume the promoted standby ran on." >&2
+        echo "ERROR: To restore into this volume, or to start a new database on a new repository, see" >&2
+        echo "ERROR: \"PostgreSQL standby and point-in-time recovery\" in doc/developer/suite-operations.md" >&2
+        # Nothing was created, so the volume is left without a mark for it.
+        [ "$(cat "$unfinished" 2>/dev/null)" != "$PGDATA" ] || rm -f "$unfinished"
+        exit 1
+    fi
     if [ -e /var/lib/postgresql/pgbackrest-archive-gap ]; then
         since="$(cat /var/lib/postgresql/pgbackrest-archive-gap)"
         echo "WARNING: The WAL archive has a gap: ${since:-the data volume was too full to record since when}" >&2

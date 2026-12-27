@@ -384,6 +384,14 @@ class PostgresReplicaDrillTest(unittest.TestCase):
         run("docker", "stop", drill.name("standby"))
         drill.remove("primary")
         drill.remove("standby")
+        # A swap that names an empty volume creates no database beside a
+        # repository that has one: the local repository, or on another host,
+        # whose local one is empty, the S3 repository.
+        for repository in ("repository", "repository-other-host"):
+            with self.assertRaises(subprocess.CalledProcessError) as refused:
+                self.postgres("empty-" + repository, "data-empty", "restore", repository=repository,
+                              command=("postgres",))
+            self.assertIn("Not creating a database", refused.exception.stdout + refused.exception.stderr)
         self.postgres("primary", "data-b", "primary")
         wait_until(lambda: self.writable("primary"), 60, "the promoted data did not take writes")
         self.timed("failover: kill to writes on the swapped volume", started)

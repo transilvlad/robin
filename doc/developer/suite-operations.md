@@ -416,13 +416,21 @@ no client changes:
    docker compose stop suite-postgres-standby
    ```
 
-2. Swap the volumes in `.suite/.env`, and start PostgreSQL on the promoted
-   data:
+2. Swap the two volume names in `.suite/.env`, so that `POSTGRES_DATA_VOLUME`
+   names the volume the standby ran on, and start PostgreSQL on the promoted
+   data. On a first failover:
 
    ```dotenv
    POSTGRES_DATA_VOLUME=postgres-standby-data
    POSTGRES_STANDBY_VOLUME=postgres-data
    ```
+
+   The next failover swaps the two lines back, so look before you edit:
+   `docker compose config --environment | grep -E '^POSTGRES_(DATA|STANDBY)_VOLUME='`
+   prints the names in use, and nothing for one still at its default. Left
+   as they were, PostgreSQL starts on the former primary's data. On an empty
+   volume it does not start while the repository holds a database, and logs
+   `Not creating a database`.
 
    ```bash
    docker compose up -d --wait suite-postgres
@@ -673,14 +681,16 @@ Docker restarts the old primary's containers when its host comes back, so first
 make sure it cannot rejoin the network while its suite runs: two primaries
 would each take mail and write to the same S3 repository. On the standby's
 host, swap the volumes as in a local failover, set
-`POSTGRES_PUBLISH_ADDRESS` to this host's address, and start PostgreSQL. Its
-local repository is empty, so create the stanza there and take full backups to
-both repositories:
+`POSTGRES_PUBLISH_ADDRESS` to this host's address, and start PostgreSQL. The
+`.env` copied from the primary's host names the volumes as that host last had
+them, already swapped if it has failed over before, so read the two names
+before you swap them. This host's local repository is empty, so create the
+stanza there and take full backups to both repositories:
 
 ```bash
 docker compose exec -u postgres suite-postgres-standby psql -c 'SELECT pg_promote()'
 docker compose stop suite-postgres-standby
-# .suite/.env: POSTGRES_DATA_VOLUME=postgres-standby-data, POSTGRES_STANDBY_VOLUME=postgres-data,
+# .suite/.env: swap the values of POSTGRES_DATA_VOLUME and POSTGRES_STANDBY_VOLUME, and set
 # POSTGRES_PUBLISH_ADDRESS=<this host's address>
 docker compose up -d --no-deps --wait suite-postgres
 docker compose exec -u postgres suite-postgres pgbackrest stanza-create

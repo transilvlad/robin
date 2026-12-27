@@ -83,6 +83,18 @@ pgbackrest_repo() {
     )
 }
 
+# Whether a repository already belongs to a database: the local one by its
+# files, and the S3 one of docker-compose.postgres-s3.yaml when it answers
+# within 30 seconds. Run as root.
+repository_in_use() {
+    if [ -n "$(find /var/lib/pgbackrest/backup -mindepth 2 -maxdepth 2 -name backup.info -print -quit 2>/dev/null)" ]; then
+        return 0
+    fi
+    [ -n "${PGBACKREST_REPO2_TYPE:-}" ] || return 1
+    timeout 30 gosu postgres sh -c '. /etc/postgresql/suite-lib.sh; pgbackrest_repo 2 info --output=json' 2>/dev/null \
+        | grep -q '"db":\[{'
+}
+
 # Kilobytes in a size such as 4GB: digits and MB, GB or TB, case ignored.
 # Fails on anything else.
 size_kb() {

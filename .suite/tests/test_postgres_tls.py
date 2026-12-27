@@ -44,6 +44,8 @@ class PostgresEntrypointTest(unittest.TestCase):
         self.tls = self.root / "tls"
         self.repository = self.root / "pgbackrest"
         self.repository.mkdir()
+        self.data = self.root / "data"
+        self.data.mkdir()
         self.arguments = self.root / "arguments"
         self.installs = self.root / "installs"
         tools = self.root / "bin"
@@ -64,7 +66,9 @@ os.execv('/usr/bin/install', ['install', *args])
         self.setups = self.root / "setups"
         # The shared helpers, with pgBackRest's setup recorded; a server starts either way.
         lib = self.root / "lib.sh"
-        lib.write_text(f". {suite_lib(self.root)}\n"
+        shared = suite_lib(self.root, ("/var/lib/pgbackrest", self.repository),
+                           ("/etc/postgresql/suite-lib.sh", self.root / "suite-lib.sh"))
+        lib.write_text(f". {shared}\n"
                        'pgbackrest_setup() {\n    echo "setup${1:+ $1}" >> "$SETUP_CALLS"\n'
                        '    [ "${1:-}" = --server ] || return "${SETUP_STATUS:-0}"\n}\n')
         # "gosu postgres test ..." checks access as this user.
@@ -99,7 +103,8 @@ os.execv('/usr/bin/install', ['install', *args])
         self.environment = {**os.environ, "PATH": str(tools) + ":" + os.environ["PATH"],
                             "ARGUMENTS": str(self.arguments), "INSTALL_CALLS": str(self.installs),
                             "SETUP_CALLS": str(self.setups), "HBA_CALLS": str(self.hba),
-                            "ROLE_CALLS": str(self.role), "SHIPPER_CALLS": str(self.shipper)}
+                            "ROLE_CALLS": str(self.role), "SHIPPER_CALLS": str(self.shipper),
+                            "PGDATA": str(self.data)}
         for name in ("POSTGRES_TLS_REQUIRED", "POSTGRES_WAL_ARCHIVE", "POSTGRES_ARCHIVE_TIMEOUT",
                      "POSTGRES_MAX_SLOT_WAL_KEEP_SIZE", "PGBACKREST_REPO2_TYPE", "POSTGRES_S3_QUEUE_MAX"):
             self.environment.pop(name, None)
@@ -225,6 +230,33 @@ os.execv('/usr/bin/install', ['install', *args])
 
         # Nor does the S3 repository's configuration: the server's setup never fails.
         self.assertEqual(["setup --server"], self.setups.read_text().splitlines()[-1:])
+
+    def test_an_empty_volume_gets_no_database_beside_a_repository_in_use(self):
+        self.enable_wal_archiving()
+        # As after a failover whose volume swap names the empty volume.
+        stanza = self.repository / "backup" / "robin"
+        stanza.mkdir(parents=True)
+        (stanza / "backup.info").write_text("")
+        result = self.start()
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("Not creating a database", result.stderr)
+        self.assertFalse(self.arguments.exists())
+
+        # On another host the local repository is empty, and the S3 one has the database.
+        shutil.rmtree(self.repository / "backup")
+        self.environment["PGBACKREST_REPO2_TYPE"] = "s3"
+        (self.root / "bin" / "pgbackrest").write_text(
+            '#!/bin/sh\ncase "$*" in *info*) echo \'[{"db":[{"id":1}],"name":"robin"}]\' ;; esac\n')
+        result = self.start()
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("Not creating a database", result.stderr)
+        self.assertFalse(self.arguments.exists())
+
+        # A volume that holds a database starts beside either.
+        (self.data / "PG_VERSION").write_text("18\n")
+        result = self.start()
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(self.arguments.exists())
 
     def test_pgbackrest_commands_run_as_postgres_without_server_arguments(self):
         (self.root / "bin" / "pgbackrest").write_text("#!/bin/sh\nexit 0\n")
