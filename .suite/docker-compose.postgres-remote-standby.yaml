@@ -26,6 +26,9 @@ services:
       PGSSLMODE: verify-full
       # This host holds no copy of the primary's local repository.
       PGBACKREST_REPO: "2"
+    healthcheck:
+      # PGSSLMODE is for the primary: this asks the standby, which serves no TLS.
+      test: ["CMD-SHELL", "PGSSLMODE=disable pg_isready -h 127.0.0.1 -U postgres -d robin"]
     secrets:
       - postgres_primary_ca
 

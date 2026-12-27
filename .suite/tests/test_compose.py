@@ -279,6 +279,9 @@ class ComposeModelTest(unittest.TestCase):
             self.assertFalse(standby.get("depends_on"))
             self.assertEqual("db1.example.test", standby["environment"]["POSTGRES_PRIMARY_HOST"])
             self.assertEqual("verify-full", standby["environment"]["PGSSLMODE"])
+            # Which the health check does not take: it asks the standby, which serves no TLS.
+            self.assertEqual(["CMD-SHELL", "PGSSLMODE=disable pg_isready -h 127.0.0.1 -U postgres -d robin"],
+                             standby["healthcheck"]["test"])
             self.assertEqual("2", standby["environment"]["PGBACKREST_REPO"])
             self.assertIn("postgres_primary_ca", {secret["source"] for secret in standby["secrets"]})
 
