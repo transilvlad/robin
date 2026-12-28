@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -474,6 +475,19 @@ class RecoveryInputArchiveTest(unittest.TestCase):
                     host["run"].assert_not_called()
                     host["archive_mount"].assert_not_called()
                     self.assertFalse((Path(directory) / "snapshot").exists())
+
+    def test_container_whose_image_was_removed_fails_before_quiescing(self):
+        with tempfile.TemporaryDirectory(prefix="robin-recovery-inputs-offline-") as directory:
+            suite, config, unresolved, record, _ = self.fixture(Path(directory))
+            with ExitStack() as stack:
+                host = self.host(stack, config, unresolved, record)
+                host["run"].side_effect = subprocess.CalledProcessError(1, "docker image inspect")
+                with self.assertRaisesRegex(ValueError, "no longer on the host.*suite-postgres"):
+                    recovery.backup(suite, Path(directory) / "snapshot", "not-used-offline")
+                self.assertEqual([("docker", "image", "inspect", "sha256:synthetic")],
+                                 [call.args for call in host["run"].call_args_list])
+                host["archive_mount"].assert_not_called()
+                self.assertFalse((Path(directory) / "snapshot").exists())
 
     def test_optional_absent_env_file_is_not_misrepresented_as_required(self):
         with tempfile.TemporaryDirectory(prefix="robin-recovery-inputs-offline-") as directory:

@@ -427,6 +427,13 @@ def backup(suite, destination, helper):
                 raise ValueError(f"Mounted volume is missing: {mount['Name']}")
             if mount["Type"] == "volume" and mount["Name"] not in {item["source"] for item in all_mounts.values()}:
                 raise ValueError(f"Unconfigured runtime volume requires an explicit backup: {mount['Name']}")
+        # Building a tag again can remove the image a container was created from.
+        try:
+            run("docker", "image", "inspect", record["Image"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            raise ValueError(
+                f"Image of a container is no longer on the host; recreate the service first: {service}") from None
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
     run("docker", "image", "inspect", helper, stdout=subprocess.DEVNULL)
     revision = output("git", "-C", str(suite.parent), "rev-parse", "HEAD").strip()
