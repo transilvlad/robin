@@ -592,7 +592,8 @@ authentication for outbound mail; STARTTLS is required before AUTH on 587.
 Roundcube uses verified IMAPS and authenticated STARTTLS submission with the
 logged-in mailbox credentials. IMAP logins require TLS; private
 LMTP delivery remains on port 24. Put webmail behind an HTTPS reverse proxy
-before remote use, and keep Admin's secure-cookie production defaults.
+before remote use, and keep Admin's secure-cookie production defaults. Webmail
+marks its production session cookie Secure, whichever proxy is in front of it.
 
 Chaos headers, XCLIENT, filename-renaming headers, default test users, and
 optional report/analysis bots are disabled. Mailbox delivery uses LMTP to the selected backend;

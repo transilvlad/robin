@@ -753,6 +753,11 @@ class SuiteConfigurationTest(unittest.TestCase):
         self.assertIn("--exclude '^Shared(/|$)'",
                       (SUITE / "migration" / "migrate-mailboxes.sh").read_text(encoding="utf-8"))
 
+    def test_production_webmail_marks_its_session_cookie_secure(self):
+        # Behind the operator's HTTPS proxy Roundcube sees plain HTTP, and would leave Secure off.
+        self.assertIn("$config['use_https'] = true;",
+                      (SUITE / "etc" / "roundcube" / "production.php").read_text(encoding="utf-8"))
+
     def test_webmails_one_address_may_submit_for_many_users(self):
         for folder in ("cfg", "cfg-production"):
             text = (SUITE / folder / "server.json5").read_text(encoding="utf-8")
