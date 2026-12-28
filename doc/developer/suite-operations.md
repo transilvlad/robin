@@ -333,8 +333,9 @@ restored as it was.
 
    The image adds pgBackRest, from the PostgreSQL apt repository, to
    `POSTGRES_IMAGE`. Give it a release-specific tag like Robin's, and record it
-   in the reviewed image lock for both `suite-postgres` and
-   `suite-postgres-standby`.
+   in the reviewed [image lock](#production-preflight) for both `suite-postgres` and
+   `suite-postgres-standby`, with the commit of this checkout as its
+   `sourceRevision`.
 
 3. Build the image and restart PostgreSQL on it. Mail gets temporary failures
    while it restarts. Create the stanza straight away: until it exists, every
@@ -704,7 +705,16 @@ no copy of the primary's local one.
    runtime evidence: it checks the standby alone, and that nothing else of the
    suite, above all no `suite-postgres`, runs there. Render the Compose model it
    reads with `--profile remote-standby`, the profile the standby's service is
-   in, and give `suite-postgres-standby` a version in the image lock.
+   in, and give `suite-postgres-standby` an entry with a `version` in the
+   [image lock](#production-preflight):
+
+   ```bash
+   (umask 077; mkdir -p ~/preflight)
+   docker compose --profile remote-standby config --format json > ~/preflight/compose.json
+   docker inspect $(docker ps -aq) > ~/preflight/containers.json
+   python3 preflight.py --standby-host --compose-json ~/preflight/compose.json \
+     --image-lock ~/preflight/image-lock.json --containers-json ~/preflight/containers.json
+   ```
 
 When the primary's host is lost, promote the standby and run PostgreSQL there.
 Docker restarts the old primary's containers when its host comes back, so first
@@ -1161,7 +1171,7 @@ starting point for this baseline, not a supported capacity guarantee; do not
 launch the full profile into an 8 GiB Docker VM. CPU ceilings may be
 oversubscribed and do not imply that much sustained CPU is available. Override
 limits in a reviewed final Compose file when workload measurements justify it,
-and verify actual container limits with preflight.
+and verify actual container limits with [preflight](#production-preflight).
 
 ClamAV's 4 GiB allowance accounts for database reload headroom. Robin's heap
 is 60% of its container limit (about 920 MiB of 1.5 GiB), leaving the rest for
@@ -1354,7 +1364,7 @@ Set `POSTMASTER_ADDRESS` to a monitored mailbox or alias before starting the
 production Dovecot backend. The entrypoint accepts an unquoted ASCII mailbox
 address; provision its destination through the normal account/alias workflow.
 The demo-only default is `postmaster@localhost`. Production Compose requires an
-explicit value, and preflight rejects the localhost default or a running
+explicit value, and [preflight](#production-preflight) rejects the localhost default or a running
 container that has not adopted the reviewed value. Cyrus does not consume this
 Dovecot LMTP setting.
 
@@ -1408,6 +1418,72 @@ membership, host access and reverse-proxy configuration as privileged.
 Production acceptance remains a separate phase: fresh-host restore drill with
 mail, TLS renewal, inbound/submission/relay-boundary checks, durable queue outage
 recovery, and deployment-specific MX/PTR/SPF/DKIM/DMARC/signing provisioning.
+
+## Production preflight
+
+`.suite/preflight.py` checks an installed production deployment before mail is
+opened to it, and again after each change: the configuration in the database
+and the one Robin loaded, the first mail domain, and for every service its
+reviewed image, hard limits, health and published ports. It only reads, and it
+accepts local state alone: DNS, reputation, firewall and delivery need their
+own checks. Collect what it reads first. The rendered Compose model holds
+secrets, so keep it where only you can read it, and set `ROBIN_API_AUTH` in
+your shell to its value in `.suite/.env`:
+
+```bash
+cd .suite
+(umask 077; mkdir -p ~/preflight)
+docker compose config --format json > ~/preflight/compose.json
+docker inspect $(docker ps -aq) > ~/preflight/containers.json
+curl -sS -u "$ROBIN_API_AUTH" -o ~/preflight/runtime-status.json \
+  "http://$(docker inspect --format '{{(index .NetworkSettings.Networks "suite").IPAddress}}' suite-robin):8080/config/status"
+python3 preflight.py --compose-json ~/preflight/compose.json --postgres-container suite-postgres \
+  --runtime-status ~/preflight/runtime-status.json --image-lock ~/preflight/image-lock.json \
+  --containers-json ~/preflight/containers.json
+```
+
+It prints `"status": "local-state-accepted"` and exits 0 when the host passes;
+otherwise it lists what blocks it and exits 1. A new installation is blocked
+with `No enabled managed domains` until its first domain is enabled in Admin.
+When it cannot read what it was given, such as a status that Robin refused for
+a wrong credential, it names only the kind of error and exits 2.
+
+The image lock, `image-lock.json`, is a file you write once you have reviewed
+the images this host runs, with an entry for every service but
+`suite-config-init`. List the services with their image references and the IDs
+of those images on this host:
+
+```bash
+docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.Config.Image}} {{.Image}}' $(docker ps -aq)
+```
+
+```json
+{
+  "images": {
+    "suite-postgres": {
+      "reference": "postgres@sha256:<64 hexadecimal digits>",
+      "id": "sha256:<64 hexadecimal digits>",
+      "version": "18.1"
+    },
+    "suite-robin": {
+      "reference": "robin-suite:<reviewed-commit>",
+      "id": "sha256:<64 hexadecimal digits>",
+      "sourceRevision": "<the 40 digits of: git rev-parse HEAD>"
+    }
+  }
+}
+```
+
+- `reference` and `id` are as listed. An image built on a host has another ID
+  on every host, so each host has its own lock.
+- `sourceRevision` is for a reference without `@sha256:`, and is the commit you
+  reviewed: the suite checkout's for the images built from it, and the Robin
+  Admin release's for the images of Admin's services, which
+  `git ls-remote https://github.com/transilvlad/robin-admin.git 'refs/tags/v<ROBIN_ADMIN_VERSION>^{}'`
+  gives.
+- `version` is for `suite-postgres`, as `postgres --version` in its container
+  reports it, and for `suite-dovecot` its Dovecot version: preflight takes
+  PostgreSQL 18 and Dovecot 2.4.
 
 ## Recovery tooling checks
 
