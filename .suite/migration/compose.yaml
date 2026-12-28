@@ -18,6 +18,7 @@ services:
       - ./dovecot-source.sh:/migration/dovecot-source.sh:ro
       - ./dovecot-migration.conf:/etc/dovecot-migration/dovecot.conf:ro
       - ../etc/dovecot:/etc/dovecot:ro
+      - ./dovecot-migration-tls.conf:/etc/dovecot/conf.d/10-ssl-certificates.conf:ro
       - ../../store/dovecot:/var/mail/vhosts
     tmpfs:
       - /run/migration

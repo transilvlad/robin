@@ -732,6 +732,20 @@ class SuiteConfigurationTest(unittest.TestCase):
         self.assertEqual(["DAC_READ_SEARCH"], services["imapsync"]["cap_add"])
         self.assertEqual(["no-new-privileges:true"], services["imapsync"]["security_opt"])
 
+    def test_the_mailbox_copy_loads_neither_the_demo_certificate_nor_the_operators(self):
+        import yaml
+
+        migration = SUITE / "migration"
+        source = yaml.safe_load((migration / "compose.yaml").read_text(encoding="utf-8"))["services"]["migration-dovecot"]
+        # Production has no etc/dovecot/certs, which the suite's own certificate settings name.
+        self.assertIn("./dovecot-migration-tls.conf:/etc/dovecot/conf.d/10-ssl-certificates.conf:ro", source["volumes"])
+        settings = (migration / "dovecot-migration-tls.conf").read_text(encoding="utf-8")
+        script = (migration / "dovecot-source.sh").read_text(encoding="utf-8")
+        for name in ("imap.crt", "imap.key"):
+            self.assertIn(f"/run/migration/{name}", settings)
+            self.assertIn(f"/run/migration/{name}", script)
+        self.assertIn("/run/migration", source["tmpfs"])
+
     def test_webmails_one_address_may_submit_for_many_users(self):
         for folder in ("cfg", "cfg-production"):
             text = (SUITE / folder / "server.json5").read_text(encoding="utf-8")

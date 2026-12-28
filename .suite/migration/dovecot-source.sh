@@ -13,4 +13,9 @@ umask 022
 printf 'migrator:{PLAIN}%s\n' "$password" > /run/migration/master-users
 unset password
 
+# A certificate of its own for the copy: production has no demo certificate to load.
+(umask 077; openssl req -x509 -newkey rsa:2048 -days 1 -nodes \
+  -subj "/CN=migration-dovecot" \
+  -keyout /run/migration/imap.key -out /run/migration/imap.crt 2>/dev/null)
+
 exec sh /usr/local/bin/suite-dovecot-entrypoint.sh -c /etc/dovecot-migration/dovecot.conf
