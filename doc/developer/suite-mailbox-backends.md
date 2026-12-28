@@ -146,8 +146,10 @@ in `.suite/.env`:
 | Cyrus | `CYRUS_IMAGE`, `NGINX_IMAGE`, `MAIL_TLS_DIR` |
 
 `CYRUS_IMAGE` is built from `.suite/cyrus/Dockerfile`. For Cyrus the
-certificate is served by the proxy; restart `suite-imap-proxy` (instead of
-`suite-dovecot`) after renewing it. The Cyrus data volume is included in
+certificate is served by the proxy; reload nginx in `suite-imap-proxy` (instead
+of restarting `suite-dovecot`) after renewing it, as
+[Certificate renewal](suite-operations.md#certificate-renewal) describes. The
+Cyrus data volume is included in
 `.suite/recovery.py` backups like the other named volumes.
 
 ## Switching an existing Dovecot installation to Cyrus

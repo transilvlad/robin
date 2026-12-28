@@ -595,8 +595,10 @@ Robin Admin then trusts it as well as the public CAs, and Robin mounts it for a
 replacing it: `docker compose up -d --force-recreate suite-robin suite-admin`.
 
 Issuance and renewal are operator responsibilities for now. Replace both files
-in the mounted directory and restart Robin and Dovecot (or the IMAP proxy) during planned renewal;
-Robin loads its certificate at startup. Do not leave an expired chain in place.
+in the mounted directory: Robin loads the changed pair within a minute, and the
+IMAP proxy is reloaded or Dovecot restarted, as
+[Certificate renewal](suite-operations.md#certificate-renewal) describes.
+Do not leave an expired chain in place: Robin does not start with one.
 Outbound TLS uses the JVM's CA trust roots (`truststore: ""`); permissive
 self-signed trust is disabled.
 

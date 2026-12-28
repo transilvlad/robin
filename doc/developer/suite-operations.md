@@ -1326,34 +1326,91 @@ not itself serve HTTP-01. Keep renewal automation separate from the application.
 
 Use a dedicated certificate directory rather than mounting just individual
 files: single-file bind mounts can keep pointing to an old inode after renewal.
-Avoid symlinks into unmounted ACME archive directories. Stage the renewed chain
-and matching PKCS8 key, check hostname/expiry/key correspondence with OpenSSL,
-then replace both together during a planned restart. Keep previous files for
-rollback; do not change keys mid-handshake or leave a partial pair live.
+Avoid symlinks into unmounted ACME archive directories. Check the renewed chain
+and its key before they go live, write the key as PKCS8, and replace each file
+whole: write it beside the old one, then rename it. Keep the previous files for
+rollback.
 
-```bash
-openssl x509 -in /etc/robin/mail-tls/fullchain.pem -noout -checkhost mail.example.com
-openssl x509 -in /etc/robin/mail-tls/fullchain.pem -noout -checkend 604800
-# Compare the two public-key digests:
-openssl x509 -in /etc/robin/mail-tls/fullchain.pem -pubkey -noout |
-  openssl pkey -pubin -outform DER | openssl dgst -sha256
-openssl pkey -in /etc/robin/mail-tls/privkey.pem -pubout -outform DER |
-  openssl dgst -sha256
-# After verified replacement, reload startup-loaded mail certificates
-# (suite-imap-proxy instead of suite-dovecot with the Cyrus backend).
-# Use the complete reviewed production Compose chain:
-docker compose restart suite-robin suite-dovecot
+The services take the replaced files in different ways:
+
+- **Robin** checks them every minute and loads a changed pair without a
+  restart. A pair that fails its checks, such as a certificate whose key is not
+  replaced yet or one that has expired, is logged and the current pair kept.
+- **The Cyrus proxy** reads them when nginx starts or reloads. `nginx -t`
+  followed by `nginx -s reload` inside `suite-imap-proxy` serves the new pair
+  without restarting Cyrus. `nginx -t` checks that the key matches, not the
+  dates: an expired chain passes it.
+- **Dovecot** reads them when it starts: restart `suite-dovecot`.
+
+Robin does not start with an expired certificate. One that expires while Robin
+runs stays in use, but from the next restart Robin exits, and Docker starts it
+again, until a valid pair is in place; no SMTP port answers meanwhile. Renew
+well before the expiry date.
+
+A script like this one makes a renewal unattended. Save it on the host, for
+example as `/etc/robin/renew-mail-tls.sh`, with your hostname and directory:
+
+```sh
+#!/bin/sh
+# Usage: renew-mail-tls.sh DIRECTORY, which holds the renewed fullchain.pem and privkey.pem.
+set -eu
+new=$1
+name=mail.example.com
+live=/etc/robin/mail-tls
+
+# Refuse a certificate for another name, one that expires within a week, or a key that is not its own.
+openssl x509 -in "$new/fullchain.pem" -noout -checkhost "$name" | grep -q "does match"
+openssl x509 -in "$new/fullchain.pem" -noout -checkend 604800 >/dev/null
+[ "$(openssl x509 -in "$new/fullchain.pem" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256)" = \
+  "$(openssl pkey -in "$new/privkey.pem" -pubout -outform DER | openssl dgst -sha256)" ]
+
+# Keep the previous pair, then put each new file in place whole. The key is written as PKCS8.
+umask 077
+install -d -m 0700 "$live.previous"
+cp -p "$live/fullchain.pem" "$live/privkey.pem" "$live.previous/"
+install -m 0644 "$new/fullchain.pem" "$live/.fullchain.pem"
+openssl pkey -in "$new/privkey.pem" -out "$live/.privkey.pem"
+mv "$live/.fullchain.pem" "$live/fullchain.pem"
+mv "$live/.privkey.pem" "$live/privkey.pem"
+
+# Robin loads the pair within a minute. The Cyrus proxy has to be told; with Dovecot, restart suite-dovecot instead.
+docker exec suite-imap-proxy nginx -t
+docker exec suite-imap-proxy nginx -s reload
+
+# Fail, so that the ACME client reports it, unless SMTP and IMAPS serve the new certificate.
+sleep 90
+served() { openssl s_client -connect "127.0.0.1:$1" $2 -servername "$name" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256; }
+want=$(openssl x509 -in "$live/fullchain.pem" -noout -fingerprint -sha256)
+[ "$(served 25 '-starttls smtp')" = "$want" ]
+[ "$(served 993 '')" = "$want" ]
 ```
+
+Have the ACME client run it after each renewal, for example
+`certbot renew --deploy-hook '/etc/robin/renew-mail-tls.sh "$RENEWED_LINEAGE"'`,
+and alert when the client reports a failure. The pair it replaced stays in
+`/etc/robin/mail-tls.previous`. To go back while that pair is still valid, copy
+it to another directory and run the script with that directory.
 
 Both production mailbox backends mount the complete TLS directory. Existing
 Cyrus proxies must be recreated once to adopt that mount instead of the former
-individual file binds; subsequent atomic file replacement is visible on reload.
-For a verified matching pair, `nginx -t` followed by `nginx -s reload` inside
-`suite-imap-proxy` reloads the Cyrus proxy certificate without restarting Cyrus.
-Robin still requires a restart for startup-loaded certificates.
+individual file binds.
 
-Validate the served chain and hostname externally on SMTP STARTTLS, SMTPS and
-IMAPS after renewal; alert before expiry and on renewal/restart failure.
+When a company's own CA changes, webmail must trust the new CA before the mail
+certificate comes from it. Webmail reads `MAIL_TLS_CA_FILE` as it was when its
+container was created, so recreate it after every change to that file:
+
+1. Put the old and the new CA certificate in `MAIL_TLS_CA_FILE`, then run
+   `docker compose up -d --force-recreate --no-deps suite-roundcube`.
+2. Renew the mail certificate from the new CA as above.
+3. Leave only the new CA certificate in the file and recreate webmail again.
+
+Mail clients need the new CA too.
+
+Validate the served chain and hostname from outside on SMTP STARTTLS, SMTPS and
+IMAPS after the first renewal. For a warning before expiry, add monitoring
+checks in Robin Admin for SMTP on 25 with STARTTLS, 465 and 587 and for IMAP
+on 993, each with its certificate warning days; every probe verifies the chain,
+the hostname and the dates.
 Webmail/Admin HTTPS certificates and the suite gateway's internal CA are separate
 identities. Update trusted proxy CA files intentionally, never disable upstream
 verification to hide a renewal problem.
