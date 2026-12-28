@@ -11,7 +11,8 @@ Failures leave state for investigation, not an automatic reset/retry.
 Install Docker Engine and [Compose 2.38.2 or later](../../doc/developer/robin-suite.md#host-requirements)
 on the host first. Configure firewall
 rules, confirm no conflicting SMTP/IMAP services, and supply a public CA mail
-certificate/key in a dedicated root-protected directory. Verify Docker's
+certificate/key in a dedicated root-protected directory; for a company's own
+CA, name its certificate in `robin_suite_mail_ca_file`. Verify Docker's
 published-port firewall behavior externally; UFW alone is not a sufficient
 assumption. Manage DNS, certificate issuance and public web HTTPS separately.
 Python 3.11+ is required on the host for the recovery tool.

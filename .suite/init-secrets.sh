@@ -67,10 +67,13 @@ for name in postgres_password postgres_replication_password mta_db_password mail
     fi
     protect "$name"
 done
-# The S3 endpoint's CA for docker-compose.postgres-s3.yaml; empty trusts the image's CAs.
-if [ ! -e "$SCRIPT_DIR/secrets/postgres_backup_s3_ca" ]; then
-    : > "$SCRIPT_DIR/secrets/postgres_backup_s3_ca"
-fi
+# The S3 endpoint's CA for docker-compose.postgres-s3.yaml and the mail certificate's
+# for production webmail; empty trusts the image's CAs.
+for name in postgres_backup_s3_ca mail_tls_ca; do
+    if [ ! -e "$SCRIPT_DIR/secrets/$name" ]; then
+        : > "$SCRIPT_DIR/secrets/$name"
+    fi
+done
 for name in rspamd_controller_password rspamd_enable_password redis_password; do
     value="$(cat "$SCRIPT_DIR/secrets/$name")"
     if [ "${#value}" -ne 64 ] || [[ "$value" = *[!0-9a-fA-F]* ]]; then

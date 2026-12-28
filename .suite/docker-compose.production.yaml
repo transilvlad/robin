@@ -142,6 +142,8 @@ services:
       - MAIL_HOSTNAME=${MAIL_HOSTNAME:?Set MAIL_HOSTNAME to your public mail hostname}
     volumes:
       - ./etc/roundcube/production.php:/var/roundcube/config/production.php:ro
+    secrets:
+      - mail_tls_ca
   suite-config-init:
     volumes:
       - ./cfg-production/server.json5:/templates/server.json5:ro
@@ -193,3 +195,8 @@ services:
       - REDIS_ADMIN_DSN=${REDIS_ADMIN_DSN:?Set an authenticated Redis DSN matching secrets/redis_password}
     volumes:
       - ./etc/rspamd/production/local.d:/mnt/rspamd/local.d
+
+secrets:
+  # The CA of a mail certificate that no public CA issued, for webmail to verify it with.
+  mail_tls_ca:
+    file: ${MAIL_TLS_CA_FILE:-./secrets/mail_tls_ca}

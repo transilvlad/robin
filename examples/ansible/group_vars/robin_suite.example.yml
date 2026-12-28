@@ -5,6 +5,9 @@ robin_suite_install_dir: /opt/robin
 robin_suite_mail_hostname: mail.example.com
 robin_suite_postmaster_address: postmaster@example.com
 robin_suite_tls_dir: /etc/robin/mail-tls
+# Only for a mail certificate from a company's own CA: that CA's certificate,
+# readable by every user, such as /etc/robin/mail-ca.crt.
+robin_suite_mail_ca_file: ""
 robin_suite_admin_url: https://admin.example.com
 robin_suite_admin_version: "1.9.1"
 # Mailbox backend: dovecot or cyrus. Cyrus also needs the nginx image for its

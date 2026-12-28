@@ -36,6 +36,8 @@ sudo bash .suite/init-suite.sh --production
 
 Supply a public CA-issued `fullchain.pem` and matching unencrypted PKCS8
 `privkey.pem` in a dedicated `MAIL_TLS_DIR`; no example private key is supplied.
+For a certificate from a company's own CA, also set
+[`MAIL_TLS_CA_FILE`](../../doc/developer/robin-suite.md#certificates-and-mail-policy).
 Set a real `MAIL_HOSTNAME` and, with Dovecot, a monitored `POSTMASTER_ADDRESS`.
 Provision that postmaster mailbox or alias before routing mail to the host.
 Copy certificate contents, not dangling symlinks into

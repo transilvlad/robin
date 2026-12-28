@@ -16,6 +16,7 @@
           - robin_suite_revision is match('^[0-9a-f]{40}$')
           - robin_suite_install_dir is match('^/opt/[A-Za-z0-9_-]+$')
           - robin_suite_tls_dir is match('^/[A-Za-z0-9_./-]+$')
+          - robin_suite_mail_ca_file is match('^(/[A-Za-z0-9_./-]+)?$')
           - robin_suite_mail_hostname is match('^[A-Za-z0-9.-]+$')
           - robin_suite_mail_hostname not in ['localhost', 'mail.example.com', '']
           - robin_suite_mailbox_backend != 'dovecot' or robin_suite_postmaster_address is match('^[A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*$')

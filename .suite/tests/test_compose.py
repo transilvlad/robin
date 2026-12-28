@@ -6,6 +6,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import unittest
 
 from docker_fixture import DockerFixture, SUITE, run
@@ -696,6 +697,54 @@ class SuiteWiringTest(unittest.TestCase):
                 # Admin reaches a registered Robin's queue and metrics at the addresses registered with it.
                 self.assertEqual("http://mta-backend:8090", entries["robin1"]["apiUrl"])
                 self.assertEqual("http://mta-backend:8080", entries["robin1"]["metricsUrl"])
+
+    def test_production_webmail_takes_a_private_ca_for_the_mail_certificate(self):
+        with DockerFixture() as fixture:
+            model = production_model(fixture)
+            self.assertIn("mail_tls_ca", {secret["source"]
+                                         for secret in model["services"]["suite-roundcube"]["secrets"]})
+            # Without MAIL_TLS_CA_FILE, init-secrets.sh's empty CA trusts the image's CAs.
+            ca = Path(model["secrets"]["mail_tls_ca"]["file"])
+            self.assertEqual(fixture.root / ".suite" / "secrets" / "mail_tls_ca", ca)
+            self.assertEqual(0, ca.stat().st_size)
+        with DockerFixture() as fixture:
+            model = production_model(fixture, overrides={"MAIL_TLS_CA_FILE": str(fixture.root / "mail-ca.crt")})
+            self.assertEqual(str(fixture.root / "mail-ca.crt"), model["secrets"]["mail_tls_ca"]["file"])
+        # The demo suite verifies no certificate.
+        with DockerFixture() as fixture:
+            self.assertNotIn("mail_tls_ca", production_model(fixture, production=False).get("secrets", {}))
+
+    def test_production_webmail_trusts_the_private_ca_alone_and_only_when_it_holds_one(self):
+        certificate = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+        # As the web server's user, which cannot read the empty file init-secrets.sh keeps for root.
+        cases = [("", 0o600, False), (certificate, 0o644, True), ("not PEM", 0o644, None)]
+        if sys.platform == "linux":
+            cases.append((certificate, 0o600, None))
+        for content, mode, trusted in cases:
+            with self.subTest(content=content[:10], mode=oct(mode)), DockerFixture() as fixture:
+                (fixture.root / "des_key").write_text("k" * 24, encoding="utf-8")
+                ca = fixture.root / "ca"
+                ca.write_text(content, encoding="utf-8")
+                ca.chmod(mode)
+                result = subprocess.run(
+                    ["docker", "run", "--rm", "--user", "33", "--entrypoint", "php",
+                     "-e", "MAIL_HOSTNAME=mail.example.test",
+                     "-v", f"{SUITE / 'etc' / 'roundcube' / 'production.php'}:/production.php:ro",
+                     "-v", f"{fixture.root / 'des_key'}:/run/secrets/roundcube_des_key:ro",
+                     "-v", f"{ca}:/run/secrets/mail_tls_ca:ro", "roundcube/roundcubemail:latest",
+                     "-r", "require '/production.php'; echo json_encode($config);"],
+                    text=True, capture_output=True, timeout=180)
+                if trusted is None:
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn("MAIL_TLS_CA_FILE must hold PEM certificates", result.stdout + result.stderr)
+                    continue
+                self.assertEqual(0, result.returncode, result.stderr)
+                config = json.loads(result.stdout)
+                for client in ("imap_conn_options", "smtp_conn_options"):
+                    options = config[client]["ssl"]
+                    self.assertEqual("/run/secrets/mail_tls_ca" if trusted else None, options.get("cafile"))
+                    self.assertTrue(options["verify_peer"] and options["verify_peer_name"])
+                    self.assertEqual("mail.example.test", options["peer_name"])
 
     def test_every_volume_an_image_declares_is_mounted(self):
         # Docker adds a volume without a name for any other, which recovery.py refuses to leave out.

@@ -576,7 +576,11 @@ and its matching, unencrypted PKCS8 RSA or EC key in `privkey.pem`. Both service
 mount the directory read-only. Protect the key with host permissions while
 allowing the container processes to read it. The certificate must cover
 `MAIL_HOSTNAME`; Roundcube verifies both the chain and that hostname even though
-it connects using private backend aliases. No demo certificate is generated or
+it connects using private backend aliases, and trusts the public CAs its image
+carries. For a certificate from a company's own CA, set `MAIL_TLS_CA_FILE` in
+`.suite/.env` to that CA's certificate in PEM, readable by every user, and
+Roundcube trusts it alone; no change to the image is needed. Mail clients
+need the same CA. No demo certificate is generated or
 mounted by the production overlay. Demo initialization uses self-signed material.
 Robin refuses startup for unreadable or invalid TLS
 material, expired PEM certificates, and mismatched PEM keys.
@@ -755,7 +759,7 @@ Before any shared or production deployment:
 3. **Protect Robin Admin** - Keep the gateway on loopback behind a trusted reverse proxy/firewall; the co-located agent runs as root with Docker socket access
 4. **Keep the installer disabled** unless required, and only enable it on a trusted host; it also has Docker socket access
 5. **Protect private APIs** - Keep management endpoints unpublished and the shared suite network trusted; authenticated Admin reload remains pending
-6. **Supply and renew TLS certificates** - Set `MAIL_HOSTNAME` and `MAIL_TLS_DIR`, validate the public chain, and monitor expiry
+6. **Supply and renew TLS certificates** - Set `MAIL_HOSTNAME` and `MAIL_TLS_DIR`, and `MAIL_TLS_CA_FILE` for a company's own CA; validate the chain and monitor expiry
 7. **Configure public DNS** - Publish MX, matching forward/reverse DNS, SPF and domain-specific DKIM/DMARC records
 8. **Provision signing and reporting** - Configure DKIM keys and any intentionally enabled report bots
 9. **Protect webmail** - Use an HTTPS reverse proxy; the default HTTP listener is loopback-only
