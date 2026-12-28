@@ -179,6 +179,9 @@ services:
     environment:
       - MAIL_HOSTNAME=${MAIL_HOSTNAME:?Set MAIL_HOSTNAME to your public mail hostname}
       - ROBIN_API_AUTH=${ROBIN_API_AUTH:?Set the unique API credential for trusted suite clients}
+    # For a scanner stage's caFile.
+    secrets:
+      - module_tls_ca
   # Robin Admin's own Compose file publishes its gateway on every interface.
   # docker-compose.override.yaml narrows it too, but explicit -f file lists skip
   # that file, so production does not rely on it.
@@ -193,10 +196,17 @@ services:
     environment:
       - ROBIN_API_AUTH=${ROBIN_API_AUTH:?Set the unique API credential for trusted suite clients}
       - REDIS_ADMIN_DSN=${REDIS_ADMIN_DSN:?Set an authenticated Redis DSN matching secrets/redis_password}
+      # Trusted as well as the public CAs, and only when the operator names one.
+      - NODE_EXTRA_CA_CERTS=${MODULE_TLS_CA_FILE:+/run/secrets/module_tls_ca}
     volumes:
       - ./etc/rspamd/production/local.d:/mnt/rspamd/local.d
+    secrets:
+      - module_tls_ca
 
 secrets:
   # The CA of a mail certificate that no public CA issued, for webmail to verify it with.
   mail_tls_ca:
     file: ${MAIL_TLS_CA_FILE:-./secrets/mail_tls_ca}
+  # The CA of module and scanner certificates that no public CA issued, for Robin Admin and Robin.
+  module_tls_ca:
+    file: ${MODULE_TLS_CA_FILE:-./secrets/module_tls_ca}

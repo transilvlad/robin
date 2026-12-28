@@ -714,6 +714,24 @@ class SuiteWiringTest(unittest.TestCase):
         with DockerFixture() as fixture:
             self.assertNotIn("mail_tls_ca", production_model(fixture, production=False).get("secrets", {}))
 
+    def test_production_robin_and_admin_take_a_private_ca_for_modules(self):
+        with DockerFixture() as fixture:
+            model = production_model(fixture)
+            for service in ("suite-robin", "suite-admin"):
+                self.assertIn("module_tls_ca", {secret["source"] for secret in model["services"][service]["secrets"]})
+            # Without MODULE_TLS_CA_FILE, Admin is given no CA to read and init-secrets.sh's empty one is mounted.
+            self.assertEqual("", model["services"]["suite-admin"]["environment"]["NODE_EXTRA_CA_CERTS"])
+            ca = Path(model["secrets"]["module_tls_ca"]["file"])
+            self.assertEqual(fixture.root / ".suite" / "secrets" / "module_tls_ca", ca)
+            self.assertEqual(0, ca.stat().st_size)
+        with DockerFixture() as fixture:
+            model = production_model(fixture, overrides={"MODULE_TLS_CA_FILE": str(fixture.root / "module-ca.crt")})
+            self.assertEqual(str(fixture.root / "module-ca.crt"), model["secrets"]["module_tls_ca"]["file"])
+            self.assertEqual("/run/secrets/module_tls_ca",
+                             model["services"]["suite-admin"]["environment"]["NODE_EXTRA_CA_CERTS"])
+        with DockerFixture() as fixture:
+            self.assertNotIn("module_tls_ca", production_model(fixture, production=False).get("secrets", {}))
+
     def test_production_webmail_trusts_the_private_ca_alone_and_only_when_it_holds_one(self):
         certificate = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
         # As the web server's user, which cannot read the empty file init-secrets.sh keeps for root.

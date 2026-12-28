@@ -67,9 +67,10 @@ for name in postgres_password postgres_replication_password mta_db_password mail
     fi
     protect "$name"
 done
-# The S3 endpoint's CA for docker-compose.postgres-s3.yaml and the mail certificate's
-# for production webmail; empty trusts the image's CAs.
-for name in postgres_backup_s3_ca mail_tls_ca; do
+# The S3 endpoint's CA for docker-compose.postgres-s3.yaml, the mail certificate's
+# for production webmail and the modules' for production Robin Admin and Robin;
+# empty trusts the image's CAs.
+for name in postgres_backup_s3_ca mail_tls_ca module_tls_ca; do
     if [ ! -e "$SCRIPT_DIR/secrets/$name" ]; then
         : > "$SCRIPT_DIR/secrets/$name"
     fi

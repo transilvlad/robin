@@ -585,6 +585,15 @@ mounted by the production overlay. Demo initialization uses self-signed material
 Robin refuses startup for unreadable or invalid TLS
 material, expired PEM certificates, and mismatched PEM keys.
 
+Modules and scanners on the suite's networks, such as Robin CLens and Robin
+Sentinel, serve HTTPS under private names that no public CA certifies. Set
+`MODULE_TLS_CA_FILE` in `.suite/.env` to the PEM certificate of the CA that
+issued their certificates, readable by every user; one file can hold several.
+Robin Admin then trusts it as well as the public CAs, and Robin mounts it for a
+[scanner stage](../features/external-scanners.md#transport-and-limits) to name as
+`caFile: "/run/secrets/module_tls_ca"`. Recreate both services after setting or
+replacing it: `docker compose up -d --force-recreate suite-robin suite-admin`.
+
 Issuance and renewal are operator responsibilities for now. Replace both files
 in the mounted directory and restart Robin and Dovecot (or the IMAP proxy) during planned renewal;
 Robin loads its certificate at startup. Do not leave an expired chain in place.
