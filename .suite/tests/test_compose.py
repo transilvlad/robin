@@ -746,6 +746,13 @@ class SuiteConfigurationTest(unittest.TestCase):
             self.assertIn(f"/run/migration/{name}", script)
         self.assertIn("/run/migration", source["tmpfs"])
 
+    def test_the_mailbox_copy_leaves_out_folders_that_other_users_share(self):
+        # Dovecot lists them under this prefix, and the copy would make them the user's own.
+        namespaces = (SUITE / "etc" / "dovecot" / "conf.d" / "20-namespaces.conf").read_text(encoding="utf-8")
+        self.assertIn("prefix = Shared/$user/", namespaces)
+        self.assertIn("--exclude '^Shared(/|$)'",
+                      (SUITE / "migration" / "migrate-mailboxes.sh").read_text(encoding="utf-8"))
+
     def test_webmails_one_address_may_submit_for_many_users(self):
         for folder in ("cfg", "cfg-production"):
             text = (SUITE / folder / "server.json5").read_text(encoding="utf-8")

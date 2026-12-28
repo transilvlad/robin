@@ -5,7 +5,8 @@
 #
 # Without arguments every user in Robin's users table is copied. Run it with
 # suite-cyrus up and suite-dovecot stopped. imapsync is incremental, so the
-# script can be re-run safely to pick up anything missed.
+# script can be re-run safely to pick up anything missed. Folders that other
+# users share with a mailbox are left out: each is copied with its owner's.
 # Extra imapsync options can be passed in IMAPSYNC_OPTIONS (e.g. --dry) and an
 # extra compose file in MIGRATION_COMPOSE_OVERRIDE.
 set -euo pipefail
@@ -76,7 +77,7 @@ for user in "${users[@]}"; do
         --host2 suite-cyrus --port2 143 --notls2 \
         --user2 "$user" --authuser2 cyrus --authmech2 PLAIN \
         --passfile2 /run/secrets/cyrus_admin_password \
-        --automap --nolog --noreleasecheck ${IMAPSYNC_OPTIONS:-}; then
+        --automap --exclude '^Shared(/|$)' --nolog --noreleasecheck ${IMAPSYNC_OPTIONS:-}; then
         failed+=("$user")
     fi
 done

@@ -156,7 +156,9 @@ Switching is optional and is not done automatically. The steps below copy every
 mailbox with [imapsync](https://imapsync.lamiral.info/) while mail is stopped.
 Message flags, dates and folders are preserved. Sieve scripts are not copied;
 upload each user's `.dovecot.sieve` to Cyrus afterwards, for example with
-`sieveshell` from inside `suite-cyrus`. Run the commands in the `.suite` folder.
+`sieveshell` from inside `suite-cyrus`. Folders that other users share with a
+mailbox are not copied either, and the sharing set with `doveadm acl` is not
+carried over. Run the commands in the `.suite` folder.
 
 1. **Back up** the deployment, including `store/dovecot`, as described in
    [Suite operations](suite-operations.md).
