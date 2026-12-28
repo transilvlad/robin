@@ -736,7 +736,11 @@ certificate and, in production, the DKIM keys of
 the keys, submitted mail is deferred, and Robin logs
 `Required Rspamd DKIM signature is missing`. Mailboxes start empty, and queued
 messages have records without their bodies: those files are only on the lost
-host's storage and in its [cold backups](#cold-backup).
+host's storage and in its [cold backups](#cold-backup). Robin does not try
+those messages. Each shows `451 4.3.0 Message file is missing` in the queue and
+is delivered once its file is back in `store/robin/queue`; one that stays
+without it is returned to its sender when it expires, or sooner when bounced
+from Admin's queue page.
 
 Before the old primary's host rejoins, stop its suite (`docker compose stop`).
 To make it the new standby, swap the hosts' addresses in both `.env` files and,

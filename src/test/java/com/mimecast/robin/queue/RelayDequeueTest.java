@@ -420,6 +420,50 @@ class RelayDequeueTest {
     }
 
     @Test
+    void aMessageWhoseFileIsMissingIsCountedLikeAFailedAttemptWithoutBeingTried() throws Exception {
+        List<RelaySession> attempted = new ArrayList<>();
+        var dequeue = new TestRelayDequeue(testQueue, attempted::add);
+        Path file = Files.writeString(tempDir.resolve("missing.eml"), "Subject: test\r\n\r\nBody\r\n");
+        RelaySession queued = relaySessionWithEnvelope("missing-file", List.of("tony@example.com"));
+        queued.getSession().getEnvelopes().getFirst().setFile(file.toString());
+        // As the queue stores it, read on a host that does not have its file.
+        RelaySession session = (RelaySession) QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(queued));
+        Files.delete(file);
+        long now = Instant.now().getEpochSecond();
+        var item = QueueItem.restore(session.getUID(), now, session);
+
+        RelayQueueWorkResult result = dequeue.processClaimedItem(item, now);
+
+        assertEquals(List.of(), attempted);
+        assertEquals(QueueMutationType.RESCHEDULE, result.mutation().type());
+        assertEquals("451 4.3.0 Message file is missing", result.mutation().lastError());
+        assertEquals(1, item.getRetryCount());
+        assertTrue(result.mutation().nextAttemptAtEpochSeconds() > now);
+        assertTrue(result.cleanupPaths().isEmpty());
+
+        Files.writeString(file, "Subject: test\r\n\r\nBody\r\n");
+        dequeue.processClaimedItem(item, now);
+
+        assertEquals(1, attempted.size(), "Tried once its file is back");
+    }
+
+    @Test
+    void aSessionWithAMessageWhoseFileIsThereIsTried() throws Exception {
+        List<RelaySession> attempted = new ArrayList<>();
+        var dequeue = new TestRelayDequeue(testQueue, attempted::add);
+        Path file = Files.writeString(tempDir.resolve("present.eml"), "Subject: test\r\n\r\nBody\r\n");
+        RelaySession session = relaySessionWithEnvelope("one-missing-file", List.of("tony@example.com"));
+        session.getSession().getEnvelopes().getFirst().setFile(tempDir.resolve("gone.eml").toString());
+        session.getSession().addEnvelope(new MessageEnvelope().setRcpts(new ArrayList<>(List.of("pepper@example.com")))
+                .setFile(file.toString()));
+        long now = Instant.now().getEpochSecond();
+
+        dequeue.processClaimedItem(QueueItem.restore(session.getUID(), now, session), now);
+
+        assertEquals(1, attempted.size());
+    }
+
+    @Test
     void nextRetryNeverOvershootsMaximumQueueAge() {
         var retry = Config.getServer().getMap();
         Object previous = retry.put("queue", java.util.Map.of("retry", java.util.Map.of("maxAgeSeconds", 432000L)));

@@ -88,10 +88,15 @@ public class RelayDequeue {
         }
         relaySession.getSession().getSessionTransactionList().clear();
         logSessionInfo(relaySession);
-        if (suspendedReason == null) {
-            attemptDelivery(relaySession);
-        } else {
+        if (suspendedReason != null) {
             relaySession.getSession().getSessionTransactionList().addTransaction("SMTP", suspendedReason, true);
+        } else if (messageFilesMissing(relaySession)) {
+            // Counted as a failed attempt without connecting, as the server could only be left before
+            // DATA. The files may come back with their storage or from a backup.
+            relaySession.getSession().getSessionTransactionList()
+                    .addTransaction("QUEUE", "451 4.3.0 Message file is missing", true);
+        } else {
+            attemptDelivery(relaySession);
         }
 
         List<RecipientFailure> permanent = permanentRecipients(relaySession);
@@ -459,6 +464,21 @@ public class RelayDequeue {
             }
         }
         return count;
+    }
+
+    /**
+     * Checks whether no message of the session can be read, as the file of each is not on disk.
+     * A session that still has a message that can be read is attempted, to deliver that one.
+     */
+    private boolean messageFilesMissing(RelaySession relaySession) {
+        List<MessageEnvelope> envelopes = relaySession.getSession().getEnvelopes();
+        if (envelopes.isEmpty()
+                || !envelopes.stream().allMatch(envelope -> envelope != null && envelope.hasMissingMessageFile())) {
+            return false;
+        }
+        log.error("Message file is missing, delivery not attempted: uid={}, files={}",
+                relaySession.getSession().getUID(), envelopes.stream().map(MessageEnvelope::getFile).toList());
+        return true;
     }
 
     void attemptDelivery(RelaySession relaySession) {

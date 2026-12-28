@@ -772,6 +772,20 @@ public class MessageEnvelope implements Serializable, Cloneable {
     }
 
     /**
+     * Checks if the message is only in a file that is not on disk, so it cannot be read.
+     *
+     * @return Boolean.
+     */
+    public boolean hasMissingMessageFile() {
+        if (StringUtils.isBlank(file) || Files.exists(Path.of(file)) || folder != null
+                || mime != null && !mime.isEmpty() || stream != null || bytes != null) {
+            return false;
+        }
+        return messageSource == null || messageSource instanceof FileMessageSource source
+                && (source.getPath() == null || !Files.exists(source.getPath()));
+    }
+
+    /**
      * Materializes the message to the current file path or to a generated temp file.
      *
      * @return Materialized file path or null if no source exists.

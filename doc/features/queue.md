@@ -704,6 +704,13 @@ the original reverse path and are suppressed for null senders. Dead jobs remain
 available for operator inspection; manually retrying an expired job does not
 reset its original age.
 
+A job whose message files are not on disk, as after its queue records were
+restored without the node's storage, is not tried: no server is reached, the
+attempt fails with `451 4.3.0 Message file is missing` and the node logs an
+error naming the files. It follows its retry schedule, maximum age and bounce
+as if it had been tried, so it is delivered once the files are back, and can be
+bounced or deleted before then.
+
 ## Backend-Specific Options
 
 ### MapDB Options

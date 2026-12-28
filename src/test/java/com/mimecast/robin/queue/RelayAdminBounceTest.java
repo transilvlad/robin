@@ -148,6 +148,22 @@ class RelayAdminBounceTest {
     }
 
     @Test
+    void aMessageWhoseFileIsMissingIsBouncedWithANotification() {
+        RelaySession relay = relay("missing-file-bounce", "author@example.com", "one@example.net");
+        relay.getSession().getEnvelopes().getFirst()
+                .setFile(Path.of(System.getProperty("java.io.tmpdir"), "missing-file-bounce.eml").toString());
+        queue.enqueue(relay);
+
+        assertEquals(RelayDequeue.AdminBounce.BOUNCED, new RelayDequeue(queue).bounceByAdmin(relay.getUID(), REASON));
+
+        assertEquals(QueueItemState.DEAD, queue.getByUID(relay.getUID()).getState());
+        List<QueueItem<RelaySession>> notifications = queue.list(0, 10, QueueListFilter.activeOnly()).items();
+        assertEquals(1, notifications.size());
+        assertEquals(List.of("author@example.com"),
+                notifications.getFirst().getPayload().getSession().getEnvelopes().getFirst().getRcpts());
+    }
+
+    @Test
     void aBounceWhoseClaimExpiredFirstLeavesTheItemQueuedAndRemovesItsNotifications() {
         RelaySession relay = relay("expired-bounce", "author@example.com", "one@example.net");
         queue.enqueue(relay);
