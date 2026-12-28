@@ -150,7 +150,7 @@ class ExternalScannerClientTest {
         Stage stage = stage("localhost");
         assertThrows(IOException.class, () -> ExternalScannerClient.scan(trustedClient,
                 new Stage(stage.id(), stage.url(), stage.token(), 1, stage.maxMessageBytes(), stage.maxResponseBytes(),
-                        null), request));
+                        null, 30), request));
     }
 
     @Test
@@ -158,7 +158,7 @@ class ExternalScannerClientTest {
         assertThrows(IOException.class, () -> ExternalScannerClient.scan(stage("localhost"), request));
         assertThrows(IOException.class, () -> ExternalScannerClient.scan(trustedClient, stage("127.0.0.1"), request));
         assertThrows(IOException.class, () -> ExternalScannerClient.scan(trustedClient,
-                new Stage("first", URI.create("http://localhost:" + server.getPort()), "synthetic", 1, 1024, 1024, null),
+                new Stage("first", URI.create("http://localhost:" + server.getPort()), "synthetic", 1, 1024, 1024, null, 30),
                 request));
     }
 
@@ -184,7 +184,7 @@ class ExternalScannerClientTest {
 
     private Stage stage(String host, Path caFile) {
         return new Stage("first", URI.create("https://" + host + ":" + server.getPort() + "/prefix/"),
-                "synthetic-token", 10, 1024, 1024, caFile);
+                "synthetic-token", 10, 1024, 1024, caFile, 30);
     }
 
     private JsonObject scan() throws IOException {

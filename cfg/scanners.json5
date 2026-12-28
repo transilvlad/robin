@@ -8,6 +8,10 @@
     //   token: "{$secret:SCANNER_TOKEN}",
     //   timeoutSeconds: 30,
     //
+    //   // How long scans fail at once, without waiting, after the scanner stopped
+    //   // answering. Then one scan tries it. 0 waits for every scan.
+    //   retrySeconds: 30,
+    //
     //   // The largest message this scanner accepts, in bytes. Larger ones, up to the
     //   // listeners' emailSizeLimit, are not sent to it: onFailure decides them.
     //   maxMessageBytes: 10485760

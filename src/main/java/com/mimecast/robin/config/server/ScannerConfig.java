@@ -37,9 +37,10 @@ public final class ScannerConfig {
      * @param maxMessageBytes  Largest original message sent.
      * @param maxResponseBytes Largest response body read.
      * @param caFile           PEM file of the only CAs trusted for this scanner, or {@code null} for the platform's.
+     * @param retrySeconds     How long scans fail at once after the scanner stopped answering, or 0 to always wait.
      */
     public record Stage(String id, URI url, String token, int timeoutSeconds,
-                        int maxMessageBytes, int maxResponseBytes, Path caFile) {
+                        int maxMessageBytes, int maxResponseBytes, Path caFile, int retrySeconds) {
         @Override
         public String toString() {
             return "Scanner stage " + id;
@@ -115,7 +116,7 @@ public final class ScannerConfig {
         for (JsonElement element : array(root, "stages")) {
             JsonObject stage = object(element);
             fields(stage, Set.of("id", "url", "token", "timeoutSeconds", "maxMessageBytes", "maxResponseBytes",
-                    "caFile"));
+                    "caFile", "retrySeconds"));
             String id = identifier(text(stage, "id", null));
             URI url;
             try {
@@ -140,7 +141,8 @@ public final class ScannerConfig {
             }
             Stage configured = new Stage(id, url, token, integer(stage, "timeoutSeconds", 30, 1, 300),
                     integer(stage, "maxMessageBytes", 10 * 1024 * 1024, 1, 100 * 1024 * 1024),
-                    integer(stage, "maxResponseBytes", 64 * 1024, 1, 1024 * 1024), ca);
+                    integer(stage, "maxResponseBytes", 64 * 1024, 1, 1024 * 1024), ca,
+                    integer(stage, "retrySeconds", 30, 0, 3600));
             if (stages.putIfAbsent(id, configured) != null) {
                 throw invalid("duplicate scanner stage");
             }

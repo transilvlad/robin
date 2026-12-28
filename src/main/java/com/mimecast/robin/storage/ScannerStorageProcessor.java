@@ -14,6 +14,7 @@ import com.mimecast.robin.mime.EmailParser;
 import com.mimecast.robin.scanners.ExternalScannerClient;
 import com.mimecast.robin.scanners.RspamdMessageMutations;
 import com.mimecast.robin.scanners.ScanRequest;
+import com.mimecast.robin.scanners.ScannerAvailability;
 import com.mimecast.robin.scanners.ScannerProtocol;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.MessageSource;
@@ -42,6 +43,8 @@ public final class ScannerStorageProcessor extends AbstractStorageProcessor {
     private static final Logger log = LogManager.getLogger(ScannerStorageProcessor.class);
     private static final Gson GSON = new Gson();
     private static final Type MAP_TYPE = new TypeToken<Map<String, Object>>() { }.getType();
+    // One for all messages, so that each knows of a stage that stopped answering another.
+    private static final ExternalScannerClient.Transport CLIENT = new ScannerAvailability(ExternalScannerClient::scan);
 
     private final ExternalScannerClient.Transport transport;
 
@@ -49,7 +52,7 @@ public final class ScannerStorageProcessor extends AbstractStorageProcessor {
      * Constructs a new ScannerStorageProcessor using the HTTPS scanner client.
      */
     public ScannerStorageProcessor() {
-        this(ExternalScannerClient::scan);
+        this(CLIENT);
     }
 
     /**

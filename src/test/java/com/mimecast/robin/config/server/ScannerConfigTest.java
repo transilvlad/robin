@@ -62,6 +62,18 @@ class ScannerConfigTest {
     }
 
     @Test
+    void stageRetrySecondsDefaultToThirtyAndCanBeZero() {
+        assertEquals(30, new ScannerConfig(Map.of("stages", List.of(stage()))).getStage("first").retrySeconds());
+        Map<String, Object> stage = new HashMap<>(stage());
+        stage.put("retrySeconds", 0);
+        assertEquals(0, new ScannerConfig(Map.of("stages", List.of(stage))).getStage("first").retrySeconds());
+        for (Object invalid : List.of(-1, 3601, "30")) {
+            stage.put("retrySeconds", invalid);
+            assertThrows(IllegalArgumentException.class, () -> new ScannerConfig(Map.of("stages", List.of(stage))));
+        }
+    }
+
+    @Test
     void warnsOfMessagesTooLargeToScan() {
         Map<String, Object> scanners = Map.of("enabled", true, "stages", List.of(stage()),
                 "policies", List.of(policy("default", "both", "*")));

@@ -101,6 +101,16 @@ total at most 300 seconds, or the configuration is refused. Each recipient group
 runs its own chain, so keep the number of policies matched by one transaction
 small enough to stay below the SMTP sender's DATA reply timeout (RFC 5321
 suggests 10 minutes).
+A stage that gives a scan no answer within `timeoutSeconds`, and answered no
+other scan in that time, is not asked again for `retrySeconds` (default 30, range
+0â€“3600): its scans fail at once and `onFailure` decides them, so a scanner that
+hangs does not hold every message for the whole timeout. Then one scan tries the
+stage, and the others go on failing at once until it answers. Robin logs when
+this starts and when it ends. A scan that times out while the stage answers
+others changes nothing, and neither does a scanner that refuses connections,
+which fails without waiting. With little mail, one message the scanner cannot
+finish in time is enough to start it. Set `retrySeconds` to 0 to wait for every
+scan.
 `maxMessageBytes` bounds original MIME bytes (default 10 MiB, maximum 100 MiB).
 `maxResponseBytes` bounds the decoded HTTP response (default 64 KiB, maximum
 1 MiB). A message over the limit counts as a failure and is never sent truncated:
