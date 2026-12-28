@@ -154,26 +154,31 @@ certificate is served by the proxy; restart `suite-imap-proxy` (instead of
 
 Switching is optional and is not done automatically. The steps below copy every
 mailbox with [imapsync](https://imapsync.lamiral.info/) while mail is stopped.
-Message flags, dates and folders are preserved. Sieve scripts are not copied;
-upload each user's `.dovecot.sieve` to Cyrus afterwards, for example with
-`sieveshell` from inside `suite-cyrus`. Folders that other users share with a
-mailbox are not copied either, and the sharing set with `doveadm acl` is not
-carried over. Run the commands in the `.suite` folder.
+Message flags, dates, folders and subscriptions are preserved. Sieve scripts
+are not copied; upload each user's scripts from
+`store/dovecot/<domain>/<user>/sieve` to Cyrus afterwards, as step 6 shows.
+Folders that other users share with a mailbox are not copied either, and the
+sharing set with `doveadm acl` is not carried over. Run the commands in the
+`.suite` folder.
 
 1. **Back up** the deployment, including `store/dovecot`, as described in
    [Suite operations](suite-operations.md).
-2. **Stop mail services** so nothing changes during the copy:
+2. **Stop mail services** so nothing changes during the copy. The cold backup
+   has already stopped the whole suite; leave it stopped:
 
    ```bash
    docker compose stop suite-robin suite-roundcube suite-dovecot
    ```
 
-3. **Select Cyrus** by setting `MAILBOX_BACKEND=cyrus` in `.suite/.env` (and
-   the production images if used), then create the new secret and start Cyrus:
+3. **Select Cyrus** by setting `MAILBOX_BACKEND=cyrus` in `.suite/.env`, with
+   [production](#production)'s `CYRUS_IMAGE` and `NGINX_IMAGE` beside it. Keep
+   `DOVECOT_IMAGE`: the copy and a rollback use it. Then create the new secret
+   and start Cyrus, which Compose builds first, and PostgreSQL, which the copy
+   reads the users from:
 
    ```bash
    sudo bash init-secrets.sh
-   docker compose up -d --wait suite-cyrus
+   docker compose up -d --wait suite-postgres suite-cyrus
    ```
 
 4. **Copy the mailboxes.** The migration tool starts a temporary Dovecot over
@@ -192,11 +197,24 @@ carried over. Run the commands in the `.suite` folder.
    `MIGRATION_COMPOSE_OVERRIDE` if the store lives somewhere else. imapsync is
    incremental, so the tool can be run again to retry failed users.
 
-5. **Enable proxy authentication** in Robin's configuration as shown above.
+5. **Check proxy authentication** in Robin's configuration as shown above. An
+   installation whose configuration was created with it needs no change; one
+   without it enables it in Robin Admin once the suite is up, as mailbox
+   logins need it.
 6. **Start the suite** and check a few mailboxes in webmail and a mail client:
 
    ```bash
    docker compose up -d --wait --remove-orphans
+   ```
+
+   Then upload the Sieve scripts. `sieveshell` asks for the password of the
+   Cyrus administrator, which is in `secrets/cyrus_admin_password`:
+
+   ```bash
+   docker compose cp ../store/dovecot/example.com/user/sieve/filters.sieve suite-cyrus:/tmp/filters.sieve
+   docker compose exec suite-cyrus sieveshell --user=user@example.com --authname=cyrus \
+     --exec='put /tmp/filters.sieve filters
+   activate filters' localhost
    ```
 
 7. **Clean up** after the new backend has been verified: delete
