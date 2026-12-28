@@ -84,10 +84,14 @@ fictional HTTPS provider without an external scanning service.
 
 Each stage posts to `/v1/scan` beneath its configured URL prefix using the
 [scanner protocol](scanner-protocol.md), `mode: "inline"` and a fresh UUIDv4.
-TLS certificate and hostname verification are mandatory. Configure the JVM
-trust store for private certificate authorities; credentials use the existing
-secret-reference mechanism. URLs must use HTTPS without user information,
-query strings or fragments. Redirects and automatic HTTP retries are disabled.
+TLS certificate and hostname verification are mandatory. For a scanner whose
+certificate a private certificate authority issued, name that authority's PEM
+certificate in the stage's `caFile`, such as `caFile: "/run/secrets/scanner_ca"`:
+the stage then trusts the certificates in that file alone, and Robin must be
+restarted after the file is replaced. Without it the JVM trust store applies.
+Credentials use the existing secret-reference mechanism. URLs must use HTTPS
+without user information, query strings or fragments. Redirects and automatic
+HTTP retries are disabled.
 Failures defer by default; the sender can retry the SMTP transaction. No scanner
 state is recovered after acceptance because all decisions are made before it.
 

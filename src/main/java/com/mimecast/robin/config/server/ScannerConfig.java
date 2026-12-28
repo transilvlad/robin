@@ -6,6 +6,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import java.net.URI;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -34,9 +36,10 @@ public final class ScannerConfig {
      * @param timeoutSeconds   Bound for the complete HTTP call.
      * @param maxMessageBytes  Largest original message sent.
      * @param maxResponseBytes Largest response body read.
+     * @param caFile           PEM file of the only CAs trusted for this scanner, or {@code null} for the platform's.
      */
     public record Stage(String id, URI url, String token, int timeoutSeconds,
-                        int maxMessageBytes, int maxResponseBytes) {
+                        int maxMessageBytes, int maxResponseBytes, Path caFile) {
         @Override
         public String toString() {
             return "Scanner stage " + id;
@@ -111,7 +114,8 @@ public final class ScannerConfig {
         policies = new ArrayList<>();
         for (JsonElement element : array(root, "stages")) {
             JsonObject stage = object(element);
-            fields(stage, Set.of("id", "url", "token", "timeoutSeconds", "maxMessageBytes", "maxResponseBytes"));
+            fields(stage, Set.of("id", "url", "token", "timeoutSeconds", "maxMessageBytes", "maxResponseBytes",
+                    "caFile"));
             String id = identifier(text(stage, "id", null));
             URI url;
             try {
@@ -127,9 +131,16 @@ public final class ScannerConfig {
             if (!token.matches("[A-Za-z0-9._~+/=-]+")) {
                 throw invalid("scanner bearer token");
             }
+            String caFile = text(stage, "caFile", null, false);
+            Path ca;
+            try {
+                ca = caFile == null ? null : Path.of(caFile);
+            } catch (InvalidPathException e) {
+                throw invalid("caFile");
+            }
             Stage configured = new Stage(id, url, token, integer(stage, "timeoutSeconds", 30, 1, 300),
                     integer(stage, "maxMessageBytes", 10 * 1024 * 1024, 1, 100 * 1024 * 1024),
-                    integer(stage, "maxResponseBytes", 64 * 1024, 1, 1024 * 1024));
+                    integer(stage, "maxResponseBytes", 64 * 1024, 1, 1024 * 1024), ca);
             if (stages.putIfAbsent(id, configured) != null) {
                 throw invalid("duplicate scanner stage");
             }

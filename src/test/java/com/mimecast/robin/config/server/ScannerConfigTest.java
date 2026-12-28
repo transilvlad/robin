@@ -49,6 +49,19 @@ class ScannerConfigTest {
     }
 
     @Test
+    void stageCaFileIsOptional() {
+        assertNull(new ScannerConfig(Map.of("stages", List.of(stage()))).getStage("first").caFile());
+        Map<String, Object> stage = new HashMap<>(stage());
+        stage.put("caFile", "/run/secrets/scanner_ca");
+        assertEquals(Path.of("/run/secrets/scanner_ca"),
+                new ScannerConfig(Map.of("stages", List.of(stage))).getStage("first").caFile());
+        for (Object caFile : List.of("", 1)) {
+            stage.put("caFile", caFile);
+            assertThrows(IllegalArgumentException.class, () -> new ScannerConfig(Map.of("stages", List.of(stage))));
+        }
+    }
+
+    @Test
     void warnsOfMessagesTooLargeToScan() {
         Map<String, Object> scanners = Map.of("enabled", true, "stages", List.of(stage()),
                 "policies", List.of(policy("default", "both", "*")));

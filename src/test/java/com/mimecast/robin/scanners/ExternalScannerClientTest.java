@@ -22,6 +22,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -37,6 +38,7 @@ class ExternalScannerClientTest {
     static Path dir;
     private static SSLContext tls;
     private static OkHttpClient trustedClient;
+    private static Path caFile;
     private MockWebServer server;
     private Function<RecordedRequest, MockResponse> responder;
     private final String requestId = UUID.randomUUID().toString();
@@ -47,6 +49,7 @@ class ExternalScannerClientTest {
         ScannerFixture.Tls fixtureTls = ScannerFixture.certificates(dir);
         tls = fixtureTls.context();
         trustedClient = fixtureTls.client();
+        caFile = fixtureTls.caFile();
     }
 
     @BeforeEach
@@ -146,8 +149,8 @@ class ExternalScannerClientTest {
         responder = ignored -> new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE);
         Stage stage = stage("localhost");
         assertThrows(IOException.class, () -> ExternalScannerClient.scan(trustedClient,
-                new Stage(stage.id(), stage.url(), stage.token(), 1, stage.maxMessageBytes(), stage.maxResponseBytes()),
-                request));
+                new Stage(stage.id(), stage.url(), stage.token(), 1, stage.maxMessageBytes(), stage.maxResponseBytes(),
+                        null), request));
     }
 
     @Test
@@ -155,12 +158,33 @@ class ExternalScannerClientTest {
         assertThrows(IOException.class, () -> ExternalScannerClient.scan(stage("localhost"), request));
         assertThrows(IOException.class, () -> ExternalScannerClient.scan(trustedClient, stage("127.0.0.1"), request));
         assertThrows(IOException.class, () -> ExternalScannerClient.scan(trustedClient,
-                new Stage("first", URI.create("http://localhost:" + server.getPort()), "synthetic", 1, 1024, 1024), request));
+                new Stage("first", URI.create("http://localhost:" + server.getPort()), "synthetic", 1, 1024, 1024, null),
+                request));
+    }
+
+    @Test
+    void trustsOnlyTheCaFileOfItsStage() throws Exception {
+        assertEquals("completed", ExternalScannerClient.scan(stage("localhost", caFile), request)
+                .get("state").getAsString());
+        assertThrows(IOException.class, () -> ExternalScannerClient.scan(stage("127.0.0.1", caFile), request));
+
+        Path another = ScannerFixture.certificates(Files.createDirectory(dir.resolve("another"))).caFile();
+        Path empty = Files.createFile(dir.resolve("empty.pem"));
+        Path text = Files.writeString(dir.resolve("text.pem"), "not a certificate");
+        for (Path unusable : List.of(another, empty, text, dir.resolve("missing.pem"))) {
+            assertThrows(IOException.class, () -> ExternalScannerClient.scan(stage("localhost", unusable), request),
+                    unusable.toString());
+        }
+        assertEquals(1, server.getRequestCount());
     }
 
     private Stage stage(String host) {
+        return stage(host, null);
+    }
+
+    private Stage stage(String host, Path caFile) {
         return new Stage("first", URI.create("https://" + host + ":" + server.getPort() + "/prefix/"),
-                "synthetic-token", 10, 1024, 1024);
+                "synthetic-token", 10, 1024, 1024, caFile);
     }
 
     private JsonObject scan() throws IOException {

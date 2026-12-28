@@ -11,6 +11,7 @@ import javax.net.ssl.X509TrustManager;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.util.Base64;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -47,7 +48,7 @@ public final class ScannerFixture implements AutoCloseable {
         client.dispatcher().executorService().shutdown();
     }
 
-    public record Tls(SSLContext context, OkHttpClient client) {
+    public record Tls(SSLContext context, OkHttpClient client, Path caFile) {
     }
 
     static Tls certificates(Path directory) throws Exception {
@@ -78,6 +79,10 @@ public final class ScannerFixture implements AutoCloseable {
         context.init(keys.getKeyManagers(), trust.getTrustManagers(), null);
         OkHttpClient client = new OkHttpClient.Builder().sslSocketFactory(context.getSocketFactory(),
                 (X509TrustManager) trust.getTrustManagers()[0]).build();
-        return new Tls(context, client);
+        Path caFile = directory.resolve("scanner.pem");
+        Files.writeString(caFile, "-----BEGIN CERTIFICATE-----\n"
+                + Base64.getMimeEncoder().encodeToString(store.getCertificate("scanner").getEncoded())
+                + "\n-----END CERTIFICATE-----\n");
+        return new Tls(context, client, caFile);
     }
 }
