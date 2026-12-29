@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
 
+import java.io.File;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,6 +31,7 @@ import java.util.Properties;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * Reload of a configuration that comes from the configuration store.
@@ -168,6 +170,38 @@ class ConfigStoreReloadTest {
     }
 
     @Test
+    void aFileAddedLaterIsAddedToTheStoreAndAStoredOneIsNotReplaced() throws Exception {
+        store.put("default", "server.json5", "{hostname:'stored.test'}");
+        write("scanners.json5", "{enabled:false,stages:[]}");
+
+        Map<?, ?> sync = (Map<?, ?>) Config.triggerReload().get("sync");
+
+        assertEquals("{\"enabled\":false,\"stages\":[]}", store.rows.get("default").get("scanners.json5"));
+        assertEquals("{\"hostname\":\"stored.test\"}", store.rows.get("default").get("server.json5"));
+        assertEquals("stored.test", Config.getServer().getHostname());
+        assertTrue(((List<?>) sync.get("skippedFiles")).contains("scanners.json5 (no change)"), sync.toString());
+        assertFalse(store.rows.get("default").containsKey("config.json5"));
+    }
+
+    @Test
+    void aFileRobinCannotWriteStaysOutOfTheStore() throws Exception {
+        store.put("default", "server.json5", "{hostname:'stored.test'}");
+        write("scanners.json5", "{enabled:false}");
+        File mounted = directory.resolve("scanners.json5").toFile();
+        assertTrue(mounted.setWritable(false));
+        // An administrator, as in a container, can write it all the same.
+        assumeFalse(Files.isWritable(mounted.toPath()));
+        try {
+            Map<?, ?> sync = (Map<?, ?>) Config.triggerReload().get("sync");
+
+            assertFalse(store.rows.get("default").containsKey("scanners.json5"));
+            assertTrue(((List<?>) sync.get("skippedFiles")).contains("scanners.json5 (read-only)"), sync.toString());
+        } finally {
+            mounted.setWritable(true);
+        }
+    }
+
+    @Test
     void theReloadNamesTheOverridesItIgnored() {
         store.put("default", "server.json5", "{hostname:'stored.test'}");
         store.put("default", "queue.json5", "{workerThreads:8,retry:{totalRetries:168}}");
@@ -243,6 +277,9 @@ class ConfigStoreReloadTest {
                     // The schema queries find what they look for.
                     return sql.contains("server_id = ?") ? result(rows.getOrDefault((String) bound.get(1), Map.of()))
                             : result(Map.of("server_id", ""));
+                } else if (method.equals("executeUpdate") && sql.startsWith("INSERT")) {
+                    return rows.computeIfAbsent((String) bound.get(1), id -> new LinkedHashMap<>())
+                            .putIfAbsent((String) bound.get(2), (String) bound.get(3)) == null ? 1 : 0;
                 }
                 return null;
             });

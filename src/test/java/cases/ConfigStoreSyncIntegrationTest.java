@@ -143,6 +143,56 @@ public class ConfigStoreSyncIntegrationTest {
     }
 
     @Test
+    void testSync_addsLocalFilesTheStoreLacks() throws Exception {
+        String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
+        assertNotNull(jdbcUrl, "Set robin.integration.jdbcUrl to the isolated integration PostgreSQL URL");
+        Path dir = Files.createTempDirectory("robin-config-store-test-");
+        String table = "config_store_test_" + UUID.randomUUID().toString().replace("-", "");
+        Files.writeString(dir.resolve("config.json5"), """
+                {enabled: true, jdbcUrl: "%s", username: "robin", password: "robin", tableName: "%s"}
+                """.formatted(jdbcUrl, table));
+        Files.writeString(dir.resolve("server.json5"), "{\"smtpPort\":25}", StandardCharsets.UTF_8);
+        try {
+            ConfigStoreSyncManager.setConfigDir(dir.toString());
+            sync();
+
+            // A file added after the store was filled, as by an upgrade, and a local edit of a stored one.
+            Files.writeString(dir.resolve("scanners.json5"), "{enabled: false, stages: []}", StandardCharsets.UTF_8);
+            Files.writeString(dir.resolve("server.json5"), "{\"smtpPort\":2525}", StandardCharsets.UTF_8);
+            sync();
+            sync();
+
+            assertNull(ConfigStoreSyncManager.getStatus().toMap().get("lastError"));
+            try (Connection c = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 Statement st = c.createStatement();
+                 var rs = st.executeQuery("SELECT file_name, payload_json::text FROM " + table
+                         + " WHERE server_id='default' ORDER BY file_name")) {
+                assertTrue(rs.next());
+                assertEquals("scanners.json5", rs.getString(1));
+                assertEquals(parseJsonLenient("{enabled: false, stages: []}"), parseJsonLenient(rs.getString(2)));
+                assertTrue(rs.next());
+                assertEquals("server.json5", rs.getString(1));
+                assertEquals(25, parseJsonLenient(rs.getString(2)).getAsJsonObject().get("smtpPort").getAsInt());
+                assertFalse(rs.next());
+            }
+            assertEquals(25, parseJsonLenient(Files.readString(dir.resolve("server.json5"), StandardCharsets.UTF_8))
+                    .getAsJsonObject().get("smtpPort").getAsInt());
+        } finally {
+            ConfigStoreSyncManager.setConfigDir(null);
+            sync();
+            try (Connection c = DriverManager.getConnection(jdbcUrl, "robin", "robin");
+                 Statement st = c.createStatement()) {
+                st.execute("DROP TABLE IF EXISTS " + table);
+            }
+            try (var files = Files.walk(dir)) {
+                for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    Files.deleteIfExists(file);
+                }
+            }
+        }
+    }
+
+    @Test
     void testSync_requiredStoreStartsFromLastSyncWhileUnreachable() throws Exception {
         String jdbcUrl = System.getProperty("robin.integration.jdbcUrl");
         assertNotNull(jdbcUrl, "Set robin.integration.jdbcUrl to the isolated integration PostgreSQL URL");

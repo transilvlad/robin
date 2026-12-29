@@ -270,7 +270,7 @@ Configuration Store Sync (PostgreSQL)
 If `cfg/config.json5` is enabled, Robin will sync `*.json5` files in the configuration directory from a PostgreSQL-backed JSON store on startup.
 
 - The store is created automatically if it does not exist.
-- If the store is empty, Robin seeds it from local `*.json5` files (excluding `config.json5`).
+- Robin adds to the store the local `*.json5` files its base does not hold (excluding `config.json5`): all of them while the store is empty, and later any file added to the configuration directory, as by an upgrade. A file the base holds is never replaced from disk; where two nodes add the same file, the first one's copy is kept. A file Robin cannot write, such as one mounted read-only, stays out of the store, as a sync could not replace it; the status names it in `skippedFiles`.
 - Only `*.json5` files are synced; non-JSON files (for example, `log4j2.xml`) are not managed by the store.
 - Critical files (`server.json5`, `properties.json5`, `client.json5`) are protected from being overwritten by empty (`{}` / `[]`) or invalid payloads.
 - The store supports per-instance overrides using `serverId`. Base configuration is read from `server_id = "default"`, and an optional override from `server_id = <serverId>` is merged on top. An empty or missing `serverId` takes the `ROBIN_NODE_ID` environment variable, or `robin1` when that is not set either; `ROBIN_NODE_ID` also names the node in a shared queue.

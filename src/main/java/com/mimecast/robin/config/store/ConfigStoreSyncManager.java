@@ -31,6 +31,7 @@ import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -63,7 +64,7 @@ import java.util.regex.Pattern;
  *
  * <p>Bootstrap behavior:
  * <ul>
- *     <li>If the table is empty, the store is seeded from local {@code *.json5} files.</li>
+ *     <li>Local {@code *.json5} files the base does not hold are added to it; a file it holds is never replaced.</li>
  *     <li>Once non-empty, the database is treated as authoritative and overwrites local files.
  *         Local files not present in the database are never deleted.</li>
  * </ul>
@@ -320,10 +321,7 @@ public final class ConfigStoreSyncManager {
 
                 log.debug("Config store schema ensured: table={}", cfg.tableName());
 
-                if (isServerEmpty(c, cfg.tableName(), DEFAULT_SERVER_ID)) {
-                    log.info("Config store base is empty, seeding from local files: table={}, serverId={}", cfg.tableName(), DEFAULT_SERVER_ID);
-                    seedFromLocal(root, c, cfg.tableName(), skipped);
-                }
+                seedFromLocal(root, c, cfg.tableName(), skipped);
 
                 downloadToDisk(root, c, cfg.tableName(), cfg.serverId(), applied, skipped, ignoredOverrides);
             }
@@ -512,26 +510,45 @@ public final class ConfigStoreSyncManager {
         }
     }
 
-    private static boolean isServerEmpty(Connection c, String tableName, String serverId) throws SQLException {
-        String sql = "SELECT 1 FROM " + tableName + " WHERE server_id = ? LIMIT 1";
+    private static Set<String> baseFileNames(Connection c, String tableName) throws SQLException {
+        String sql = "SELECT file_name FROM " + tableName + " WHERE server_id = ?";
+        Set<String> names = new HashSet<>();
         try (PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, serverId);
+            ps.setString(1, DEFAULT_SERVER_ID);
             try (ResultSet rs = ps.executeQuery()) {
-                return !rs.next();
+                while (rs.next()) {
+                    names.add(rs.getString("file_name"));
+                }
             }
         }
+        return names;
     }
 
+    /**
+     * Adds the local files the base does not hold: all of them while it is empty, and later any
+     * file added to the directory, as by an upgrade. A file the base holds is never replaced.
+     *
+     * <p>A file Robin cannot write, such as one mounted read-only, stays out of the store: a
+     * synchronization could not replace it, and would fail once the two differ.
+     */
     private static void seedFromLocal(Path root, Connection c, String tableName, List<String> skipped) throws IOException, SQLException {
         if (!Files.isDirectory(root)) {
             return;
         }
 
+        Set<String> stored = baseFileNames(c, tableName);
         try (DirectoryStream<Path> stream = Files.newDirectoryStream(root, "*.json5")) {
             for (Path file : stream) {
                 String fileName = file.getFileName().toString();
+                if (stored.contains(fileName)) {
+                    continue;
+                }
                 if (isExcluded(fileName)) {
                     skipped.add(fileName + " (excluded)");
+                    continue;
+                }
+                if (!Files.isWritable(file)) {
+                    skipped.add(fileName + " (read-only)");
                     continue;
                 }
 
@@ -541,7 +558,9 @@ public final class ConfigStoreSyncManager {
                     continue;
                 }
 
-                upsert(c, tableName, DEFAULT_SERVER_ID, fileName, json);
+                if (insertIfAbsent(c, tableName, DEFAULT_SERVER_ID, fileName, json)) {
+                    log.info("Config store base seeded from the local file: table={}, file={}", tableName, fileName);
+                }
             }
         }
     }
@@ -765,17 +784,15 @@ public final class ConfigStoreSyncManager {
         return false;
     }
 
-    private static void upsert(Connection c, String tableName, String serverId, String fileName, JsonElement json) throws SQLException {
+    private static boolean insertIfAbsent(Connection c, String tableName, String serverId, String fileName, JsonElement json) throws SQLException {
         String payload = GSON.toJson(json);
         String sha = sha256(payload);
         long updatedEpoch = Instant.now().getEpochSecond();
 
         String sql = "INSERT INTO " + tableName + " (server_id, file_name, payload_json, updated_epoch, sha256) "
                 + "VALUES (?, ?, ?::jsonb, ?, ?) "
-                + "ON CONFLICT (server_id, file_name) DO UPDATE SET "
-                + "payload_json = EXCLUDED.payload_json, "
-                + "updated_epoch = EXCLUDED.updated_epoch, "
-                + "sha256 = EXCLUDED.sha256";
+                // Another node may have added the file since the base was read: its copy stays.
+                + "ON CONFLICT (server_id, file_name) DO NOTHING";
 
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, serverId);
@@ -783,7 +800,7 @@ public final class ConfigStoreSyncManager {
             ps.setString(3, payload);
             ps.setLong(4, updatedEpoch);
             ps.setString(5, sha);
-            ps.executeUpdate();
+            return ps.executeUpdate() > 0;
         }
     }
 
