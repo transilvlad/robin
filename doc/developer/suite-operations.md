@@ -856,6 +856,15 @@ Admin, if webmail users see refused sends. The listener settings are read at
 start, so restart `suite-robin`. Likewise change the host in any
 report bot endpoint naming `robin-admin-caddy` to `admin-gateway`.
 
+The suite now ships `scanners.json5`, with external scanners off. An existing
+installation gets the file at its next `docker compose up -d`, unless it already has
+one, and Robin adds it to the configuration store at its next start, with the
+stages and policies it holds. Robin Admin then lists it as Scanners on its Robin
+config page; before, external scanners could only be set in the file. From then on
+change it there: as with every stored file, an edit of the file on disk is replaced
+at the next sync. A `scanners.json5` mounted read-only, as a scanner's own Compose
+overlay may do, stays out of the store and is still changed where it comes from.
+
 `.suite/cfg` seeds Robin's configuration once, so an upgrade keeps an existing
 installation's `rspamd.json5`. A demo installation from before Robin signed with
 Robin Admin's keys keeps `dkimSigning` off; to sign, set it as the new

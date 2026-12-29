@@ -1,0 +1,7 @@
+{
+  // External scanners run after Rspamd and ClamAV, before delivery.
+  // Add their stages and policies in Robin Admin.
+  enabled: false,
+  stages: [],
+  policies: []
+}
