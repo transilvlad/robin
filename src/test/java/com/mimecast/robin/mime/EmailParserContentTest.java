@@ -5,6 +5,7 @@ import com.mimecast.robin.mime.parts.MimePart;
 import com.mimecast.robin.mime.parts.MultipartMimePart;
 import com.mimecast.robin.mime.parts.TextMimePart;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -17,6 +18,7 @@ import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@Isolated // Changes the default locale, which other tests read to format dates.
 class EmailParserContentTest {
     private static EmailParser parse(String message) throws Exception {
         return new EmailParser(new ByteArrayInputStream(message.getBytes(StandardCharsets.US_ASCII))).parse();
