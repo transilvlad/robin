@@ -57,6 +57,7 @@ For new production installations, pair Robin MTA with Cyrus IMAP. The suite incl
 - [DANE & MTA-STS in Robin](security/dane-mta-sts-usage.md) - How Robin enforces security policies
 - [TLS Configuration](user/server.md#tls) - Protocols and ciphers
 - [SMTP Authentication](user/server.md#authentication) - Auth configuration
+- [Vulnerability Disclosure Policy](security/vulnerability-disclosure.md) - How to report a security problem
 
 ### Testing
 
