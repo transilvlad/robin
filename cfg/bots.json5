@@ -255,6 +255,9 @@
       botName: "learnspam",
 
       // Base URL of the Rspamd controller. Robin posts to /learnspam on it.
+      // Robin Admin's /api/rspamd/reports works here too: it keeps the reports, with who
+      // sent each, and has Rspamd learn them. Sign in to it with authType "bearer" and an
+      // API key, or with its ingestion secret in a custom header.
       endpoint: "http://localhost:11334",
 
       // The controller's password, sent in the Password header. Supports Magic replacement.

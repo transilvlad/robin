@@ -6,6 +6,10 @@
 	local_certs
 	skip_install_trust
 	admin off
+	# Robin's bots reach the gateway by its role alias. Java sends no server name
+	# for a host name of one label, and without this line Caddy refuses the
+	# handshake of a client that names none. Not in the release's file.
+	default_sni admin-gateway
 }
 
 # HTTPS for the Robin Admin UI and API on port 3443, on localhost and on the

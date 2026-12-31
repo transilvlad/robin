@@ -106,7 +106,9 @@ secrets. Application and maintenance passwords are ignored files created by
 | `robin_monitor` | `.env` `MONITOR_DB_PASSWORD` | PostgreSQL monitoring; administrative operations may be denied |
 
 `secrets/robin_admin_dkim_api_key` is not a database credential: it is the API
-key Robin presents to Robin Admin for DKIM signing keys.
+key Robin presents to Robin Admin for DKIM signing keys. Likewise
+`secrets/robin_admin_ingest_api_key` is the API key Robin's bots post reports to
+Robin Admin with.
 
 Compose mounts each file with the owner and mode it has on the host. On Linux,
 `init-secrets.sh` therefore runs as root and lets each file be read only by the
@@ -117,7 +119,8 @@ accounts (mode 0700).
 |-------|---------|------|
 | `rspamd_controller.inc`, `rspamd_redis.inc` | Rspamd, group 11333 | 0640 |
 | `roundcube_des_key` | Roundcube's web server, group 33 | 0640 |
-| `robin_admin_dkim_api_key` | Robin Admin, group 1000, and Robin as root | 0640 |
+| `robin_admin_dkim_api_key`, `robin_admin_ingest_api_key` | Robin Admin, group 1000, and Robin as root | 0640 |
+| `rspamd_controller_password`, `rspamd_enable_password` | Robin Admin, group 1000 | 0640 |
 | Every other file | The container's root user, before it drops its rights | 0600 |
 
 Run without root on Linux, the script still creates the files, then stops and
@@ -229,6 +232,31 @@ optional and stores nothing until `s3.json5` enables it.
 [Keeping a copy of mail in S3](suite-operations.md#keeping-a-copy-of-mail-in-s3)
 covers enabling it, reading the copies and using a store elsewhere.
 
+### Spam and ham reporting addresses
+
+`cfg/bots.json5` ships two reporting addresses, `reportSpam@example.com` and
+`reportHam@example.com`; change the domain to yours. A user who signed in to
+send mail attaches a message to a new one and sends it to the first to report
+spam, or to the second to report mail wrongly marked as spam. Robin passes each
+attached message to Robin Admin, which keeps it with who reported it, has
+Rspamd learn it and lists it under **Rspamd -> Training**, where a wrong report
+can be relabelled or removed. Mail sent to these addresses without signing in is
+not treated as a report.
+
+The demo profile sets this up itself. The reporting addresses, and the DMARC, TLSRPT
+and forensic ones, sign in to Robin Admin with the API key in
+`secrets/robin_admin_ingest_api_key`, which `init-secrets.sh` generates and
+Robin Admin accepts from its first start; the key can post reports and read
+nothing. Robin Admin registers the suite's Rspamd with its training folder and
+controller passwords (see
+[Scanner credentials and DKIM](#scanner-credentials-and-dkim)). The production
+profile ships no bot addresses: Robin Admin is set up the same way there, and
+the operator adds the bots to `bots.json5` with the same `authType` and
+`authValue` as `.suite/cfg/bots.json5`. This needs a Robin Admin release with
+the reporting endpoints, later than 1.9.1. An existing installation follows the
+[upgrade note](suite-operations.md#upgrade-and-rollback). [Bots](../features/bots.md#spam-and-ham-reporting-bots)
+describes the options.
+
 ### PostgreSQL TLS
 
 Add `.suite/docker-compose.postgres-tls.yaml` after the normal suite files to
@@ -298,8 +326,15 @@ files `rspamd_controller.inc`, `rspamd_redis.inc`, `redis_auth.conf` and
 these settings; production Redis requires authentication and its healthcheck
 uses the same credential. Set `REDIS_ADMIN_DSN` in `.suite/.env` to
 `redis://:<contents of secrets/redis_password>@redis-backend:6379` for Admin's
-direct Redis client. Enter the generated controller and enable passwords in
-Admin's Rspamd service settings through its protected HTTPS UI.
+direct Redis client. Robin Admin registers the suite's Rspamd at start, with
+its store and training folders and the controller and enable passwords, which
+it reads from the two password files mounted read-only into it and keeps
+encrypted; nothing is typed in. A folder set in Admin is kept, and the files
+stay the passwords: after a rotation, recreate Robin Admin as well.
+Rspamd takes the same passwords in both profiles: production includes
+`rspamd_controller.inc` from its `local.d`, and the demo mounts it as
+`override.d/worker-controller.inc`, where it stands over a controller password
+saved to `local.d` from Admin.
 Redis and scanner ports remain private.
 The external Redis ACL file owns the default user's administrative credential,
 so `CONFIG REWRITE` cannot persist an old password over a later rotation.
@@ -315,8 +350,8 @@ replace `secrets/redis_password`, remove only `rspamd_redis.inc` and
 using the production Compose model. Retain the Redis data volume, update
 `REDIS_ADMIN_DSN` and recreate Admin too. For controller
 rotation, replace the relevant password file, remove only
-`rspamd_controller.inc`, rerun the script and recreate Rspamd. Update controller
-clients too. Docker secret/bind replacements are not a live reload mechanism.
+`rspamd_controller.inc`, rerun the script and recreate Rspamd and Robin Admin,
+which reads the new password at start. Update other controller clients too. Docker secret/bind replacements are not a live reload mechanism.
 Keep secret files and backups restricted to trusted operators.
 
 In the demo profile, Robin signs outbound mail itself with the DKIM keys Robin

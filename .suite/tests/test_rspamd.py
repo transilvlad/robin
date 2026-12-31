@@ -44,7 +44,8 @@ class SuiteSecretsTest(unittest.TestCase):
     # Files a container reads as another user than root, given to that user's
     # group on Linux only; test_first_start.py checks who can read each.
     SHARED = {"rspamd_controller.inc", "rspamd_redis.inc", "roundcube_des_key",
-              "robin_admin_dkim_api_key"} if sys.platform == "linux" else set()
+              "robin_admin_dkim_api_key", "robin_admin_ingest_api_key",
+              "rspamd_controller_password", "rspamd_enable_password"} if sys.platform == "linux" else set()
 
     def initialize(self, root):
         script = root / "init-secrets.sh"

@@ -54,7 +54,8 @@ class SuiteConfigurationTest {
     @Test
     void productionTemplateUsesOperatorPemAndRealDelivery() throws Exception {
         Path secrets = dir.resolve("properties");
-        Files.writeString(secrets, "MAIL_HOSTNAME=mail.example.test\nMTA_DB_PASSWORD=test-only\nMAILBOX_DB_PASSWORD=test-only\nROBIN_API_AUTH=fixture:synthetic\n");
+        Files.writeString(secrets, "MAIL_HOSTNAME=mail.example.test\nMTA_DB_PASSWORD=test-only\nMAILBOX_DB_PASSWORD=test-only\nROBIN_API_AUTH=fixture:synthetic\n"
+                + "ROBIN_ADMIN_INGEST_API_KEY=test-only-ingest-key\n");
         String previous = System.getProperty("secrets.file");
         System.setProperty("secrets.file", secrets.toString());
         try {
@@ -83,7 +84,16 @@ class SuiteConfigurationTest {
             assertTrue(baseServer.getRelay().getBooleanProperty("outboundMxEnabled"));
             assertFalse(baseServer.getStorage().getBooleanProperty("localMailbox"));
             assertTrue(baseServer.getStorage().getBooleanProperty("disableRenameHeader"));
-            assertFalse(new BasicConfig(".suite/cfg/bots.json5").getListProperty("bots").isEmpty());
+            List<?> demoBots = new BasicConfig(".suite/cfg/bots.json5").getListProperty("bots");
+            assertFalse(demoBots.isEmpty());
+            // Every bot that posts to Robin Admin signs in with the suite's own key.
+            for (Object bot : demoBots) {
+                Map<?, ?> definition = (Map<?, ?>) bot;
+                if (definition.containsKey("endpoint")) {
+                    assertEquals("bearer", definition.get("authType"));
+                    assertEquals("test-only-ingest-key", definition.get("authValue"));
+                }
+            }
             assertTrue(new BasicConfig(".suite/cfg-production/bots.json5").getListProperty("bots").isEmpty());
 
             // The demo signs with Robin Admin's keys; production leaves signing to Rspamd alone.

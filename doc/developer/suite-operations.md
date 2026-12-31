@@ -909,7 +909,10 @@ running JVM and mail/TLS flows after deployment.
 3. Rerun `sudo bash .suite/init-secrets.sh` before starting the new release
    (without `sudo` on Docker Desktop). It creates
    only the secret files the release adds, such as
-   `secrets/robin_admin_dkim_api_key`, and never changes existing values. It
+   `secrets/robin_admin_dkim_api_key` and `secrets/robin_admin_ingest_api_key`,
+   and never changes existing values. It also lets Robin Admin read the two
+   Rspamd controller password files; until it has run as root, Admin's Rspamd
+   pages are refused by the controller. It
    also gives each file to the
    [container user that reads it](robin-suite.md#credentials-and-database-roles).
    Installations that worked around this with their own `chown` or wider modes
@@ -977,6 +980,24 @@ config page; before, external scanners could only be set in the file. From then 
 change it there: as with every stored file, an edit of the file on disk is replaced
 at the next sync. A `scanners.json5` mounted read-only, as a scanner's own Compose
 overlay may do, stays out of the store and is still changed where it comes from.
+
+The same holds for `bots.json5`: an existing installation keeps its DMARC,
+TLSRPT and forensic addresses as they are and gets no spam and ham reporting
+addresses. To sign the three in to Robin Admin with the suite's key, set
+`authType: "bearer"` and `authValue: "{$secret:ROBIN_ADMIN_INGEST_API_KEY}"` on
+each, and add the two reporting bots from the new `.suite/cfg/bots.json5`,
+through Admin or the config store.
+
+From this release Robin Admin registers the suite's Rspamd itself, as service
+`rspamd`, at every start: its name, description and controller addresses are
+set again each time, and the controller passwords are read from
+`secrets/rspamd_controller_password` and `secrets/rspamd_enable_password`,
+which replace passwords typed into Admin. The demo's Rspamd now takes those
+generated passwords too, over a controller password saved to its `local.d`
+from Admin. Store and training folders set in Admin are kept. A workspace
+volume `suite-rspamd-store` made by an earlier release belongs to root; give it
+to user 1000 before training, for example with
+`docker run --rm -v suite-rspamd-store:/store alpine chown 1000:1000 /store`.
 
 `.suite/cfg` seeds Robin's configuration once, so an upgrade keeps an existing
 installation's `rspamd.json5`. A demo installation from before Robin signed with

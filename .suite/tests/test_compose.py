@@ -487,6 +487,54 @@ class ComposeModelTest(unittest.TestCase):
                 config = (SUITE / ("cfg-production" if production else "cfg") / "rspamd.json5").read_text()
                 self.assertIn(f'apiKeyFile: "{target}"', config)
 
+    def test_robin_and_robin_admin_share_the_key_the_bots_post_reports_with(self):
+        for production in (False, True):
+            with self.subTest(production=production), DockerFixture() as fixture:
+                model = production_model(fixture, production=production)
+                key = fixture.root / ".suite" / "secrets" / "robin_admin_ingest_api_key"
+                self.assertRegex(key.read_text(encoding="utf-8"), r"\A[0-9a-f]{64}\n\Z")
+                self.assertTrue(Path(model["secrets"]["robin_admin_ingest_api_key"]["file"]).samefile(key))
+                robin, admin = model["services"]["suite-robin"], model["services"]["suite-admin"]
+                for service in (robin, admin):
+                    self.assertIn("robin_admin_ingest_api_key", [secret["source"] for secret in service["secrets"]])
+                # The name the bots' secret reference resolves through, and the one Robin Admin provisions from.
+                self.assertEqual("/run/secrets/robin_admin_ingest_api_key",
+                                 robin["environment"]["ROBIN_ADMIN_INGEST_API_KEY_FILE"])
+                self.assertEqual("/run/secrets/robin_admin_ingest_api_key",
+                                 admin["environment"]["ROBIN_INGEST_API_KEY_FILE"])
+
+    def test_robin_admin_registers_rspamd_with_its_folders_and_the_controller_passwords(self):
+        for production in (False, True):
+            with self.subTest(production=production), DockerFixture() as fixture:
+                model = production_model(fixture, production=production)
+                admin = model["services"]["suite-admin"]
+                rspamd = next(entry for entry in json.loads(admin["environment"]["FLEET_SERVICES_BOOTSTRAP_JSON"])
+                              if entry["serviceId"] == "rspamd")
+                self.assertEqual("rspamd", rspamd["serviceType"])
+                # The controller's alias on the network Robin Admin shares with it.
+                self.assertEqual("http://spam-backend:11334", rspamd["controllerUrl"])
+                self.assertIn("suite-scan", admin["networks"])
+                # Inside the volume Robin Admin keeps its Rspamd workspace in.
+                store = next(volume["target"] for volume in admin["volumes"] if volume["source"] == "rspamd-store")
+                self.assertEqual(store, rspamd["storeDir"])
+                self.assertTrue(rspamd["trainingDir"].startswith(store + "/"))
+                # Where Compose mounts each of the service's secrets.
+                mounted = {}
+                for secret in admin["secrets"]:
+                    target = secret.get("target", secret["source"])
+                    mounted[target if target.startswith("/") else "/run/secrets/" + target] = secret["source"]
+                for name in ("controller", "enable"):
+                    self.assertEqual(f"rspamd_{name}_password", mounted.get(rspamd[name + "PasswordFile"]))
+                # The same passwords Rspamd's controller takes, in both profiles.
+                self.assertIn("/etc/rspamd/override.d/worker-controller.inc",
+                              {secret.get("target") for secret in model["services"]["suite-rspamd"]["secrets"]
+                               if secret["source"] == "rspamd_controller"})
+                # No other service is handed the passwords themselves.
+                for name, service in model["services"].items():
+                    if name != "suite-admin":
+                        self.assertFalse({"rspamd_controller_password", "rspamd_enable_password"}
+                                         & {secret["source"] for secret in service.get("secrets", [])}, name)
+
     def test_s3_overlay_runs_a_store_only_robin_reaches_and_gives_robin_its_key(self):
         for production in (False, True):
             with self.subTest(production=production), DockerFixture() as fixture:
@@ -569,7 +617,10 @@ class ComposeModelTest(unittest.TestCase):
         with DockerFixture() as fixture:
             services = production_model(fixture, production=False)["services"]
             self.assertFalse(services["suite-redis"].get("secrets"))
-            self.assertFalse(services["suite-rspamd"].get("secrets"))
+            # The demo Rspamd takes its controller passwords, which Robin Admin is given too,
+            # and not the Redis credential of production.
+            self.assertEqual(["rspamd_controller"],
+                             [secret["source"] for secret in services["suite-rspamd"]["secrets"]])
             for name in ("suite-robin", "suite-dovecot"):
                 self.assertTrue(all(port["host_ip"] == "127.0.0.1" for port in services[name]["ports"]))
 
@@ -855,7 +906,11 @@ class SuiteConfigurationTest(unittest.TestCase):
     def test_bots_post_to_the_gateways_role_alias(self):
         hosts = re.findall(r'^\s*endpoint: "https?://([^:/"]+)',
                            (SUITE / "cfg" / "bots.json5").read_text(encoding="utf-8"), re.MULTILINE)
-        self.assertEqual(["admin-gateway"] * 3, hosts)
+        self.assertEqual(["admin-gateway"] * 5, hosts)
+        # Each signs in with the suite's own key, which Robin Admin accepts from its first start.
+        text = (SUITE / "cfg" / "bots.json5").read_text(encoding="utf-8")
+        self.assertEqual(5, len(re.findall(r'^\s*authType: "bearer",$', text, re.MULTILINE)))
+        self.assertEqual(5, len(re.findall(r'^\s*authValue: "\{\$secret:ROBIN_ADMIN_INGEST_API_KEY\}",$', text, re.MULTILINE)))
         # The name Robin Admin's gateway certificate and site cover.
         self.assertIn("admin-gateway:3443",
                       (SUITE / "etc" / "admin-gateway" / "Caddyfile").read_text(encoding="utf-8"))

@@ -14,7 +14,7 @@ IMAGE = os.environ.get("ROBIN_TEST_SUITE_POSTGRES_IMAGE", "postgres:18")
 READERS = {
     "11333": {"rspamd_controller.inc", "rspamd_redis.inc"},
     "33": {"roundcube_des_key"},
-    "1000": {"robin_admin_dkim_api_key"},
+    "1000": {"robin_admin_dkim_api_key", "robin_admin_ingest_api_key", "rspamd_controller_password", "rspamd_enable_password"},
     # PostgreSQL on Debian and Alpine, ClamAV, Dovecot, and a user of no service.
     "999": set(), "70": set(), "100": set(), "5000": set(), "65534": set(),
 }

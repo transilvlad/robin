@@ -205,8 +205,9 @@ The `learnspam` and `learnham` bots pass mail that users report to the learn API
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `endpoint` | string | `""` | Base URL of the Rspamd controller, such as `http://rspamd:11334`. Robin posts to `/learnspam` or `/learnham` on it. |
-| `authValue` | string | `""` | The controller's password, sent in the `Password` header. Supports Magic replacement. Empty sends no header. |
+| `endpoint` | string | `""` | Base URL of the Rspamd controller, such as `http://rspamd:11334`, or of a service that keeps the reports, such as `https://admin.example.com/api/rspamd/reports`. Robin posts to `/learnspam` or `/learnham` on it. |
+| `authType` | string | `"none"` | `"none"` sends `authValue` in the `Password` header, as the Rspamd controller expects. `"basic"` and `"bearer"` send it in the `Authorization` header, as for the report bots. |
+| `authValue` | string | `""` | The controller's password, or the credentials for `authType`. Supports Magic replacement. Empty sends no header. |
 | `headers` | object | `{}` | Custom HTTP headers to include. Values support Magic replacement. |
 | `insecure` | boolean | `false` | Skip TLS certificate validation (development only). |
 | `requireAuth` | boolean | `true` for `learnspam` and `learnham`, `false` otherwise | Answer only senders that authenticated in the SMTP session. Any bot may set it. |
@@ -385,7 +386,23 @@ The Email Analysis Bot generates a multipart report with both `text/plain` and `
 
 **Outcome**: no reply is sent. One log line per report names the address, the authenticated user and the session, and counts the messages learned, already known and failed. Rspamd answers HTTP 208 for a message it has already learned as that class; this counts as already known, not as a failure. A report whose controller call fails is not retried.
 
-**Rspamd setup**: the controller worker must be reachable from Robin and accept the password given in `authValue`, or list Robin's address in its `secure_ip`. Rspamd treats learning as a privileged command, so give the password the controller accepts for it: its `enable_password` when one is set, otherwise its `password`.
+**What the endpoint is told**: every request carries `X-Robin-Report-Address` (the reporting address), `X-Robin-Reporter` (the authenticated user, left out when the sender did not sign in or the name cannot be sent as a header) and `X-Robin-Session` (the session UID). Rspamd ignores them.
+
+**Reports through Robin Admin**: point `endpoint` at Robin Admin's `/api/rspamd/reports` in place of the controller. Robin Admin keeps each reported message with who reported it, has Rspamd learn it and lists it on its Rspamd training page, where a wrong report can be relabelled or removed. It answers as the controller does, so the outcome line reads the same. Sign in as for the DMARC, TLSRPT and forensic endpoints: `authType: "bearer"` with an API key that may ingest reports, or the ingestion secret in a custom header.
+
+```json5
+{
+  addressPattern: "^spam@example\\.com$",
+  allowedIps: [],
+  allowedTokens: [],
+  botName: "learnspam",
+  endpoint: "https://admin.example.com/api/rspamd/reports",
+  authType: "bearer",
+  authValue: "{$secret:ROBIN_ADMIN_INGEST_KEY}"
+}
+```
+
+**Rspamd setup** (when the endpoint is the controller itself): the controller worker must be reachable from Robin and accept the password given in `authValue`, or list Robin's address in its `secure_ip`. Rspamd treats learning as a privileged command, so give the password the controller accepts for it: its `enable_password` when one is set, otherwise its `password`.
 
 **Example**:
 

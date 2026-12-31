@@ -137,6 +137,11 @@ services:
       # Named volume: rspamd creates a Unix socket here, which macOS bind mounts can't host.
       - rspamd-data:/var/lib/rspamd
       - ./etc/rspamd/local.d:/etc/rspamd/local.d
+    # The controller passwords init-secrets.sh generates, which Robin Admin is
+    # given too. In override.d they stand whatever local.d sets.
+    secrets:
+      - source: rspamd_controller
+        target: /etc/rspamd/override.d/worker-controller.inc
     depends_on:
       suite-redis:
         condition: service_healthy
@@ -239,6 +244,7 @@ services:
       - JAVA_TOOL_OPTIONS=-Dnetworkaddress.cache.negative.ttl=300 -Dsun.net.inetaddr.negative.ttl=300 ${JAVA_TOOL_OPTIONS:-}
       - MTA_DB_PASSWORD_FILE=/run/secrets/mta_db_password
       - MAILBOX_DB_PASSWORD_FILE=/run/secrets/mailbox_db_password
+      - ROBIN_ADMIN_INGEST_API_KEY_FILE=/run/secrets/robin_admin_ingest_api_key
       - MAIL_HOSTNAME=${MAIL_HOSTNAME:-localhost}
       - CLAMAV_HOST=antivirus-backend
       - CLAMAV_PORT=3310
@@ -251,6 +257,8 @@ services:
       - mailbox_db_password
       # Robin's API key for Robin Admin's DKIM signing key API.
       - robin_admin_dkim_api_key
+      # The API key Robin's bots post reports to Robin Admin with.
+      - robin_admin_ingest_api_key
     networks:
       suite:
         aliases:
@@ -343,3 +351,10 @@ secrets:
     file: ./secrets/redis_auth.acl
   robin_admin_dkim_api_key:
     file: ./secrets/robin_admin_dkim_api_key
+  robin_admin_ingest_api_key:
+    file: ./secrets/robin_admin_ingest_api_key
+  # For Robin Admin alone; Rspamd reads them from rspamd_controller.inc.
+  rspamd_controller_password:
+    file: ./secrets/rspamd_controller_password
+  rspamd_enable_password:
+    file: ./secrets/rspamd_enable_password

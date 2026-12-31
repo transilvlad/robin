@@ -250,7 +250,7 @@ public final class BotEndpointCaller {
         }
     }
 
-    private static void addAuthentication(
+    static void addAuthentication(
             Map<String, String> headers,
             Connection connection,
             BotConfig.BotDefinition botDefinition
@@ -269,7 +269,7 @@ public final class BotEndpointCaller {
         }
     }
 
-    private static void addCustomHeaders(
+    static void addCustomHeaders(
             Map<String, String> headers,
             Connection connection,
             BotConfig.BotDefinition botDefinition

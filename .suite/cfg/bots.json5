@@ -157,10 +157,11 @@
       insecure: true,
 
       // Authentication type: none, basic, bearer.
-      authType: "none",
+      authType: "bearer",
 
       // Authentication value (username:password for basic, token for bearer).
-      authValue: "",
+      // The suite's own key for posting reports, which Robin Admin accepts from its first start.
+      authValue: "{$secret:ROBIN_ADMIN_INGEST_API_KEY}",
 
       // Custom HTTP headers.
       headers: {}
@@ -197,10 +198,11 @@
       insecure: true,
 
       // Authentication type: none, basic, bearer.
-      authType: "none",
+      authType: "bearer",
 
       // Authentication value (username:password for basic, token for bearer).
-      authValue: "",
+      // The suite's own key for posting reports, which Robin Admin accepts from its first start.
+      authValue: "{$secret:ROBIN_ADMIN_INGEST_API_KEY}",
 
       // Custom HTTP headers.
       headers: {}
@@ -237,13 +239,82 @@
       insecure: true,
 
       // Authentication type: none, basic, bearer.
-      authType: "none",
+      authType: "bearer",
 
       // Authentication value (username:password for basic, token for bearer).
-      authValue: "",
+      // The suite's own key for posting reports, which Robin Admin accepts from its first start.
+      authValue: "{$secret:ROBIN_ADMIN_INGEST_API_KEY}",
 
       // Custom HTTP headers.
       headers: {}
+    },
+
+    // Spam Report Bot - Trains Rspamd with mail users report as spam.
+    // A user attaches the mail to a new message and sends it here. Robin Admin keeps each
+    // attached message, with who reported it, has Rspamd learn it and lists it under
+    // Rspamd -> Training, where a wrong report can be relabelled or removed.
+    {
+      // This pattern matches reportSpam@example.com
+      addressPattern: "^reportSpam@example\\.com$",
+
+      // Reports are taken from users who signed in (requireAuth below), not by address or token.
+      allowedIps: [],
+      allowedTokens: [],
+
+      botName: "learnspam",
+
+      // Base URL Robin posts each reported message to, as /learnspam (use Docker network hostname)
+      endpoint: "https://admin-gateway:3443/api/rspamd/reports",
+
+      // Skip TLS certificate verification (for self-signed certs)
+      insecure: true,
+
+      // Authentication type: none, basic, bearer.
+      authType: "bearer",
+
+      // Authentication value (username:password for basic, token for bearer).
+      // The suite's own key for posting reports, which Robin Admin accepts from its first start.
+      authValue: "{$secret:ROBIN_ADMIN_INGEST_API_KEY}",
+
+      // Custom HTTP headers.
+      headers: {},
+
+      // Answer only senders that authenticated in the SMTP session.
+      requireAuth: true
+    },
+
+    // Ham Report Bot - Trains Rspamd with mail users report as wrongly marked as spam.
+    // A user attaches the mail to a new message and sends it here. Robin Admin keeps each
+    // attached message, with who reported it, has Rspamd learn it and lists it under
+    // Rspamd -> Training, where a wrong report can be relabelled or removed.
+    {
+      // This pattern matches reportHam@example.com
+      addressPattern: "^reportHam@example\\.com$",
+
+      // Reports are taken from users who signed in (requireAuth below), not by address or token.
+      allowedIps: [],
+      allowedTokens: [],
+
+      botName: "learnham",
+
+      // Base URL Robin posts each reported message to, as /learnham (use Docker network hostname)
+      endpoint: "https://admin-gateway:3443/api/rspamd/reports",
+
+      // Skip TLS certificate verification (for self-signed certs)
+      insecure: true,
+
+      // Authentication type: none, basic, bearer.
+      authType: "bearer",
+
+      // Authentication value (username:password for basic, token for bearer).
+      // The suite's own key for posting reports, which Robin Admin accepts from its first start.
+      authValue: "{$secret:ROBIN_ADMIN_INGEST_API_KEY}",
+
+      // Custom HTTP headers.
+      headers: {},
+
+      // Answer only senders that authenticated in the SMTP session.
+      requireAuth: true
     }
 
     // You can add more bot definitions here.

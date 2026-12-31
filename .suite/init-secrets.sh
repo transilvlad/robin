@@ -14,12 +14,14 @@ fi
 # Compose mounts these files with the owner and mode they have on the host. Most
 # are read by a container's root user. These are read by the service's own user,
 # so each is given to that user's group; no other service mounts it but Robin,
-# which reads it as root.
+# which reads it as root. Robin Admin reads Rspamd's controller passwords to
+# register the suite's Rspamd, and the key Robin's bots post reports with.
 reader_group() {
     case "$1" in
         rspamd_controller.inc | rspamd_redis.inc) echo 11333 ;;  # rspamd/rspamd
         roundcube_des_key) echo 33 ;;                             # www-data, roundcube/roundcubemail
-        robin_admin_dkim_api_key) echo 1000 ;;                    # node, robin-admin-server
+        robin_admin_dkim_api_key | robin_admin_ingest_api_key | rspamd_controller_password | rspamd_enable_password)
+            echo 1000 ;;                                          # node, robin-admin-server
     esac
 }
 
@@ -47,7 +49,7 @@ protect() {
         unreadable+=("$1")
     fi
 }
-for name in postgres_password postgres_replication_password mta_db_password mailbox_db_password cyrus_admin_password roundcube_db_password roundcube_des_key rspamd_controller_password rspamd_enable_password redis_password robin_admin_dkim_api_key garage_rpc_secret s3_access_key s3_secret_key; do
+for name in postgres_password postgres_replication_password mta_db_password mailbox_db_password cyrus_admin_password roundcube_db_password roundcube_des_key rspamd_controller_password rspamd_enable_password redis_password robin_admin_dkim_api_key robin_admin_ingest_api_key garage_rpc_secret s3_access_key s3_secret_key; do
     file="$SCRIPT_DIR/secrets/$name"
     if [ -e "$file" ] && [ ! -f "$file" ]; then
         # Docker creates a directory in place of a secret file missing when the suite starts.

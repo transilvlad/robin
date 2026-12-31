@@ -36,6 +36,7 @@ class SpamLearnBotTest {
     private static Connection connection(String raw) {
         Session session = new Session();
         session.setUsername("user@example.com");
+        session.setAuth(true);
         session.putMagic("controllerPassword", "s3cret");
         session.addEnvelope(new MessageEnvelope().setMail("user@example.com").addRcpt("spam@example.com")
                 .setBytes(raw.getBytes(StandardCharsets.US_ASCII)));
@@ -79,10 +80,80 @@ class SpamLearnBotTest {
             assertEquals("/learnspam", first.getPath());
             assertEquals("s3cret", first.getHeader("Password"));
             assertEquals("robin", first.getHeader("X-Source"));
+            assertEquals("spam@example.com", first.getHeader("X-Robin-Report-Address"));
+            assertEquals("user@example.com", first.getHeader("X-Robin-Reporter"));
+            assertNotNull(first.getHeader("X-Robin-Session"));
+            assertNull(first.getHeader("Authorization"));
             assertEquals(FIRST, first.getBody().readUtf8());
             RecordedRequest second = server.takeRequest(2, TimeUnit.SECONDS);
             assertNotNull(second);
             assertEquals(SECOND, second.getBody().readUtf8());
+        }
+    }
+
+    @Test
+    void aServiceThatKeepsReportsIsSignedInToLikeTheOtherReportEndpoints() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.start();
+            Connection connection = connection(FIRST);
+            byte[] message = FIRST.getBytes(StandardCharsets.US_ASCII);
+
+            BotConfig.BotDefinition bearer = definition(server, "learnspam", Map.of("authType", "bearer", "authValue", "{$controllerPassword}"));
+            new SpamLearnBot(true).learn(bearer.getEndpoint(), message, "spam@example.com", connection, bearer);
+            RecordedRequest first = server.takeRequest(2, TimeUnit.SECONDS);
+            assertNotNull(first);
+            assertEquals("Bearer s3cret", first.getHeader("Authorization"));
+            assertNull(first.getHeader("Password"));
+
+            BotConfig.BotDefinition basic = definition(server, "learnham", Map.of("authType", "basic", "authValue", "robin:s3cret"));
+            new SpamLearnBot(false).learn(basic.getEndpoint(), message, "ham@example.com", connection, basic);
+            RecordedRequest second = server.takeRequest(2, TimeUnit.SECONDS);
+            assertNotNull(second);
+            assertEquals("/learnham", second.getPath());
+            assertEquals("Basic cm9iaW46czNjcmV0", second.getHeader("Authorization"));
+            assertEquals("ham@example.com", second.getHeader("X-Robin-Report-Address"));
+        }
+    }
+
+    @Test
+    void aReporterThatCannotBeSentAsAHeaderIsLeftOutAndTheReportStillLearned() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.start();
+            BotConfig.BotDefinition definition = definition(server, "learnspam", Map.of());
+            byte[] message = FIRST.getBytes(StandardCharsets.US_ASCII);
+
+            Connection international = connection(FIRST);
+            international.getSession().setUsername("j\u00fcrgen@example.com");
+            assertEquals(SpamLearnBot.Outcome.LEARNED,
+                    new SpamLearnBot(true).learn(definition.getEndpoint(), message, "spam@example.com", international, definition));
+            RecordedRequest first = server.takeRequest(2, TimeUnit.SECONDS);
+            assertNotNull(first);
+            assertNull(first.getHeader("X-Robin-Reporter"));
+            assertEquals("spam@example.com", first.getHeader("X-Robin-Report-Address"));
+
+            // A sign-in that failed leaves its name on the session.
+            Connection unsigned = connection(FIRST);
+            unsigned.getSession().setAuth(false);
+            new SpamLearnBot(true).learn(definition.getEndpoint(), message, "spam@example.com", unsigned, definition);
+            RecordedRequest second = server.takeRequest(2, TimeUnit.SECONDS);
+            assertNotNull(second);
+            assertNull(second.getHeader("X-Robin-Reporter"));
+        }
+    }
+
+    @Test
+    void aHeaderThatCannotBeSentFailsTheReportWithoutCallingTheEndpoint() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            BotConfig.BotDefinition definition = definition(server, "learnspam", Map.of("headers", Map.of("X-Secret", "line\nbreak")));
+
+            assertEquals(SpamLearnBot.Outcome.FAILED, new SpamLearnBot(true).learn(definition.getEndpoint(),
+                    FIRST.getBytes(StandardCharsets.US_ASCII), "spam@example.com", connection(FIRST), definition));
+            assertEquals(0, server.getRequestCount());
         }
     }
 
@@ -166,9 +237,9 @@ class SpamLearnBotTest {
             byte[] message = FIRST.getBytes(StandardCharsets.US_ASCII);
             String endpoint = definition.getEndpoint();
 
-            assertEquals(SpamLearnBot.Outcome.LEARNED, bot.learn(endpoint, message, connection, definition));
-            assertEquals(SpamLearnBot.Outcome.ALREADY_KNOWN, bot.learn(endpoint, message, connection, definition));
-            assertEquals(SpamLearnBot.Outcome.FAILED, bot.learn(endpoint, message, connection, definition));
+            assertEquals(SpamLearnBot.Outcome.LEARNED, bot.learn(endpoint, message, "spam@example.com", connection, definition));
+            assertEquals(SpamLearnBot.Outcome.ALREADY_KNOWN, bot.learn(endpoint, message, "spam@example.com", connection, definition));
+            assertEquals(SpamLearnBot.Outcome.FAILED, bot.learn(endpoint, message, "spam@example.com", connection, definition));
         }
     }
 
@@ -184,7 +255,7 @@ class SpamLearnBotTest {
                 "botName", "learnspam", "endpoint", endpoint)));
 
         assertEquals(SpamLearnBot.Outcome.FAILED,
-                bot.learn(endpoint, FIRST.getBytes(StandardCharsets.US_ASCII), connection(FIRST), definition));
+                bot.learn(endpoint, FIRST.getBytes(StandardCharsets.US_ASCII), "spam@example.com", connection(FIRST), definition));
         assertDoesNotThrow(() -> process(bot, report(FIRST), definition));
     }
 

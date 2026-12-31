@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -31,6 +32,9 @@ import java.util.Map;
  * with follow what users report.
  * <p>The report itself is not learned unless {@code wholeMessage} is set: a message forwarded
  * inline carries the reporter's own headers and wording, not those of the mail reported.
+ * <p>The endpoint is either the Rspamd controller itself or a service that keeps the reports and has
+ * Rspamd learn them, such as Robin Admin, which then lists them with who reported each. Every request
+ * says who reported the message and to which address, in headers Rspamd ignores.
  * <p>Nothing is retried and no reply is sent. A report that cannot be learned is logged.
  */
 public class SpamLearnBot implements BotProcessor {
@@ -46,6 +50,21 @@ public class SpamLearnBot implements BotProcessor {
      * Bot name for reports of ham.
      */
     public static final String LEARN_HAM = "learnham";
+
+    /**
+     * Header naming the reporting address a report was sent to.
+     */
+    public static final String REPORT_ADDRESS_HEADER = "X-Robin-Report-Address";
+
+    /**
+     * Header naming the authenticated user who sent a report; absent when the sender did not sign in.
+     */
+    public static final String REPORTER_HEADER = "X-Robin-Reporter";
+
+    /**
+     * Header carrying the UID of the session a report arrived in.
+     */
+    public static final String SESSION_HEADER = "X-Robin-Session";
 
     /**
      * Outcome of one learn request.
@@ -105,7 +124,7 @@ public class SpamLearnBot implements BotProcessor {
             int known = 0;
             int failed = 0;
             for (byte[] message : messages) {
-                switch (learn(endpoint, message, connection, botDefinition)) {
+                switch (learn(endpoint, message, botAddress, connection, botDefinition)) {
                     case LEARNED -> learned++;
                     case ALREADY_KNOWN -> known++;
                     default -> failed++;
@@ -146,27 +165,46 @@ public class SpamLearnBot implements BotProcessor {
     }
 
     /**
-     * Sends one message to the Rspamd controller's learn API.
+     * Sends one message to the learn API of the endpoint.
      *
-     * @param endpoint      Base URL of the Rspamd controller.
+     * @param endpoint      Base URL of the Rspamd controller, or of a service that answers as it does.
      * @param message       Raw message.
+     * @param botAddress    Reporting address the report was sent to.
      * @param connection    SMTP connection, for Magic replacement.
      * @param botDefinition Bot definition.
      * @return Outcome of the request.
      */
-    Outcome learn(String endpoint, byte[] message, Connection connection, BotConfig.BotDefinition botDefinition) {
+    Outcome learn(String endpoint, byte[] message, String botAddress, Connection connection, BotConfig.BotDefinition botDefinition) {
         String url = (endpoint.endsWith("/") ? endpoint.substring(0, endpoint.length() - 1) : endpoint)
                 + (spam ? "/learnspam" : "/learnham");
         try {
             Request.Builder request = new Request.Builder().url(url).post(RequestBody.create(message, MESSAGE));
-            String password = Magic.configMagicReplace(botDefinition.getAuthValue(), connection.getSession());
-            if (!password.isEmpty()) {
-                request.header("Password", password);
+            Map<String, String> headers = new LinkedHashMap<>();
+            putIfSendable(headers, REPORT_ADDRESS_HEADER, botAddress);
+            // A sign-in that failed leaves its name on the session.
+            if (connection.getSession().isAuth()) {
+                putIfSendable(headers, REPORTER_HEADER, connection.getSession().getUsername());
             }
-            Map<String, String> headers = botDefinition.getHeaders();
-            if (headers != null) {
-                for (Map.Entry<String, String> header : headers.entrySet()) {
-                    request.header(header.getKey(), Magic.configMagicReplace(header.getValue(), connection.getSession()));
+            putIfSendable(headers, SESSION_HEADER, connection.getSession().getUID());
+
+            // Rspamd's controller takes its password in a header of its own; anything else signs in as the other bots do.
+            String authType = botDefinition.getAuthType();
+            if ("basic".equalsIgnoreCase(authType) || "bearer".equalsIgnoreCase(authType)) {
+                BotEndpointCaller.addAuthentication(headers, connection, botDefinition);
+            } else {
+                String password = Magic.configMagicReplace(botDefinition.getAuthValue(), connection.getSession());
+                if (!password.isEmpty()) {
+                    headers.put("Password", password);
+                }
+            }
+            BotEndpointCaller.addCustomHeaders(headers, connection, botDefinition);
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                try {
+                    request.header(header.getKey(), header.getValue());
+                } catch (IllegalArgumentException e) {
+                    // The message of the exception shows the value, which may be a secret.
+                    log.warn("{} bot has an invalid name or value of HTTP header: {}", getName(), header.getKey());
+                    return Outcome.FAILED;
                 }
             }
 
@@ -182,8 +220,19 @@ public class SpamLearnBot implements BotProcessor {
                 return Outcome.FAILED;
             }
         } catch (IOException | IllegalArgumentException e) {
-            log.warn("{} bot could not reach {}: {}", getName(), url, e.getMessage());
+            // Named, as the message of some is only a host name.
+            log.warn("{} bot could not reach {}: {}: {}", getName(), url, e.getClass().getSimpleName(), e.getMessage());
             return Outcome.FAILED;
+        }
+    }
+
+    /**
+     * Adds a header describing the report, unless its value cannot be sent as one.
+     * <p>An internationalised address is left out rather than failing the report.
+     */
+    private static void putIfSendable(Map<String, String> headers, String name, String value) {
+        if (value != null && !value.isEmpty() && value.chars().allMatch(c -> c > 0x20 && c < 0x7f)) {
+            headers.put(name, value);
         }
     }
 
