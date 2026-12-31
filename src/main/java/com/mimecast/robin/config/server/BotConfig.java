@@ -304,6 +304,42 @@ public class BotConfig extends BasicConfig {
         }
 
         /**
+         * Default for the most enclosed messages one spam or ham report is learned from.
+         */
+        public static final int DEFAULT_MAX_MESSAGES = 20;
+
+        /**
+         * Whether this bot answers authenticated senders only.
+         * <p>Defaults to true for the spam and ham reporting bots, whose reports change what
+         * Rspamd learns, and to false for every other bot.
+         *
+         * @return true if the sender must have authenticated.
+         */
+        public boolean isRequireAuth() {
+            String name = getBotName();
+            return getBooleanProperty("requireAuth",
+                    "learnspam".equalsIgnoreCase(name) || "learnham".equalsIgnoreCase(name));
+        }
+
+        /**
+         * Whether a spam or ham report with no attached message is learned as it was sent.
+         *
+         * @return true to learn the report itself when it encloses no message.
+         */
+        public boolean isWholeMessage() {
+            return getBooleanProperty("wholeMessage", false);
+        }
+
+        /**
+         * Gets the most enclosed messages one spam or ham report is learned from.
+         *
+         * @return Limit, at least 1.
+         */
+        public int getMaxMessages() {
+            return Math.max(1, Math.toIntExact(getLongProperty("maxMessages", (long) DEFAULT_MAX_MESSAGES)));
+        }
+
+        /**
          * Gets custom headers for endpoint calls.
          *
          * @return Header map.

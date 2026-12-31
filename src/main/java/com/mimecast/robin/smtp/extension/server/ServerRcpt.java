@@ -398,6 +398,13 @@ public class ServerRcpt extends ServerMail {
                 continue;
             }
 
+            // A bot for authenticated senders only, such as spam and ham reporting, ignores others.
+            if (botDef.isRequireAuth() && !connection.getSession().isAuth()) {
+                log.debug("Bot address {} matched pattern but the sender is not authenticated (IP: {})",
+                        recipientAddress, remoteIp);
+                continue;
+            }
+
             // All checks passed - record the bot address.
             String botName = botDef.getBotName();
             connection.getSession().getEnvelopes().getLast()

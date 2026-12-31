@@ -1,0 +1,212 @@
+package com.mimecast.robin.bots;
+
+import com.mimecast.robin.config.server.BotConfig;
+import com.mimecast.robin.main.Factories;
+import com.mimecast.robin.mime.EmailParser;
+import com.mimecast.robin.smtp.MessageEnvelope;
+import com.mimecast.robin.smtp.connection.Connection;
+import com.mimecast.robin.smtp.session.Session;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class SpamLearnBotTest {
+    private static final String FIRST = "From: seller@spam.test\r\nSubject: Offer one\r\n\r\nBuy now.\r\n";
+    private static final String SECOND = "From: seller@spam.test\r\nSubject: Offer two\r\n\r\nBuy more.\r\n";
+
+    private static String report(String... enclosed) {
+        StringBuilder raw = new StringBuilder("From: user@example.com\r\nSubject: Fwd: junk\r\n"
+                + "Content-Type: multipart/mixed; boundary=b\r\n\r\n"
+                + "--b\r\nContent-Type: text/plain\r\n\r\nThis is junk.\r\n");
+        for (String message : enclosed) {
+            raw.append("--b\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment\r\n\r\n").append(message);
+        }
+        return raw.append("--b--\r\n").toString();
+    }
+
+    private static Connection connection(String raw) {
+        Session session = new Session();
+        session.setUsername("user@example.com");
+        session.putMagic("controllerPassword", "s3cret");
+        session.addEnvelope(new MessageEnvelope().setMail("user@example.com").addRcpt("spam@example.com")
+                .setBytes(raw.getBytes(StandardCharsets.US_ASCII)));
+        return new Connection(session);
+    }
+
+    private static BotConfig.BotDefinition definition(MockWebServer server, String botName, Map<String, Object> extra) {
+        Map<String, Object> map = new HashMap<>();
+        map.put("botName", botName);
+        map.put("endpoint", server.url("/").toString());
+        map.putAll(extra);
+        return new BotConfig.BotDefinition(map);
+    }
+
+    private static void process(SpamLearnBot bot, String raw, BotConfig.BotDefinition definition) throws Exception {
+        try (EmailParser parser = new EmailParser(new ByteArrayInputStream(raw.getBytes(StandardCharsets.US_ASCII))).parse()) {
+            bot.process(connection(raw), parser, "spam@example.com", definition);
+        }
+    }
+
+    @Test
+    void bothBotsAreRegistered() {
+        assertEquals("learnspam", Factories.getBot("learnspam").orElseThrow().getName());
+        assertEquals("learnham", Factories.getBot("LearnHam").orElseThrow().getName());
+    }
+
+    @Test
+    void everyAttachedMessageIsLearnedAsSpamWithTheControllerPassword() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{\"success\":true}"));
+            server.enqueue(new MockResponse().setResponseCode(200).setBody("{\"success\":true}"));
+            server.start();
+
+            process(new SpamLearnBot(true), report(FIRST, SECOND), definition(server, "learnspam",
+                    Map.of("authValue", "{$controllerPassword}", "headers", Map.of("X-Source", "robin"))));
+
+            assertEquals(2, server.getRequestCount());
+            RecordedRequest first = server.takeRequest(2, TimeUnit.SECONDS);
+            assertNotNull(first);
+            assertEquals("POST", first.getMethod());
+            assertEquals("/learnspam", first.getPath());
+            assertEquals("s3cret", first.getHeader("Password"));
+            assertEquals("robin", first.getHeader("X-Source"));
+            assertEquals(FIRST, first.getBody().readUtf8());
+            RecordedRequest second = server.takeRequest(2, TimeUnit.SECONDS);
+            assertNotNull(second);
+            assertEquals(SECOND, second.getBody().readUtf8());
+        }
+    }
+
+    @Test
+    void theHamBotLearnsAsHamAndSendsNoPasswordWhenNoneIsSet() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.start();
+
+            process(new SpamLearnBot(false), report(FIRST), definition(server, "learnham", Map.of()));
+
+            RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
+            assertNotNull(request);
+            assertEquals("/learnham", request.getPath());
+            assertNull(request.getHeader("Password"));
+        }
+    }
+
+    @Test
+    void aReportWithNoAttachedMessageIsNotLearned() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+
+            process(new SpamLearnBot(true), report(), definition(server, "learnspam", Map.of()));
+
+            assertEquals(0, server.getRequestCount());
+        }
+    }
+
+    @Test
+    void aReportWithNoAttachedMessageIsLearnedWholeWhenAsked() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.start();
+            String raw = report();
+
+            process(new SpamLearnBot(true), raw, definition(server, "learnspam", Map.of("wholeMessage", true)));
+
+            RecordedRequest request = server.takeRequest(2, TimeUnit.SECONDS);
+            assertNotNull(request);
+            assertEquals(raw, request.getBody().readUtf8());
+        }
+    }
+
+    @Test
+    void anAttachedMessageIsPreferredOverTheWholeReport() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.start();
+
+            process(new SpamLearnBot(true), report(FIRST), definition(server, "learnspam", Map.of("wholeMessage", true)));
+
+            assertEquals(1, server.getRequestCount());
+            assertEquals(FIRST, server.takeRequest(2, TimeUnit.SECONDS).getBody().readUtf8());
+        }
+    }
+
+    @Test
+    void onlyTheFirstMessagesUpToTheLimitAreLearned() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.start();
+
+            process(new SpamLearnBot(true), report(FIRST, SECOND), definition(server, "learnspam", Map.of("maxMessages", 1L)));
+
+            assertEquals(1, server.getRequestCount());
+            assertEquals(FIRST, server.takeRequest(2, TimeUnit.SECONDS).getBody().readUtf8());
+        }
+    }
+
+    @Test
+    void theOutcomeTellsLearnedFromAlreadyKnownFromRefused() throws Exception {
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.enqueue(new MockResponse().setResponseCode(208));
+            server.enqueue(new MockResponse().setResponseCode(403));
+            server.start();
+            SpamLearnBot bot = new SpamLearnBot(true);
+            BotConfig.BotDefinition definition = definition(server, "learnspam", Map.of());
+            Connection connection = connection(FIRST);
+            byte[] message = FIRST.getBytes(StandardCharsets.US_ASCII);
+            String endpoint = definition.getEndpoint();
+
+            assertEquals(SpamLearnBot.Outcome.LEARNED, bot.learn(endpoint, message, connection, definition));
+            assertEquals(SpamLearnBot.Outcome.ALREADY_KNOWN, bot.learn(endpoint, message, connection, definition));
+            assertEquals(SpamLearnBot.Outcome.FAILED, bot.learn(endpoint, message, connection, definition));
+        }
+    }
+
+    @Test
+    void aControllerThatCannotBeReachedFailsWithoutThrowing() throws Exception {
+        String endpoint;
+        try (MockWebServer server = new MockWebServer()) {
+            server.start();
+            endpoint = server.url("/").toString();
+        }
+        SpamLearnBot bot = new SpamLearnBot(true);
+        BotConfig.BotDefinition definition = new BotConfig.BotDefinition(new HashMap<>(Map.of(
+                "botName", "learnspam", "endpoint", endpoint)));
+
+        assertEquals(SpamLearnBot.Outcome.FAILED,
+                bot.learn(endpoint, FIRST.getBytes(StandardCharsets.US_ASCII), connection(FIRST), definition));
+        assertDoesNotThrow(() -> process(bot, report(FIRST), definition));
+    }
+
+    @Test
+    void aBotWithNoEndpointDoesNothing() throws Exception {
+        BotConfig.BotDefinition definition = new BotConfig.BotDefinition(new HashMap<>(Map.of("botName", "learnspam")));
+
+        assertDoesNotThrow(() -> process(new SpamLearnBot(true), report(FIRST), definition));
+    }
+
+    @Test
+    void reportingBotsRequireAnAuthenticatedSenderUnlessToldOtherwise() {
+        assertTrue(new BotConfig.BotDefinition(new HashMap<>(Map.of("botName", "learnspam"))).isRequireAuth());
+        assertTrue(new BotConfig.BotDefinition(new HashMap<>(Map.of("botName", "LearnHam"))).isRequireAuth());
+        assertFalse(new BotConfig.BotDefinition(new HashMap<>(Map.of("botName", "learnspam", "requireAuth", false))).isRequireAuth());
+        assertFalse(new BotConfig.BotDefinition(new HashMap<>(Map.of("botName", "dmarc"))).isRequireAuth());
+        assertTrue(new BotConfig.BotDefinition(new HashMap<>(Map.of("botName", "dmarc", "requireAuth", true))).isRequireAuth());
+    }
+
+    @Test
+    void theMessageLimitDefaultsToTwentyAndIsAtLeastOne() {
+        assertEquals(20, new BotConfig.BotDefinition(new HashMap<>(Map.of("botName", "learnspam"))).getMaxMessages());
+        assertEquals(1, new BotConfig.BotDefinition(new HashMap<>(Map.of("botName", "learnspam", "maxMessages", 0L))).getMaxMessages());
+    }
+}

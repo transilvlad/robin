@@ -199,6 +199,20 @@ With the defaults, retries continue for about 24 hours: waits double from one mi
 
 Retry counts are available under `botRetry` in the `/health` endpoint (see Health Metrics below).
 
+#### Spam and Ham Reporting Options
+
+The `learnspam` and `learnham` bots pass mail that users report to the learn API of an Rspamd controller. See Spam and Ham Reporting Bots below.
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `endpoint` | string | `""` | Base URL of the Rspamd controller, such as `http://rspamd:11334`. Robin posts to `/learnspam` or `/learnham` on it. |
+| `authValue` | string | `""` | The controller's password, sent in the `Password` header. Supports Magic replacement. Empty sends no header. |
+| `headers` | object | `{}` | Custom HTTP headers to include. Values support Magic replacement. |
+| `insecure` | boolean | `false` | Skip TLS certificate validation (development only). |
+| `requireAuth` | boolean | `true` for `learnspam` and `learnham`, `false` otherwise | Answer only senders that authenticated in the SMTP session. Any bot may set it. |
+| `wholeMessage` | boolean | `false` | Learn the report itself when it has no attached message. |
+| `maxMessages` | number | `20` | Most attached messages learned from one report; the rest are left and a warning is logged. |
+
 ### Automatic Reply Rules
 
 The `session` and `email` bots follow RFC 3834 so they cannot loop with other automatic responders or answer bulk mail:
@@ -352,6 +366,47 @@ echo "Test email" | mail -s "Email Analysis" robotEmail+mytoken@example.com
 **Report Format**:
 
 The Email Analysis Bot generates a multipart report with both `text/plain` and `text/html` alternatives. Each check is grouped by category and includes a status, evidence, remediation where applicable, and standards references. The HTML variant uses colored status badges to make passes, warnings, failures, errors, and informational findings easy to scan.
+
+### Spam and Ham Reporting Bots
+
+**Bot Names**: `learnspam`, `learnham`
+
+**Purpose**: Let users train Rspamd by reporting mail. A message sent to a `learnspam` address is learned as spam, one sent to a `learnham` address as ham (mail wrongly marked as spam).
+
+**How users report**: attach the mail to a new message ("forward as attachment") and send it to the reporting address. Several mails can be attached to one report.
+
+**What is learned**:
+
+- Each attached message (`message/rfc822` part) is posted, as it was received, to the Rspamd controller: `POST <endpoint>/learnspam` or `POST <endpoint>/learnham`.
+- A report with no attached message is not learned, and this is logged. A mail forwarded inline carries the reporter's own headers and wording, which would teach Rspamd the wrong thing. Set `wholeMessage: true` to learn such a report as it was sent.
+- At most `maxMessages` attached messages are learned from one report.
+
+**Who may report**: by default only senders that authenticated in the SMTP session, so reports come from your own users through submission. A reporting address sent to without authentication is not treated as a bot address and is handled like any other recipient. `allowedIps` and `allowedTokens` apply as well when set. Set `requireAuth: false` only when another restriction is in place: anyone who can reach an open reporting address can change what Rspamd learns.
+
+**Outcome**: no reply is sent. One log line per report names the address, the authenticated user and the session, and counts the messages learned, already known and failed. Rspamd answers HTTP 208 for a message it has already learned as that class; this counts as already known, not as a failure. A report whose controller call fails is not retried.
+
+**Rspamd setup**: the controller worker must be reachable from Robin and accept the password given in `authValue`, or list Robin's address in its `secure_ip`. Rspamd treats learning as a privileged command, so give the password the controller accepts for it: its `enable_password` when one is set, otherwise its `password`.
+
+**Example**:
+
+```json5
+{
+  addressPattern: "^spam@example\\.com$",
+  allowedIps: [],
+  allowedTokens: [],
+  botName: "learnspam",
+  endpoint: "http://rspamd:11334",
+  authValue: "{$rspamdControllerPassword}"
+},
+{
+  addressPattern: "^ham@example\\.com$",
+  allowedIps: [],
+  allowedTokens: [],
+  botName: "learnham",
+  endpoint: "http://rspamd:11334",
+  authValue: "{$rspamdControllerPassword}"
+}
+```
 
 ## Architecture
 

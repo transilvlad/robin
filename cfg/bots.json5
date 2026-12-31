@@ -242,6 +242,48 @@
       headers: {
         "X-Custom-Header": "value"
       }
+    },
+
+    // Spam Report Bot - Trains Rspamd with mail users report as spam.
+    // A user attaches the unwanted mail to a new message and sends it here; each attached
+    // message is learned as spam. Only authenticated senders are answered (requireAuth).
+    {
+      addressPattern: "^reportSpam@example\\.com$",
+      allowedIps: [],
+      allowedTokens: [],
+
+      botName: "learnspam",
+
+      // Base URL of the Rspamd controller. Robin posts to /learnspam on it.
+      endpoint: "http://localhost:11334",
+
+      // The controller's password, sent in the Password header. Supports Magic replacement.
+      authValue: "",
+
+      // Skip TLS certificate verification (for self-signed certs).
+      insecure: false,
+
+      // Answer authenticated senders only (Default: true for learnspam and learnham).
+      requireAuth: true,
+
+      // Learn the report itself when it has no attached message (Default: false).
+      // A mail forwarded inline carries the reporter's headers and wording, so leave this off
+      // unless users cannot forward as attachment.
+      wholeMessage: false,
+
+      // Most attached messages learned from one report (Default: 20).
+      maxMessages: 20
+    },
+
+    // Ham Report Bot - Trains Rspamd with mail users report as wrongly marked spam.
+    // The same options as the spam report bot. Robin posts to /learnham on the controller.
+    {
+      addressPattern: "^reportHam@example\\.com$",
+      allowedIps: [],
+      allowedTokens: [],
+      botName: "learnham",
+      endpoint: "http://localhost:11334",
+      authValue: ""
     }
 
     // You can add more bot definitions here.

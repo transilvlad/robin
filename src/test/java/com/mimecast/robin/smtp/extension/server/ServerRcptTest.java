@@ -168,4 +168,19 @@ class ServerRcptTest {
         assertEquals("SRS0=HHH=TT=example.org=alice@example.com",
                 connection.getSession().getEnvelopes().getLast().getRcpts().get(0));
     }
+
+    @Test
+    void aReportingAddressIsABotForAnAuthenticatedSenderOnly() throws IOException {
+        Verb verb = new Verb("RCPT TO:<reportSpam@example.com>");
+
+        ConnectionMock anonymous = new ConnectionMock(new StringBuilder());
+        anonymous.getSession().addEnvelope(new MessageEnvelope());
+        new ServerRcpt().process(anonymous, verb);
+        assertFalse(anonymous.getSession().getEnvelopes().getLast().isBotAddress("reportSpam@example.com"));
+
+        ConnectionMock authenticated = new ConnectionMock(new StringBuilder());
+        authenticated.getSession().setAuth(true).addEnvelope(new MessageEnvelope());
+        assertTrue(new ServerRcpt().process(authenticated, verb));
+        assertTrue(authenticated.getSession().getEnvelopes().getLast().isBotAddress("reportSpam@example.com"));
+    }
 }

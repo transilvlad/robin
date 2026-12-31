@@ -9,6 +9,7 @@ import com.mimecast.robin.bots.DmarcBot;
 import com.mimecast.robin.bots.EmailAnalysisBot;
 import com.mimecast.robin.bots.ForensicBot;
 import com.mimecast.robin.bots.SessionBot;
+import com.mimecast.robin.bots.SpamLearnBot;
 import com.mimecast.robin.bots.TlsrptBot;
 import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.queue.QueueDatabase;
@@ -134,6 +135,8 @@ public class Factories {
         registerBot(new DmarcBot());
         registerBot(new TlsrptBot());
         registerBot(new ForensicBot());
+        registerBot(new SpamLearnBot(true));
+        registerBot(new SpamLearnBot(false));
     }
 
     /**

@@ -39,6 +39,16 @@ public final class BotEndpointCaller {
             .build();
     private static final OkHttpClient INSECURE_HTTP_CLIENT = createInsecureClient();
 
+    /**
+     * Gets the HTTP client bots share.
+     *
+     * @param insecure True for the client that skips TLS certificate verification.
+     * @return OkHttpClient instance.
+     */
+    static OkHttpClient client(boolean insecure) {
+        return insecure ? INSECURE_HTTP_CLIENT : HTTP_CLIENT;
+    }
+
     private static final Map<String, CircuitState> CIRCUITS = new ConcurrentHashMap<>();
     private static final int CIRCUIT_FAILURE_THRESHOLD = 5;
     private static final long CIRCUIT_OPEN_MILLIS = 30_000;

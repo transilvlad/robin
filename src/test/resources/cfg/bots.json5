@@ -98,6 +98,15 @@
       authType: "none",
       authValue: "",
       headers: {}
+    },
+
+    {
+      addressPattern: "^reportSpam@example\\.com$",
+      allowedIps: [],
+      allowedTokens: [],
+      botName: "learnspam",
+      endpoint: "http://localhost:11334",
+      authValue: ""
     }
   ],
 
