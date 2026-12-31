@@ -47,7 +47,7 @@ protect() {
         unreadable+=("$1")
     fi
 }
-for name in postgres_password postgres_replication_password mta_db_password mailbox_db_password cyrus_admin_password roundcube_db_password roundcube_des_key rspamd_controller_password rspamd_enable_password redis_password robin_admin_dkim_api_key; do
+for name in postgres_password postgres_replication_password mta_db_password mailbox_db_password cyrus_admin_password roundcube_db_password roundcube_des_key rspamd_controller_password rspamd_enable_password redis_password robin_admin_dkim_api_key garage_rpc_secret s3_access_key s3_secret_key; do
     file="$SCRIPT_DIR/secrets/$name"
     if [ -e "$file" ] && [ ! -f "$file" ]; then
         # Docker creates a directory in place of a secret file missing when the suite starts.
@@ -58,6 +58,9 @@ for name in postgres_password postgres_replication_password mta_db_password mail
     if [ ! -e "$file" ]; then
         if [ "$name" = roundcube_des_key ]; then
             openssl rand -hex 12 | tr -d '\r' > "$file"
+        elif [ "$name" = s3_access_key ]; then
+            # The form Garage takes for a key of docker-compose.s3.yaml.
+            printf 'GK%s\n' "$(openssl rand -hex 12 | tr -d '\r')" > "$file"
         else
             openssl rand -hex 32 | tr -d '\r' > "$file"
         fi

@@ -155,6 +155,17 @@ class S3ClientTest {
     }
 
     @Test
+    void aStoreThatCannotBeReachedFailsNamingWhy() {
+        S3Config config = new S3Config(new HashMap<>(Map.of("endpoint", "http://object-store.invalid:3900",
+                "bucket", "mail", "accessKey", "robin", "secretKey", "secret")));
+
+        IOException unreachable = assertThrows(IOException.class,
+                () -> new S3Client().put(config, "key.eml", new byte[0], Map.of()));
+
+        assertTrue(unreachable.getMessage().startsWith("store not reached (UnknownHostException: "), unreachable.getMessage());
+    }
+
+    @Test
     void aStoreWithNoBucketSetIsNotCalled() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.start();

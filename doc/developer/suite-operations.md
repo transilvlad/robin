@@ -26,6 +26,7 @@ them before an override. A clean production install needs only the operator's
 | Bootstrap/config templates and service configuration | `.suite/cfg`, `.suite/etc`, Compose files |
 | Credentials/encryption keys | `.suite/.env`, `.suite/secrets`, DKIM keys, operator TLS directory |
 | PostgreSQL backups and WAL, with the standby overlay | `POSTGRES_BACKUP_DIR` (pgBackRest repository, on separate storage) |
+| Copies of mail, with the S3 overlay | `S3_DATA_DIR` or the `suite-garage-data` named volume (objects and their index) |
 
 Restoring queue records without their message bodies can lose accepted mail.
 Restoring fresh Admin encryption keys can make stored credentials unreadable;
@@ -773,6 +774,118 @@ create the stanza and take full backups as after a failover.
 
 After any point-in-time restore, [rebuild the standby](#rebuilding-the-standby)
 on its host too: it still holds the history the restore undid.
+
+## Keeping a copy of mail in S3
+
+Robin can keep a copy of every message it receives as an object in an S3
+compatible store ([S3 Storage](../features/s3.md)). The suite ships this off:
+`.suite/cfg/s3.json5` has `enabled: false`, and no store runs.
+
+`.suite/docker-compose.s3.yaml` runs one for you: [Garage](https://garagehq.deuxfleurs.fr/),
+a self-hosted S3 compatible store, as a single node on this host. Only Robin
+can reach it, on a network of its own that leads nowhere else, and it publishes
+no port. A single node keeps one copy of each object, so this is a second copy
+of your mail on the same host, not a backup: put `S3_DATA_DIR` on other storage
+and back it up like the mailboxes. The folder holds the objects and their
+index together, and neither is of use without the other. Copy it with the
+store stopped, as `recovery.py backup` does: a copy of a running store is not
+consistent.
+
+### Enabling
+
+1. Rerun `sudo bash .suite/init-secrets.sh` (without `sudo` on Docker Desktop).
+   It creates `secrets/s3_access_key`, `secrets/s3_secret_key` and
+   `secrets/garage_rpc_secret`, and changes no existing value.
+2. In `.suite/.env`, set `S3_DATA_DIR` to a folder with room for the mail, which
+   belongs to root. Left empty, the store keeps everything in the
+   `suite-garage-data` Docker volume. For production, set `GARAGE_SUITE_IMAGE`
+   to a release-specific tag and `GARAGE_IMAGE` to the Garage release you
+   reviewed, and add `suite-garage` to the image lock, which preflight requires
+   of every service.
+3. Add the overlay at the end of `COMPOSE_FILE` in `.suite/.env`, keeping the
+   files already there:
+
+   ```dotenv
+   COMPOSE_FILE=...:docker-compose.s3.yaml
+   ```
+
+   Then build and start the store and recreate Robin, leaving the other
+   services as they are:
+
+   ```bash
+   docker compose build suite-garage
+   docker compose up -d --no-deps suite-garage suite-robin
+   ```
+
+   The first start gives the node its role and creates the bucket
+   (`S3_BUCKET`, `robin-mail` unless set) and Robin's key, which may write to
+   the bucket and nothing else. `suite-garage` turns healthy once that is done.
+   Nothing is stored yet.
+4. In Robin Admin, or in the config store, change `s3.json5`:
+
+   ```json5
+   enabled: true,
+   accessKey: "{$secret:S3_ACCESS_KEY}",
+   secretKey: "{$secret:S3_SECRET_KEY}",
+   ```
+
+   The overlay gives Robin both values as secret files, so the keys are never
+   written in the configuration. Set the two references only with the overlay
+   applied: Robin refuses a configuration that names a secret it was not given.
+   From then on every start of Robin needs the overlay. Add it to any command
+   that lists its Compose files itself, such as those of
+   [Fresh-host restore](#fresh-host-restore), and to `COMPOSE_FILE` in the
+   Ansible example's `env.j2`, which a rerun of the playbook writes back.
+5. Send a message and check that it arrived:
+
+   ```bash
+   docker exec suite-garage garage bucket info robin-mail
+   ```
+
+   `Objects` counts the stored messages. A message whose copy has not been
+   stored yet is in Robin's queue under the protocol `s3`, with the reason.
+
+The shipped `s3.json5` uses mode `async`: mail is accepted whether or not the
+store is up, and the copies are stored from the queue once it is. Robin starts
+without waiting for the store for the same reason.
+
+### Reading the copies
+
+Robin's key only writes. To read or list the objects, make a key of your own
+for the tool you use:
+
+```bash
+docker exec suite-garage garage key create reader
+docker exec suite-garage garage bucket allow --read robin-mail --key reader
+```
+
+The store answers on `object-store:3900` on the `suite-s3` network, in the
+region `garage`, with the bucket named in the path. A tool that reads it joins
+that network; publish no port for it on a public address.
+
+The bucket Robin writes to is named twice: `S3_BUCKET` creates it and
+`s3.json5` uses it. Change both or neither. The store's region is `garage`.
+
+To replace Robin's key, write new values to `secrets/s3_access_key` (`GK` and
+24 hexadecimal characters) and `secrets/s3_secret_key` (64 hexadecimal
+characters), then recreate both services. A new secret under the old access
+key is not taken: the store keeps the key it imported first.
+
+### Turning it off
+
+Set `enabled: false` in `s3.json5`. Copies already queued are still stored. To
+remove the store as well, first set `accessKey` and `secretKey` back to `""`,
+then take the overlay out of `COMPOSE_FILE` and run
+`docker compose up -d --remove-orphans`. The objects stay in `S3_DATA_DIR` or
+the volume until you remove them.
+
+### A store elsewhere
+
+For a store you already run, or a cloud's, leave the overlay's `suite-garage`
+out: give `suite-robin` the two key files as the overlay does, in a Compose
+file of your own, and set `endpoint`, `region` and `bucket` in `s3.json5`.
+Robin checks an `https://` endpoint's certificate against the JVM's trusted
+roots.
 
 ## Upgrade and rollback
 

@@ -1,0 +1,99 @@
+# Optional object store for Robin's S3 storage (doc/features/s3.md): a copy of
+# every received message, kept as objects. Runs Garage, a self-hosted S3
+# compatible store, as a single node on this host and gives Robin the key to
+# write to it. Apply after the suite base and, for production,
+# docker-compose.production.yaml.
+# Starting it stores nothing: Robin stores mail only once s3.json5 says
+# enabled: true (suite-operations.md, "Keeping a copy of mail in S3").
+# init-secrets.sh generates the key pair and Garage's RPC secret. The first
+# start gives the node its role and creates the bucket and the key.
+# Put S3_DATA_DIR on storage with room for the mail; left unset, the store
+# keeps its objects and their index in a Docker volume. A single node keeps one
+# copy: back it up like the mailboxes.
+# Once s3.json5 names the key secrets, every start of Robin needs this file:
+# Robin refuses a configuration that names a secret it was not given.
+# For a store elsewhere, leave this file out, give suite-robin the two key
+# secrets as below and set its endpoint, region and bucket in s3.json5.
+services:
+  suite-garage:
+    container_name: suite-garage
+    image: ${GARAGE_SUITE_IMAGE:-robin-suite-garage:local}
+    build:
+      context: ./etc/garage
+      args:
+        GARAGE_IMAGE: ${GARAGE_IMAGE:-dxflrs/garage:v2.6.0}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    # Limits, which production preflight requires of every service.
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 256
+    environment:
+      # The bucket created on the first start; s3.json5 must name the same one.
+      S3_BUCKET: ${S3_BUCKET:-robin-mail}
+      # Informative for a single node: Garage stores until the disk is full.
+      S3_STORE_CAPACITY: ${S3_STORE_CAPACITY:-100G}
+    secrets:
+      - garage_rpc_secret
+      - s3_access_key
+      - s3_secret_key
+    volumes:
+      # Objects and their index together: either is useless without the other.
+      - ${S3_DATA_DIR:-garage-data}:/var/lib/garage
+    tmpfs:
+      - /run/garage:rw,noexec,nosuid,nodev,size=1m,mode=0700
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /run/garage/ready && garage status > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      suite-s3:
+        aliases:
+          - object-store
+
+  suite-robin:
+    environment:
+      - S3_ACCESS_KEY_FILE=/run/secrets/s3_access_key
+      - S3_SECRET_KEY_FILE=/run/secrets/s3_secret_key
+    secrets:
+      - s3_access_key
+      - s3_secret_key
+    # Started, not healthy: mail must flow while the store is down, and Robin
+    # queues the copies until it is back.
+    depends_on:
+      suite-garage:
+        condition: service_started
+    networks:
+      suite-s3: {}
+
+networks:
+  # Only Robin reaches the store, which has no reason to reach anything.
+  suite-s3:
+    name: suite-s3
+    driver: bridge
+    internal: true
+
+volumes:
+  garage-data:
+    name: suite-garage-data
+
+secrets:
+  garage_rpc_secret:
+    file: ./secrets/garage_rpc_secret
+  s3_access_key:
+    file: ./secrets/s3_access_key
+  s3_secret_key:
+    file: ./secrets/s3_secret_key

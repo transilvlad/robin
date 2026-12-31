@@ -1,0 +1,16 @@
+{
+  // A copy of every received message in an S3 compatible store (doc/features/s3.md).
+  // Off until enabled here. The values below are those of docker-compose.s3.yaml,
+  // which runs the store and gives Robin the key pair as secrets.
+  enabled: false,
+  mode: "async",
+  endpoint: "http://object-store:3900",
+  region: "garage",
+  bucket: "robin-mail",
+  // With docker-compose.s3.yaml: "{$secret:S3_ACCESS_KEY}" and "{$secret:S3_SECRET_KEY}".
+  accessKey: "",
+  secretKey: "",
+  keyPrefix: "",
+  maxRetryCount: 30,
+  bounce: false
+}

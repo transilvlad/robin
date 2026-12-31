@@ -89,7 +89,14 @@ public class S3Client {
         request.header("Authorization", S3Signer.authorization("PUT", path, headers, payloadHash,
                 config.getRegion(), config.getAccessKey(), config.getSecretKey()));
 
-        try (Response response = client(config).newCall(request.build()).execute()) {
+        Response answer;
+        try {
+            answer = client(config).newCall(request.build()).execute();
+        } catch (IOException e) {
+            // Named, as the message of some is only a host name.
+            throw new IOException("store not reached (" + e.getClass().getSimpleName() + ": " + e.getMessage() + ")", e);
+        }
+        try (Response response = answer) {
             if (!response.isSuccessful()) {
                 throw new IOException("HTTP " + response.code() + errorCode(response));
             }

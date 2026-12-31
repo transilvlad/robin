@@ -221,6 +221,14 @@ and `docker-compose.postgres-remote-standby.yaml` runs the standby on another
 host. With these overlays, the `postgres` superuser logs in only through the
 container's socket, and other hosts must use TLS where it is enabled.
 
+### A copy of mail in S3
+
+`.suite/docker-compose.s3.yaml` runs Garage, a self-hosted S3 compatible store,
+so that Robin can keep a copy of every received message as an object. It is
+optional and stores nothing until `s3.json5` enables it.
+[Keeping a copy of mail in S3](suite-operations.md#keeping-a-copy-of-mail-in-s3)
+covers enabling it, reading the copies and using a store elsewhere.
+
 ### PostgreSQL TLS
 
 Add `.suite/docker-compose.postgres-tls.yaml` after the normal suite files to

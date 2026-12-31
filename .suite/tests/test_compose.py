@@ -487,6 +487,76 @@ class ComposeModelTest(unittest.TestCase):
                 config = (SUITE / ("cfg-production" if production else "cfg") / "rspamd.json5").read_text()
                 self.assertIn(f'apiKeyFile: "{target}"', config)
 
+    def test_s3_overlay_runs_a_store_only_robin_reaches_and_gives_robin_its_key(self):
+        for production in (False, True):
+            with self.subTest(production=production), DockerFixture() as fixture:
+                model = production_model(fixture, production=production, overlays=("docker-compose.s3.yaml",))
+                store = model["services"]["suite-garage"]
+                # Nothing but Robin is on the store's network, which leads nowhere else.
+                self.assertEqual(["suite-s3"], list(store["networks"]))
+                self.assertEqual(["object-store"], store["networks"]["suite-s3"]["aliases"])
+                self.assertTrue(model["networks"]["suite-s3"]["internal"])
+                self.assertEqual({"suite-garage", "suite-robin"}, {
+                    name for name, service in model["services"].items() if "suite-s3" in service.get("networks", {})})
+                self.assertNotIn("ports", store)
+                self.assertTrue(store["read_only"])
+                self.assertEqual(["ALL"], store["cap_drop"])
+                self.assertIn("no-new-privileges:true", store["security_opt"])
+                self.assertEqual("robin-mail", store["environment"]["S3_BUCKET"])
+                self.assertEqual("dxflrs/garage:v2.6.0", store["build"]["args"]["GARAGE_IMAGE"])
+                self.assertEqual({"garage_rpc_secret", "s3_access_key", "s3_secret_key"},
+                                 {secret["source"] for secret in store["secrets"]})
+                # One place for the objects and their index, which are useless apart.
+                self.assertEqual({"suite-garage-data": "/var/lib/garage"},
+                                 {model["volumes"][volume["source"]]["name"]: volume["target"]
+                                  for volume in store["volumes"]})
+                # What production preflight requires of every service, and a bounded log.
+                self.assertTrue(all(store.get(limit) for limit in ("mem_limit", "cpus", "pids_limit")))
+                self.assertEqual({"max-size": "10m", "max-file": "3"}, store["logging"]["options"])
+
+                robin = model["services"]["suite-robin"]
+                self.assertEqual("/run/secrets/s3_access_key", robin["environment"]["S3_ACCESS_KEY_FILE"])
+                self.assertEqual("/run/secrets/s3_secret_key", robin["environment"]["S3_SECRET_KEY_FILE"])
+                self.assertTrue({"s3_access_key", "s3_secret_key", "mta_db_password"}.issubset(
+                    {secret["source"] for secret in robin["secrets"]}))
+                # The store's own secret stays with the store, and no key is in the environment.
+                self.assertNotIn("garage_rpc_secret", {secret["source"] for secret in robin["secrets"]})
+                self.assertFalse(any(name.endswith("_KEY") for name in robin["environment"]))
+                # Mail flows while the store is down, so Robin does not wait for it to be healthy.
+                self.assertEqual("service_started", robin["depends_on"]["suite-garage"]["condition"])
+                # What Robin had before the overlay is kept.
+                self.assertEqual("/run/secrets/mta_db_password", robin["environment"]["MTA_DB_PASSWORD_FILE"])
+                self.assertTrue({"suite", "suite-scan"}.issubset(robin["networks"]))
+
+                secrets = fixture.root / ".suite" / "secrets"
+                self.assertRegex((secrets / "s3_access_key").read_text(), r"\AGK[0-9a-f]{24}\n\Z")
+                for name in ("s3_secret_key", "garage_rpc_secret"):
+                    self.assertRegex((secrets / name).read_text(), r"\A[0-9a-f]{64}\n\Z")
+
+    def test_s3_overlay_keeps_the_objects_where_s3_data_dir_says(self):
+        with DockerFixture() as fixture:
+            model = production_model(fixture, overrides={"S3_DATA_DIR": str(fixture.root / "objects"),
+                                                         "S3_BUCKET": "copies"},
+                                     overlays=("docker-compose.s3.yaml",))
+            store = model["services"]["suite-garage"]
+            data = next(volume for volume in store["volumes"] if volume["target"] == "/var/lib/garage")
+            self.assertEqual("bind", data["type"])
+            self.assertEqual(fixture.root / "objects", Path(data["source"]))
+            self.assertEqual("copies", store["environment"]["S3_BUCKET"])
+
+    def test_without_the_s3_overlay_the_suite_has_no_store_and_s3_storage_is_off(self):
+        with DockerFixture() as fixture:
+            model = production_model(fixture)
+            self.assertNotIn("suite-garage", model["services"])
+            self.assertNotIn("suite-s3", model["networks"])
+            self.assertFalse(any(name.startswith("S3_") for name in model["services"]["suite-robin"]["environment"]))
+        for folder in ("cfg",):
+            config = (SUITE / folder / "s3.json5").read_text()
+            self.assertIn("enabled: false", config)
+            # Nothing to resolve while the overlay is absent: a missing secret stops Robin.
+            self.assertNotRegex(config, r'(?m)^\s*\w+:\s*"\{\$secret:')
+            self.assertIn('endpoint: "http://object-store:3900"', config)
+
     def test_postgres_is_healthy_only_once_its_server_takes_tcp_connections(self):
         # The image's first start initialises the database with a server on its socket alone.
         for production in (False, True):
