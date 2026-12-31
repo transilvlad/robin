@@ -3,6 +3,7 @@ package com.mimecast.robin.config.server;
 import com.google.gson.Gson;
 import com.mimecast.robin.config.BasicConfig;
 import com.mimecast.robin.config.DovecotConfig;
+import com.mimecast.robin.config.S3Config;
 import com.mimecast.robin.config.StalwartConfig;
 import com.mimecast.robin.config.ConfigFoundation;
 import com.mimecast.robin.config.SecretReferences;
@@ -65,6 +66,7 @@ public class ServerConfig extends ConfigFoundation {
         CONFIG_FILENAMES.put("relay", "relay.json5");
         CONFIG_FILENAMES.put("dovecot", "dovecot.json5");
         CONFIG_FILENAMES.put("stalwart", "stalwart.json5");
+        CONFIG_FILENAMES.put("s3", "s3.json5");
         CONFIG_FILENAMES.put("prometheus", "prometheus.json5");
         CONFIG_FILENAMES.put("users", "users.json5");
         CONFIG_FILENAMES.put("scenarios", "scenarios.json5");
@@ -600,6 +602,16 @@ public class ServerConfig extends ConfigFoundation {
     public StalwartConfig getStalwart() {
         loadExternalIfAbsent("stalwart", Map.class);
         return new StalwartConfig(getMapProperty("stalwart"));
+    }
+
+    /**
+     * Gets S3 storage config.
+     *
+     * @return S3Config instance.
+     */
+    public S3Config getS3() {
+        loadExternalIfAbsent("s3", Map.class);
+        return new S3Config(getMapProperty("s3"));
     }
 
     /**

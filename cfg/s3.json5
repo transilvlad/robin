@@ -1,0 +1,61 @@
+{
+  // Keep a copy of every received message in an S3 compatible object store (Default: false).
+  // Works with self-hosted stores such as Garage, MinIO, Ceph and SeaweedFS, and with Amazon S3.
+  enabled: false,
+
+  // When the copy is stored (Default: "async").
+  // "async" queues the message and stores it from the relay queue, so receipt does not wait for the store.
+  // "sync"  stores it while the client waits, then follows failureBehaviour if that did not work.
+  mode: "async",
+
+  // URL of the store, without a path. Leave empty for Amazon S3 in the region below.
+  // endpoint: "http://garage:3900",
+  endpoint: "",
+
+  // Region requests are signed for. Self-hosted stores name theirs in their own settings.
+  region: "us-east-1",
+
+  // Bucket, which must exist, and the key pair allowed to write to it.
+  // The secret key can come from an external secret: secretKey: "{$secret:S3_SECRET_KEY}".
+  bucket: "",
+  accessKey: "",
+  secretKey: "",
+
+  // Name the bucket in the path (http://host/bucket/key) and not in the host name (http://bucket.host/key).
+  // (Default: true with an endpoint of your own, false for Amazon S3.)
+  // pathStyle: true,
+
+  // Prefix of object keys. Objects are named <keyPrefix>/<yyyy>/<MM>/<dd>/<session UID>-<n>.eml,
+  // with the day in UTC and n the number of the message in its session.
+  keyPrefix: "",
+
+  // Which messages are stored (Default: both).
+  inbound: true,
+  outbound: true,
+
+  // Store the envelope as object metadata: mail-from, rcpt-to, rcpt-count and direction (Default: true).
+  // The message alone does not name blind copy recipients.
+  envelopeMetadata: true,
+
+  // Mode "sync": attempts to store a message before giving up, and seconds between them.
+  inlineSaveMaxAttempts: 2,
+  inlineSaveRetryDelay: 3,
+
+  // Mode "sync": what happens to a message that could not be stored: "retry" (default) or "bounce".
+  // "retry" queues it to be stored later; "bounce" notifies the sender and does not try again.
+  // The recipients may have received a message that is bounced here: use "bounce" only when a
+  // message that was not stored must count as not delivered.
+  failureBehaviour: "retry",
+
+  // Retries the relay queue makes to store a queued message, after its first attempt (Default: 30).
+  maxRetryCount: 30,
+
+  // Notify the sender when a queued message ran out of retries (Default: false).
+  // Either way the item is marked dead in the queue with its last error.
+  bounce: false,
+
+  // Timeouts of requests to the store, in seconds.
+  connectTimeoutSeconds: 10,
+  readTimeoutSeconds: 30,
+  writeTimeoutSeconds: 60
+}

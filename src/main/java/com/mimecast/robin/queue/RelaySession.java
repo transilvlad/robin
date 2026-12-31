@@ -37,7 +37,7 @@ public class RelaySession implements Serializable {
     private String protocol = "ESMTP";
 
     /**
-     * Mailbox (Only for DOVECOT-LDA).
+     * Mailbox (Only for DOVECOT-LDA), or the object key for S3.
      */
     private String mailbox;
 
@@ -166,7 +166,7 @@ public class RelaySession implements Serializable {
     }
 
     /**
-     * Sets protocol and updates maxRetryCount if DOVECOT-LDA or STALWART-DIRECT.
+     * Sets protocol and updates maxRetryCount if DOVECOT-LDA, STALWART-DIRECT or S3.
      *
      * @param protocol Protocol.
      * @return Self.
@@ -178,6 +178,8 @@ public class RelaySession implements Serializable {
             this.maxRetryCount = Config.getServer().getDovecot().getMaxRetryCount(RetryScheduler.getTotalRetries());
         } else if ("stalwart-direct".equalsIgnoreCase(protocol)) {
             this.maxRetryCount = Config.getServer().getStalwart().getMaxRetryCount(RetryScheduler.getTotalRetries());
+        } else if ("s3".equalsIgnoreCase(protocol)) {
+            this.maxRetryCount = Config.getServer().getS3().getMaxRetryCount();
         }
         return this;
     }

@@ -158,6 +158,18 @@ abstract class MailboxStorageProcessor extends AbstractStorageProcessor {
      * @throws IOException If the notification cannot be persisted.
      */
     static RelaySession createBounce(Connection connection, String mailbox) throws IOException {
+        return createBounce(connection, List.of(mailbox));
+    }
+
+    /**
+     * Builds one notification to the sender of the message being received, for several recipients.
+     *
+     * @param connection Connection instance.
+     * @param mailboxes  The email addresses not delivered to.
+     * @return Session to queue, its files persisted, or null when the message has no sender to notify.
+     * @throws IOException If the notification cannot be persisted.
+     */
+    static RelaySession createBounce(Connection connection, List<String> mailboxes) throws IOException {
         // Clone only to build the bounce; release its references afterwards.
         // clone() acquired a reference on each shared message source and this
         // clone is never Session.close()d, so clearEnvelopes() (which releases
@@ -166,7 +178,7 @@ abstract class MailboxStorageProcessor extends AbstractStorageProcessor {
         try {
             // Earlier messages of the session may have the same recipient and another sender.
             RelaySession bounce = new BounceMessageGenerator(new RelaySession(bounceSource),
-                    bounceSource.getEnvelopes().getLast(), mailbox).toRelaySession();
+                    bounceSource.getEnvelopes().getLast(), mailboxes).toRelaySession();
             if (bounce == null) {
                 log.info("Suppressing delivery status notification for null reverse path");
                 return null;

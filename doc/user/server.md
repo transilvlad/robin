@@ -297,6 +297,7 @@ External files (auto‑loaded if present in same directory):
 - `queue.json5` Persistent relay / retry queue.
 - `prometheus.json5` Prometheus remote write metrics settings.
 - `dovecot.json5` Socket auth & LDA integration replacing static users.
+- `s3.json5` Copy of received messages in an S3 compatible store; see [S3 Storage](../features/s3.md).
 - `webhooks.json5` Per-command HTTP callbacks with optional response override.
 - `vault.json5` HashiCorp Vault integration settings for secrets management.
 - `clamav.json5` ClamAV integration for virus scanning.

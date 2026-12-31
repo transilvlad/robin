@@ -23,6 +23,7 @@
  *     <li>{@link com.mimecast.robin.storage.RocksDbStorageProcessor} - RocksDB storage</li>
  *     <li>{@link com.mimecast.robin.storage.DovecotStorageProcessor} - Dovecot LDA or LMTP delivery</li>
  *     <li>{@link com.mimecast.robin.storage.StalwartStorageProcessor} - Stalwart delivery</li>
+ *     <li>{@link com.mimecast.robin.storage.S3StorageProcessor} - Copy to an S3 compatible store</li>
  * </ol>
  *
  * <p>DovecotStorageProcessor supports two mailbox delivery backends:

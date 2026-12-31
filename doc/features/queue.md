@@ -71,7 +71,7 @@ for example to `2`, to bound queued/running delivery work per process and
 destination without making workers wait for a semaphore. MX jobs use their
 canonical recipient domain as the key, not resolved IP addresses. Explicit
 SMTP/LMTP jobs reserve all configured fallback host/port endpoints atomically;
-shared fallback endpoints therefore share a budget. Local LDA and Stalwart-direct
+shared fallback endpoints therefore share a budget. Local LDA, Stalwart-direct and S3
 jobs are grouped by transport, and unresolved legacy jobs by protocol.
 
 Saturated claims return to durable READY scheduling after
@@ -144,7 +144,7 @@ until it replies again, and at most `queue.maxSilentDestinationShare` of
 wait on one destination, counting a provider's domains together once known.
 Attempts past that are deferred like saturated ones, without a delivery attempt
 or a retry. A destination that keeps answering, such as a single relay host or
-smarthost, is not bounded, and neither are LMTP, Dovecot LDA and Stalwart
+smarthost, is not bounded, and neither are LMTP, Dovecot LDA, Stalwart and S3
 deliveries, which do not report their server's replies as they come. Slow deliveries that got their greeting, such as
 large messages, do not wait on it, so they neither hold it back nor keep it
 unbounded once it stops answering. After a quiet spell, a burst to it larger
@@ -672,6 +672,7 @@ greylisting cost little delay.
 | `relay.maxMxCandidates` | Integer | 16 | Most MX hosts looked up, in order of preference, and most addresses tried, for one delivery to a domain, in `relay.json5`. Hosts past it are never tried, and 0 or less stops MX delivery |
 | `dovecot.maxRetryCount` | Integer | `retry.totalRetries` | Retries of mail queued for Dovecot LDA delivery, in `dovecot.json5`; recorded when mail is queued |
 | `stalwart.maxRetryCount` | Integer | `retry.totalRetries` | Retries of mail queued for Stalwart delivery, in `stalwart.json5`; recorded when mail is queued |
+| `s3.maxRetryCount` | Integer | 30 | Retries of messages queued for [S3 storage](s3.md), in `s3.json5`; recorded when a message is queued |
 
 **Formula:** `wait_seconds = firstWaitMinutes * 60 * (growthFactor ^ (retryCount - 1))`,
 calculated at second precision. The base is capped, jittered uniformly within

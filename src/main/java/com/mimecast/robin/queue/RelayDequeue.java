@@ -5,6 +5,7 @@ import com.mimecast.robin.mx.MXDelivery;
 import com.mimecast.robin.queue.bounce.BounceMessageGenerator;
 import com.mimecast.robin.queue.relay.DovecotLdaClient;
 import com.mimecast.robin.smtp.EmailDelivery;
+import com.mimecast.robin.storage.S3Delivery;
 import com.mimecast.robin.storage.StalwartDirectDelivery;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.transaction.EnvelopeTransactionList;
@@ -34,6 +35,7 @@ public class RelayDequeue {
     private final PersistentQueue<RelaySession> queue;
     private final PooledLmtpDelivery pooledLmtpDelivery;
     private final StalwartDirectDelivery stalwartDirectDelivery;
+    private final S3Delivery s3Delivery = new S3Delivery();
 
     public RelayDequeue(PersistentQueue<RelaySession> queue) {
         this(queue, new PooledLmtpDelivery(), new StalwartDirectDelivery());
@@ -399,7 +401,10 @@ public class RelayDequeue {
 
     private RelayQueueWorkResult deadSession(QueueItem<RelaySession> item, RelaySession session,
                                             List<Path> cleanupPaths, String error) {
-        PreparedNotifications prepared = Config.getServer().getRelay().getBooleanProperty("bounce", true)
+        // A message queued for S3 storage notifies as s3.json5 says: its recipients may well have got it.
+        boolean bounce = "s3".equalsIgnoreCase(session.getProtocol()) ? Config.getServer().getS3().isBounce()
+                : Config.getServer().getRelay().getBooleanProperty("bounce", true);
+        PreparedNotifications prepared = bounce
                 ? generateBounces(session) : new PreparedNotifications(List.of(), List.of());
         if (!prepared.unprepared().isEmpty()) {
             return awaitNotifications(item, session, cleanupPaths, prepared, error);
@@ -489,6 +494,8 @@ public class RelayDequeue {
                 pooledLmtpDelivery.deliver(relaySession.getSession(), 1, 0);
             } else if ("stalwart-direct".equalsIgnoreCase(relaySession.getProtocol())) {
                 stalwartDirectDelivery.deliver(relaySession.getSession(), 1, 0);
+            } else if ("s3".equalsIgnoreCase(relaySession.getProtocol())) {
+                s3Delivery.deliver(relaySession.getSession(), relaySession.getMailbox());
             } else if ("mx".equalsIgnoreCase(relaySession.getProtocol())) {
                 new MXDelivery().deliver(relaySession.getSession());
             } else {

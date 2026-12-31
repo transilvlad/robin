@@ -93,7 +93,7 @@ final class DestinationConcurrency {
     // once, while dead servers of unrelated customers at a hosting provider fail them apart.
     static final long SILENT_DOMAINS_WINDOW_SECONDS = 60;
     // Protocols whose deliveries do not report their server's replies, as RelayDequeue delivers them.
-    private static final Set<String> UNREPORTED_PROTOCOLS = Set.of("lmtp", "dovecot-lda", "stalwart-direct");
+    private static final Set<String> UNREPORTED_PROTOCOLS = Set.of("lmtp", "dovecot-lda", "stalwart-direct", "s3");
     // Longest an attempt is deferred, unless destinationDeferSeconds is longer.
     static final long MAX_DEFER_SECONDS = 300;
 
@@ -367,7 +367,7 @@ final class DestinationConcurrency {
 
     /**
      * Checks whether a delivery reports its server's replies as they come, so it can be bounded while
-     * they give none. Pooled LMTP, Dovecot LDA and Stalwart deliveries do not talk to their server
+     * they give none. Pooled LMTP, Dovecot LDA, Stalwart and S3 deliveries do not talk to their server
      * through the item's session, so they never report one.
      */
     private static boolean reportsReplies(RelaySession relay) {
@@ -649,7 +649,7 @@ final class DestinationConcurrency {
 
     private static Set<String> keys(RelaySession relay) {
         String protocol = relay.getProtocol() == null ? "" : relay.getProtocol().toLowerCase(Locale.ROOT);
-        if (protocol.equals("dovecot-lda") || protocol.equals("stalwart-direct")) {
+        if (protocol.equals("dovecot-lda") || protocol.equals("stalwart-direct") || protocol.equals("s3")) {
             return Set.of("local:" + protocol);
         }
         Set<String> keys = new LinkedHashSet<>();

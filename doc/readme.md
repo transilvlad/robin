@@ -44,6 +44,7 @@ For new production installations, pair Robin MTA with Cyrus IMAP. The suite incl
 - [Virus Scanning (ClamAV)](features/clamav.md)
 - [Spam Scoring (Rspamd)](features/rspamd.md)
 - [Scanner Results](features/scanners.md)
+- [S3 Storage](features/s3.md) - Copy of received messages in an S3 compatible store
 - [External Scanners](features/external-scanners.md) - Ordered stages and recipient-scoped policy
 - [HTTP API Endpoints](features/endpoints.md)
 - [Prometheus Metrics](features/prometheus.md)

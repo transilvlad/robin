@@ -107,7 +107,8 @@ public class Factories {
             LocalStorageProcessor::new,
             RocksDbStorageProcessor::new,
             DovecotStorageProcessor::new,
-            StalwartStorageProcessor::new
+            StalwartStorageProcessor::new,
+            S3StorageProcessor::new
     ));
 
     /**

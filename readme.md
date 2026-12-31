@@ -74,6 +74,7 @@ For production, start with the [Compose](examples/docker-compose/README.md) or [
 - [Prometheus Remote Write](doc/features/prometheus.md) - Export metrics to a compatible backend.
 - [ClamAV Integration](doc/features/clamav.md) - ClamAV virus scanning integration.
 - [Rspamd Integration](doc/features/rspamd.md) - Rspamd spam/phishing detection integration.
+- [S3 Storage](doc/features/s3.md) - Keep a copy of received messages in an S3 compatible store.
 - [Email Analysis Bots](doc/features/bots.md) - Email and infrastructure analysis bots.
 
 ### Secrets

@@ -497,7 +497,7 @@ class DestinationConcurrencyTest {
     @Test
     void localDeliveriesThatDoNotReportRepliesAreNotBoundedWhileTheirBackendIsSlow() {
         var limits = new DestinationConcurrency(0, 5, null, 2);
-        for (String protocol : List.of("lmtp", "dovecot-lda", "stalwart-direct")) {
+        for (String protocol : List.of("lmtp", "dovecot-lda", "stalwart-direct", "s3")) {
             var relay = item(protocol, "mailstore.example");
             List<DestinationConcurrency.Lease> leases = new java.util.ArrayList<>();
             for (int i = 0; i < 8; i++) {
