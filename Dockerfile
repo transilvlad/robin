@@ -33,11 +33,12 @@ RUN mkdir -p /runtime/cfg && \
 
 # ============================================================================
 # STAGE: production
-# Distroless Java runtime: no shell or package manager, so use exec forms only.
-# Pinned multi-arch index of gcr.io/distroless/java21-debian13 (Temurin 21.0.13.1); bump deliberately.
+# Amazon Corretto on Amazon Linux 2023, headless: a small base whose system packages get fixes quickly.
+# Pinned multi-arch index of amazoncorretto:21-al2023-headless (Corretto 21.0.13.1); bump deliberately,
+# and when the image scan (.github/workflows/image-scan.yml) reports a finding.
 # Runs as root so the SMTP listeners can bind ports 25, 465 and 587.
 # ============================================================================
-FROM gcr.io/distroless/java21-debian13@sha256:e5ddc8b22604bf842e43e0e3cc6694da4c3440714749121f024e2ee1d1808539 AS production
+FROM amazoncorretto:21-al2023-headless@sha256:7f41c09081fcf582b8de6de875c86aa9b1a6222f602937deb99a94190b065331 AS production
 
 # Copy Robin artifacts from build stage
 COPY --from=robin-build /usr/src/robin/target/classes/lib /usr/local/robin/lib

@@ -1,0 +1,45 @@
+name: Image scan
+
+# Builds the standalone image and fails on a high or critical vulnerability in its system packages
+# or in Robin's Java libraries. Runs weekly, as a base image gains findings without any commit here.
+# A finding is fixed by moving the pinned base in the Dockerfile or the library in pom.xml; one
+# reviewed as not affecting Robin goes in .trivyignore with the reason and a date to look again.
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  push:
+    branches: [ "master" ]
+    paths:
+      - 'Dockerfile'
+      - 'pom.xml'
+      - '.trivyignore'
+      - '.github/workflows/image-scan.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Pinned multi-arch index of aquasec/trivy:0.77.0; bump deliberately.
+  TRIVY_IMAGE: aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the standalone image
+        run: docker build --target production -t robin:scan .
+
+      - name: Scan for high and critical vulnerabilities
+        run: |
+          touch .trivyignore
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/.trivyignore:/.trivyignore:ro" \
+            "$TRIVY_IMAGE" image --scanners vuln --severity HIGH,CRITICAL \
+            --ignorefile /.trivyignore --exit-code 1 robin:scan

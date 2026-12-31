@@ -257,9 +257,11 @@ The check inherits the container's
 environment, including `JAVA_TOOL_OPTIONS`; flags there, such as a profiling agent or `-XX:StartFlightRecording`,
 also run on every check.
 
-The standalone image is based on distroless Java (`gcr.io/distroless/java21-debian13`, pinned by digest) and has
-no shell. Use `docker logs` for console output and `docker compose cp <service>:/var/log/robin <dir>` for log
-files instead of `docker exec ... sh`.
+The standalone image is based on Amazon Corretto 21 on Amazon Linux 2023 (`amazoncorretto:21-al2023-headless`,
+pinned by digest). Use `docker logs` for console output and `docker compose cp <service>:/var/log/robin <dir>` for
+log files. The image has a shell for diagnosis; nothing in Robin or the suite depends on it. A weekly workflow
+(`.github/workflows/image-scan.yml`) builds the image and fails on a high or critical vulnerability in its system
+packages or Java libraries.
 
 The combined benchmark image uses Ubuntu with Java and Dovecot. Its health
 check requires both Robin's HTTP health check and a successful `doveadm who`,

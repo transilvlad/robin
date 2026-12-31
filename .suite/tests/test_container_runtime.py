@@ -100,7 +100,7 @@ class ContainerRuntimeTest(unittest.TestCase):
                      and os.environ.get("ROBIN_TEST_ROBIN_IMAGE"),
                      "Requires a locally built standalone Robin image")
 class StandaloneNativeStorageTest(unittest.TestCase):
-    def test_distroless_runtime_loads_rocksdb_and_stores_a_message(self):
+    def test_standalone_runtime_loads_rocksdb_and_stores_a_message(self):
         with DockerFixture() as fixture:
             cfg = fixture.root / "cfg"
             cfg.mkdir()
