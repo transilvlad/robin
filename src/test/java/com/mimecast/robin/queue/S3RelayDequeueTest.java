@@ -123,6 +123,26 @@ class S3RelayDequeueTest {
     }
 
     @Test
+    void aMessageTooOldToRetryIsGivenUpWithoutANotificationUnlessBounceIsSet() throws Exception {
+        var config = Config.getServer().getMap();
+        Object queueSettings = config.put("queue", Map.of("retry", Map.of("maxAgeSeconds", 60L)));
+        try {
+            long now = Instant.now().getEpochSecond();
+            RelaySession relaySession = session("copies/uid-1.eml");
+
+            RelayQueueWorkResult expired = new RelayDequeue(queue)
+                    .processClaimedItem(QueueItem.restore(relaySession.getUID(), now - 60, relaySession), now);
+
+            assertEquals(QueueMutationType.DEAD, expired.mutation().type());
+            assertEquals("554 5.4.7 Delivery time expired", expired.mutation().lastError());
+            assertTrue(expired.newItems().isEmpty());
+            assertEquals(0, server.getRequestCount());
+        } finally {
+            if (queueSettings == null) config.remove("queue"); else config.put("queue", queueSettings);
+        }
+    }
+
+    @Test
     void theRetryCountComesFromTheS3Settings() {
         assertEquals(30, new RelaySession(new Session()).setProtocol("s3").getMaxRetryCount());
         s3.put("maxRetryCount", 5L);

@@ -70,31 +70,9 @@ public class S3Client {
 
     private void put(S3Config config, String key, RequestBody body, String payloadHash,
                      Map<String, String> metadata) throws IOException {
-        String bucket = config.getBucket() == null ? "" : config.getBucket().trim();
-        if (bucket.isEmpty()) {
-            throw new IOException("no bucket is set");
-        }
-        HttpUrl endpoint = HttpUrl.parse(config.getEndpoint());
-        if (endpoint == null) {
-            throw new IOException("endpoint is not a URL");
-        }
-
-        String path;
-        HttpUrl.Builder url = endpoint.newBuilder();
-        try {
-            if (config.isPathStyle()) {
-                path = S3Signer.encodePath("/" + bucket + "/" + key);
-            } else {
-                url.host(bucket + "." + endpoint.host());
-                path = S3Signer.encodePath("/" + key);
-            }
-            url.encodedPath(path);
-        } catch (IllegalArgumentException e) {
-            throw new IOException("bucket cannot be part of a URL");
-        }
-        HttpUrl target = url.build();
+        HttpUrl target = target(config, key);
         // Signed as sent: the URL resolves dot segments, such as those of a prefix of a/../b.
-        path = target.encodedPath();
+        String path = target.encodedPath();
 
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("host", hostHeader(target));
@@ -116,6 +94,37 @@ public class S3Client {
                 throw new IOException("HTTP " + response.code() + errorCode(response));
             }
         }
+    }
+
+    /**
+     * Builds the URL of an object, with the bucket in the path or in the host name as the settings say.
+     *
+     * @param config S3 configuration.
+     * @param key    Object key.
+     * @return URL of the object.
+     * @throws IOException If no bucket is set, or it or the endpoint cannot be part of a URL.
+     */
+    static HttpUrl target(S3Config config, String key) throws IOException {
+        String bucket = config.getBucket() == null ? "" : config.getBucket().trim();
+        if (bucket.isEmpty()) {
+            throw new IOException("no bucket is set");
+        }
+        HttpUrl endpoint = HttpUrl.parse(config.getEndpoint());
+        if (endpoint == null) {
+            throw new IOException("endpoint is not a URL");
+        }
+        HttpUrl.Builder url = endpoint.newBuilder();
+        try {
+            if (config.isPathStyle()) {
+                url.encodedPath(S3Signer.encodePath("/" + bucket + "/" + key));
+            } else {
+                url.host(bucket + "." + endpoint.host());
+                url.encodedPath(S3Signer.encodePath("/" + key));
+            }
+        } catch (IllegalArgumentException e) {
+            throw new IOException("bucket cannot be part of a URL");
+        }
+        return url.build();
     }
 
     /**

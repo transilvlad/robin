@@ -203,6 +203,24 @@ class S3StorageProcessorTest {
     }
 
     @Test
+    void aMessageHeldInMemoryIsStoredAndQueuedLikeOneOnDisk() throws Exception {
+        Connection connection = connection(EmailDirection.INBOUND);
+        MessageEnvelope envelope = connection.getSession().getEnvelopes().getLast();
+        envelope.setFile(null).setBytes(MESSAGE.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        s3.put("mode", "sync");
+        server.enqueue(new MockResponse().setResponseCode(200));
+        assertTrue(new S3StorageProcessor().process(connection, null));
+        assertEquals(MESSAGE, server.takeRequest(2, TimeUnit.SECONDS).getBody().readUtf8());
+
+        s3.put("mode", "async");
+        assertTrue(new S3StorageProcessor().process(connection, null));
+        MessageEnvelope queued = queue.list(0, 10, QueueListFilter.activeOnly()).items().getFirst().getPayload()
+                .getSession().getEnvelopes().getFirst();
+        assertEquals(MESSAGE, Files.readString(Path.of(queued.getFile())));
+    }
+
+    @Test
     void aDirectionTurnedOffIsNotStored() throws Exception {
         s3.put("outbound", false);
 

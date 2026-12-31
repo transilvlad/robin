@@ -137,6 +137,24 @@ class S3ClientTest {
     }
 
     @Test
+    void theBucketIsInTheHostNameForAmazonAndInThePathForAnEndpointOfYourOwn() throws Exception {
+        S3Config amazon = new S3Config(new HashMap<>(Map.of("bucket", "mail-copies", "region", "eu-west-1")));
+        assertEquals("https://mail-copies.s3.eu-west-1.amazonaws.com/robin/2026/a%20b.eml",
+                S3Client.target(amazon, "robin/2026/a b.eml").toString());
+
+        S3Config own = new S3Config(new HashMap<>(Map.of("bucket", "mail-copies", "endpoint", "http://garage:3900")));
+        assertEquals("http://garage:3900/mail-copies/robin/2026/a%20b.eml",
+                S3Client.target(own, "robin/2026/a b.eml").toString());
+
+        S3Config hostStyle = new S3Config(new HashMap<>(Map.of("bucket", "mail-copies",
+                "endpoint", "https://objects.example.net", "pathStyle", false)));
+        assertEquals("https://mail-copies.objects.example.net/key.eml", S3Client.target(hostStyle, "key.eml").toString());
+
+        assertThrows(IOException.class, () -> S3Client.target(new S3Config(new HashMap<>(Map.of("bucket", "mail",
+                "endpoint", "not a url"))), "key.eml"));
+    }
+
+    @Test
     void aStoreWithNoBucketSetIsNotCalled() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.start();
