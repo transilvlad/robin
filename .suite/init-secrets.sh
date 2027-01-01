@@ -40,6 +40,11 @@ unreadable=()
 protect() {
     local file="$SCRIPT_DIR/secrets/$1" group
     group="$(reader_group "$1")"
+    # A file left by a run without sudo belongs to that user, and a container's
+    # root with no capabilities, as the S3 store's, cannot read another user's file.
+    if [ "$owners_apply" = true ] && [ "$(id -u)" = 0 ]; then
+        chown 0 "$file"
+    fi
     if [ -z "$group" ] || [ "$owners_apply" = false ]; then
         chmod 600 "$file"
     elif [ "$(stat -c %g "$file")" = "$group" ] || chgrp "$group" "$file" 2>/dev/null; then
@@ -76,8 +81,15 @@ done
 # for production webmail and the modules' for production Robin Admin and Robin;
 # empty trusts the image's CAs.
 for name in postgres_backup_s3_ca mail_tls_ca module_tls_ca; do
-    if [ ! -e "$SCRIPT_DIR/secrets/$name" ]; then
-        : > "$SCRIPT_DIR/secrets/$name"
+    file="$SCRIPT_DIR/secrets/$name"
+    if [ -e "$file" ] && [ ! -f "$file" ]; then
+        # As above: a suite started before this script ran leaves a directory here.
+        echo "ERROR: existing CA file is not a regular file: $file" >&2
+        echo "If Docker created it as an empty directory, remove it and rerun this script." >&2
+        exit 1
+    fi
+    if [ ! -e "$file" ]; then
+        : > "$file"
     fi
 done
 for name in rspamd_controller_password rspamd_enable_password redis_password; do

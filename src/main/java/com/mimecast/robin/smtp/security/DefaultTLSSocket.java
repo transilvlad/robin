@@ -178,7 +178,8 @@ public class DefaultTLSSocket implements TLSSocket {
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
             sslSocket.setSSLParameters(parameters);
         } else if (client && securityPolicy == null && !Config.getServer().isAllowSelfSigned()) {
-            // A server configured by name, such as a relay or a proxy: its certificate must be for that name.
+            // A server configured by name, such as a relay or a proxy, or found by it, as the MX host of a bot
+            // reply is: its certificate must be for that name, also when the connection was made to its address.
             SSLParameters parameters = sslSocket.getSSLParameters();
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
             sslSocket.setSSLParameters(parameters);

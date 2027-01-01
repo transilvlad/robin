@@ -120,6 +120,7 @@ public class LocalStorageProcessor extends AbstractStorageProcessor {
             // For inbound, save to each recipient's mailbox.
             if (!saveToRecipientMailboxes(connection, envelope, envelope.getRcpts())) {
                 connection.write(String.format(SmtpResponses.UNKNOWN_MAILBOX_550, connection.getSession().getUID()));
+                connection.markSmtpResponseSent();
                 return false;
             }
         }

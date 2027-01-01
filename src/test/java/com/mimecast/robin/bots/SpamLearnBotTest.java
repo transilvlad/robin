@@ -212,6 +212,27 @@ class SpamLearnBotTest {
     }
 
     @Test
+    void aMessageAttachedToAnAttachedMessageIsNotLearnedApart() throws Exception {
+        String carrier = "From: seller@spam.test\r\nSubject: Offer with a copy\r\n"
+                + "Content-Type: multipart/mixed; boundary=n\r\n\r\n"
+                + "--n\r\nContent-Type: text/plain\r\n\r\nSee the attached.\r\n"
+                + "--n\r\nContent-Type: message/rfc822\r\n\r\n" + FIRST
+                + "--n--\r\n";
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.enqueue(new MockResponse().setResponseCode(200));
+            server.start();
+
+            // The limit counts the messages reported, not the one within the first.
+            process(new SpamLearnBot(true), report(carrier, SECOND), definition(server, "learnspam", Map.of("maxMessages", 2L)));
+
+            assertEquals(2, server.getRequestCount());
+            assertEquals(carrier, server.takeRequest(2, TimeUnit.SECONDS).getBody().readUtf8());
+            assertEquals(SECOND, server.takeRequest(2, TimeUnit.SECONDS).getBody().readUtf8());
+        }
+    }
+
+    @Test
     void onlyTheFirstMessagesUpToTheLimitAreLearned() throws Exception {
         try (MockWebServer server = new MockWebServer()) {
             server.enqueue(new MockResponse().setResponseCode(200));

@@ -79,6 +79,36 @@ class SecretFileReadersDockerTest(unittest.TestCase):
         expected = {**READERS, "65534": self.readable(output)["65534"]}
         self.assertEqual(expected, self.readable(output))
 
+    def test_rerun_as_root_takes_over_the_files_a_normal_user_left(self):
+        # A container's root with no capabilities reads only root's own files.
+        output = self.container("""
+            chown 65534:65534 /suite
+            setpriv --reuid 65534 --regid 65534 --clear-groups bash /suite/init-secrets.sh 2>/dev/null || true
+            before="$(cd /suite/secrets && sha256sum postgres_password s3_secret_key garage_rpc_secret)"
+            stat -c 'before %u' /suite/secrets/s3_secret_key
+            bash /suite/init-secrets.sh >&2
+            [ "$before" = "$(cd /suite/secrets && sha256sum postgres_password s3_secret_key garage_rpc_secret)" ]
+            for name in postgres_password s3_access_key s3_secret_key garage_rpc_secret rspamd_controller.inc; do
+                stat -c "owner %u $name" "/suite/secrets/$name"
+            done
+        """)
+        self.assertIn("before 65534", output)
+        self.assertEqual(["owner 0 " + name for name in (
+            "postgres_password", "s3_access_key", "s3_secret_key", "garage_rpc_secret", "rspamd_controller.inc")],
+            [line for line in output.splitlines() if line.startswith("owner ")])
+
+    def test_a_directory_docker_left_for_a_ca_file_is_refused_with_the_way_out(self):
+        for name in ("mail_tls_ca", "module_tls_ca", "postgres_backup_s3_ca"):
+            with self.subTest(name=name):
+                output = self.container(f"""
+                    mkdir -p /suite/secrets/{name}
+                    if bash /suite/init-secrets.sh 2>/tmp/errors; then echo accepted; fi
+                    grep -c 'not a regular file: /suite/secrets/{name}' /tmp/errors
+                    grep -c 'remove it and rerun' /tmp/errors
+                    test -d /suite/secrets/{name} && echo kept
+                """)
+                self.assertEqual(["1", "1", "kept"], output.split())
+
 
 @unittest.skipUnless(os.environ.get("ROBIN_SUITE_DOCKER_TEST") == "1",
                      "Opt in to isolated Docker acceptance")

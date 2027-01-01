@@ -200,11 +200,41 @@ public class Config {
         }
     }
 
+    /**
+     * Trust settings of the configuration the client TLS context was last reset for.
+     */
+    private static String clientTrust;
+
     private static void apply(ServerConfig nextServer) {
         server = nextServer;
         snapshotLoadedAtEpochMillis = System.currentTimeMillis();
-        // Outbound TLS connections made from now on use the new truststore and allowSelfSigned.
-        DefaultTLSSocket.resetClientContext();
+        // Outbound TLS connections made from now on use the new truststore and allowSelfSigned. Unchanged ones
+        // keep their context, and with it what was made for it, such as the Stalwart client and its connections.
+        String nextTrust = clientTrust(nextServer);
+        if (!nextTrust.equals(clientTrust)) {
+            clientTrust = nextTrust;
+            DefaultTLSSocket.resetClientContext();
+        }
+    }
+
+    /**
+     * Gets what the trust of outbound TLS is made from, with when its files last changed.
+     *
+     * @param config Server configuration.
+     * @return Settings as one string, to compare.
+     */
+    private static String clientTrust(ServerConfig config) {
+        return config.isAllowSelfSigned() + "\n" + config.getTrustStore() + "\n" + lastModified(config.getTrustStore())
+                + "\n" + config.getTrustStorePassword() + "\n" + lastModified(config.getTrustStorePassword());
+    }
+
+    private static long lastModified(String path) {
+        try {
+            return path.isEmpty() ? 0 : Files.getLastModifiedTime(Path.of(path)).toMillis();
+        } catch (IOException | RuntimeException e) {
+            // No file, or a password given as text.
+            return 0;
+        }
     }
 
     /**

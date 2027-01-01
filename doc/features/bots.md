@@ -381,6 +381,7 @@ The Email Analysis Bot generates a multipart report with both `text/plain` and `
 - Each attached message (`message/rfc822` part) is posted, as it was received, to the Rspamd controller: `POST <endpoint>/learnspam` or `POST <endpoint>/learnham`.
 - A report with no attached message is not learned, and this is logged. A mail forwarded inline carries the reporter's own headers and wording, which would teach Rspamd the wrong thing. Set `wholeMessage: true` to learn such a report as it was sent.
 - At most `maxMessages` attached messages are learned from one report.
+- A message attached to an attached message is learned as part of that message, not on its own.
 
 **Who may report**: by default only senders that authenticated in the SMTP session, so reports come from your own users through submission. A reporting address sent to without authentication is not treated as a bot address and is handled like any other recipient. `allowedIps` and `allowedTokens` apply as well when set. Set `requireAuth: false` only when another restriction is in place: anyone who can reach an open reporting address can change what Rspamd learns.
 

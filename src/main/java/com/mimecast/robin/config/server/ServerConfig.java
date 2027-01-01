@@ -888,7 +888,31 @@ public class ServerConfig extends ConfigFoundation {
                 securityRecord.getPgsql().validate();
             }
         });
-        scannerSizeWarnings().forEach(log::warn);
+        List<String> warnings = new ArrayList<>(scannerSizeWarnings());
+        try {
+            warnings.addAll(tlsWarnings());
+        } catch (RuntimeException e) {
+            // Only advice: a section it cannot read fails where it is used, as before.
+            log.debug("Settings that require TLS not listed: {}", e.getMessage());
+        }
+        logNew(warnings);
+    }
+
+    /**
+     * Warnings logged so far: a configuration is validated again by every reload, which would repeat them.
+     */
+    private static final Set<String> LOGGED_WARNINGS = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Logs the warnings that were not logged before.
+     *
+     * @param warnings Warnings of a configuration.
+     * @return Warnings logged.
+     */
+    static List<String> logNew(List<String> warnings) {
+        List<String> added = warnings.stream().filter(LOGGED_WARNINGS::add).toList();
+        added.forEach(log::warn);
+        return added;
     }
 
     /**
@@ -901,6 +925,59 @@ public class ServerConfig extends ConfigFoundation {
             throw new IllegalArgumentException("tls: true needs protocol: \"esmtp\", as \"smtp\" greets with HELO,"
                     + " where a server cannot offer STARTTLS");
         }
+    }
+
+    /**
+     * Names the settings that are on and only send over verified TLS. Earlier versions did not enforce them,
+     * so after an upgrade mail waits for a server that does not pass: see the upgrade notes in doc/user/server.md.
+     *
+     * @return One warning for each setting.
+     */
+    List<String> tlsWarnings() {
+        boolean verified = !isAllowSelfSigned();
+        String starttls = " must offer STARTTLS" + (verified ? " with a certificate the truststore trusts for the"
+                + " configured host" : "") + ", or its mail is deferred";
+        List<String> warnings = new ArrayList<>();
+
+        BasicConfig relay = getRelay();
+        if (relay.getBooleanProperty("inboundEnabled") && relay.getBooleanProperty("tls")) {
+            warnings.add("relay tls is on: " + relay.getStringProperty("host", "") + starttls);
+        }
+
+        ProxyConfig proxy = getProxy();
+        if (proxy.isEnabled()) {
+            List<String> hosts = proxy.getRules().stream().filter(ProxyRule::isTls)
+                    .flatMap(rule -> rule.getHosts().stream()).distinct().toList();
+            if (!hosts.isEmpty()) {
+                warnings.add("proxy rules have tls on: each of " + String.join(", ", hosts) + starttls);
+            }
+        }
+
+        DovecotConfig.SaveLmtp lmtp = getDovecot().getSaveLmtp();
+        if (lmtp.isEnabled() && lmtp.isTls()) {
+            warnings.add("dovecot saveLmtp.tls is on: each of " + String.join(", ", lmtp.getServers()) + starttls);
+        }
+
+        // With allowSelfSigned no certificate is checked, and HTTPS itself was always used.
+        if (verified) {
+            String https = " must have a certificate the truststore trusts for the host of its URL, or the call fails";
+            List<String> webhooks = getWebhooks().entrySet().stream()
+                    .filter(webhook -> webhook.getValue().isEnabled() && isHttps(webhook.getValue().getUrl()))
+                    .map(Map.Entry::getKey).sorted().toList();
+            if (!webhooks.isEmpty()) {
+                warnings.add("webhooks call HTTPS endpoints (" + String.join(", ", webhooks) + "): each" + https);
+            }
+
+            StalwartConfig stalwart = getStalwart();
+            if (stalwart.isEnabled() && isHttps(stalwart.getBaseUrl())) {
+                warnings.add("stalwart baseUrl is HTTPS: it" + https + " and its mail is deferred");
+            }
+        }
+        return warnings;
+    }
+
+    private static boolean isHttps(String url) {
+        return url != null && url.trim().toLowerCase(Locale.ROOT).startsWith("https:");
     }
 
     /**

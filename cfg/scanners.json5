@@ -8,8 +8,8 @@
     //   token: "{$secret:SCANNER_TOKEN}",
     //   timeoutSeconds: 30,
     //
-    //   // How long scans fail at once, without waiting, after the scanner stopped
-    //   // answering. Then one scan tries it. 0 waits for every scan.
+    //   // How long scans fail at once, without waiting, after the scanner gave two
+    //   // scans in a row no answer. Then one scan tries it. 0 waits for every scan.
     //   retrySeconds: 30,
     //
     //   // The largest message this scanner accepts, in bytes. Larger ones, up to the

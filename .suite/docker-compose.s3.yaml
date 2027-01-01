@@ -43,6 +43,8 @@ services:
       - ${S3_DATA_DIR:-garage-data}:/var/lib/garage
     tmpfs:
       - /run/garage:rw,noexec,nosuid,nodev,size=1m,mode=0700
+      # SQLite's temporary files for large index work, which have nowhere else to go.
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     read_only: true
     cap_drop:
       - ALL

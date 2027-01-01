@@ -80,7 +80,9 @@ Secrets are fetched when first needed and kept in memory until Robin restarts. W
 secret it does not give is an error, logged with its name, and the reference is never used in its place:
 Robin does not start without a secret of `service` or `api`, a webhook call or bot report fails, metrics are not sent, and
 a proxied recipient is refused with a temporary error. The same holds when Vault is enabled but its settings in
-`vault.json5` cannot be used, which is logged at startup.
+`vault.json5` cannot be used, which is logged at startup, and while Vault cannot be reached. This is intended:
+with `service` or `api` naming a Vault secret, Robin only starts once Vault gives it, so start Vault first and
+let the service manager restart Robin until it does.
 
 Line breaks at the end of a secret, as in one written from a file, are removed. A secret that is still not
 valid in an HTTP header fails the call, and the log names only the header.

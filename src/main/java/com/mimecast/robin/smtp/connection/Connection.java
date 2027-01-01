@@ -164,7 +164,7 @@ public class Connection extends SmtpFoundation {
                     log.info("Binding to: {}", session.getBind());
                     socket.bind(new InetSocketAddress(session.getBind(), 0));
                 }
-                socket.connect(new InetSocketAddress(server, session.getPort()), this.session.getConnectTimeout());
+                socket.connect(getServerAddress(), this.session.getConnectTimeout());
                 buildStreams();
 
                 log.info("Connected to: {}:{}", server, session.getPort());
@@ -200,6 +200,21 @@ public class Connection extends SmtpFoundation {
                 }
             }
         }
+    }
+
+    /**
+     * Gets the address of the server to connect to.
+     * <p>A server listed by IP address whose host name the session has keeps that name, which is the one
+     * its certificate is checked for.
+     *
+     * @return Socket address.
+     * @throws IOException Address not valid.
+     */
+    private InetSocketAddress getServerAddress() throws IOException {
+        String hostname = session.getMxHostnames().get(server);
+        return hostname == null ? new InetSocketAddress(server, session.getPort())
+                : new InetSocketAddress(InetAddress.getByAddress(hostname, InetAddress.getByName(server).getAddress()),
+                session.getPort());
     }
 
     /**

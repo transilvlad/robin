@@ -245,6 +245,16 @@ public class RelayDequeue {
     record PreparedNotifications(List<RelaySession> sessions, List<RecipientFailure> unprepared) {}
 
     /**
+     * Checks whether senders are notified of what an item did not deliver, also when an administrator bounces it.
+     * <p>A message queued for S3 storage notifies as s3.json5 says, whatever the relay does: its recipients may
+     * well have got it.
+     */
+    private static boolean notifies(RelaySession relay) {
+        return "s3".equalsIgnoreCase(relay.getProtocol()) ? Config.getServer().getS3().isBounce()
+                : Config.getServer().getRelay().getBooleanProperty("bounce", true);
+    }
+
+    /**
      * Prepares one notification per envelope, listing each of its failed recipients (RFC 3464), so
      * a sender gets one notice for a message, not one per recipient. Failures are reported instead
      * of thrown: a thrown exception leaves the item claimed, so reclaiming it re-delivers recipients
@@ -253,7 +263,7 @@ public class RelayDequeue {
     private PreparedNotifications prepareNotifications(RelaySession relay, List<RecipientFailure> failures) {
         List<RelaySession> sessions = new ArrayList<>();
         List<RecipientFailure> unprepared = new ArrayList<>();
-        if (!Config.getServer().getRelay().getBooleanProperty("bounce", true)) {
+        if (!notifies(relay)) {
             return new PreparedNotifications(sessions, unprepared);
         }
         Map<MessageEnvelope, List<RecipientFailure>> byEnvelope = new IdentityHashMap<>();
@@ -401,10 +411,7 @@ public class RelayDequeue {
 
     private RelayQueueWorkResult deadSession(QueueItem<RelaySession> item, RelaySession session,
                                             List<Path> cleanupPaths, String error) {
-        // A message queued for S3 storage notifies as s3.json5 says: its recipients may well have got it.
-        boolean bounce = "s3".equalsIgnoreCase(session.getProtocol()) ? Config.getServer().getS3().isBounce()
-                : Config.getServer().getRelay().getBooleanProperty("bounce", true);
-        PreparedNotifications prepared = bounce
+        PreparedNotifications prepared = notifies(session)
                 ? generateBounces(session) : new PreparedNotifications(List.of(), List.of());
         if (!prepared.unprepared().isEmpty()) {
             return awaitNotifications(item, session, cleanupPaths, prepared, error);

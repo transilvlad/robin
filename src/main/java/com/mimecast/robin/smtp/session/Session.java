@@ -99,6 +99,11 @@ public class Session implements Serializable, Cloneable {
     private List<String> mx;
 
     /**
+     * [Client] Host names of the MX servers that are listed by IP address.
+     */
+    private Map<String, String> mxHostnames = new HashMap<>();
+
+    /**
      * [Client] Destination port.
      */
     private int port = 25;
@@ -623,6 +628,28 @@ public class Session implements Serializable, Cloneable {
      */
     public Session setMx(List<String> mx) {
         this.mx = mx;
+        return this;
+    }
+
+    /**
+     * Gets the host names of the MX servers that are listed by IP address.
+     *
+     * @return Host names by IP address.
+     */
+    public Map<String, String> getMxHostnames() {
+        // A session queued by an earlier version has none.
+        return mxHostnames != null ? mxHostnames : Map.of();
+    }
+
+    /**
+     * Sets the host names of the MX servers that are listed by IP address, so that the certificate of each
+     * is checked for its name: a certificate seldom names an address.
+     *
+     * @param mxHostnames Host names by IP address.
+     * @return Self.
+     */
+    public Session setMxHostnames(Map<String, String> mxHostnames) {
+        this.mxHostnames = new HashMap<>(mxHostnames);
         return this;
     }
 
@@ -1516,6 +1543,7 @@ public class Session implements Serializable, Cloneable {
             if (this.mx != null) {
                 clone.mx = new ArrayList<>(this.mx);
             }
+            clone.mxHostnames = new HashMap<>(getMxHostnames());
             if (this.ehloAuth != null) {
                 clone.ehloAuth = new ArrayList<>(this.ehloAuth);
             }

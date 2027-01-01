@@ -508,6 +508,8 @@ class LocalStorageProcessorTest {
             // Accepting the message would lose the copy of its only recipient, and a retry could not place it either.
             assertFalse(processor.process(connection, parser));
             assertTrue(connection.getOutput().startsWith("550 5.1.1 "), connection.getOutput());
+            // Or the 451 of a failed save would follow the 550 for the same command.
+            assertTrue(connection.isSmtpResponseSent());
         }
     }
 }

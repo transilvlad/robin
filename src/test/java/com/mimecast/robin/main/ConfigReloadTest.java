@@ -6,7 +6,9 @@ import com.mimecast.robin.config.store.ConfigStoreSyncManager;
 import com.mimecast.robin.smtp.connection.LogCapture;
 import com.mimecast.robin.smtp.security.BlocklistMatcher;
 import com.mimecast.robin.smtp.security.DefaultTLSSocket;
+import com.mimecast.robin.smtp.security.TestCertificate;
 import com.mimecast.robin.smtp.security.WhitelistMatcher;
+import com.mimecast.robin.storage.stalwart.StalwartApiClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +21,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import javax.net.ssl.SSLContext;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Map;
 
@@ -77,6 +80,35 @@ class ConfigReloadTest {
         assertNotSame(permissive, DefaultTLSSocket.getClientContext());
         Config.initServer(directory.resolve("server.json5").toString());
         assertNotSame(permissive, DefaultTLSSocket.getClientContext());
+    }
+
+    @Test
+    void aReloadThatLeavesTheTrustAsItWasKeepsTheTlsContextAndTheStalwartClient() throws Exception {
+        TestCertificate certificate = new TestCertificate(directory);
+        String store = certificate.trustStore().get("truststore").toString().replace('\\', '/');
+        Files.writeString(directory.resolve("server.json5"), "{hostname:'one.test',truststore:'" + store
+                + "',truststorepassword:'" + certificate.trustStore().get("truststorepassword") + "'}");
+        Files.writeString(directory.resolve("stalwart.json5"), "{enabled:true,baseUrl:'https://localhost:1'}");
+        Config.triggerReload();
+        SSLContext context = DefaultTLSSocket.getClientContext();
+        StalwartApiClient client = StalwartApiClient.shared();
+
+        // Another setting changes, as does the time of every reload.
+        Files.writeString(directory.resolve("server.json5"), Files.readString(directory.resolve("server.json5"))
+                .replace("one.test", "two.test"));
+        Config.triggerReload();
+
+        assertEquals("two.test", Config.getServer().getHostname());
+        assertSame(context, DefaultTLSSocket.getClientContext());
+        assertSame(client, StalwartApiClient.shared(), "Its connections, session and lookups are kept");
+
+        // The same file name with other certificates in it is another trust.
+        Path file = Path.of(store);
+        Files.setLastModifiedTime(file, FileTime.fromMillis(Files.getLastModifiedTime(file).toMillis() + 10_000));
+        Config.triggerReload();
+
+        assertNotSame(context, DefaultTLSSocket.getClientContext());
+        assertNotSame(client, StalwartApiClient.shared());
     }
 
     @Test

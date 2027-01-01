@@ -2,7 +2,9 @@ package com.mimecast.robin.mx;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -55,6 +57,25 @@ public class MXRoute {
      */
     public List<String> getIpAddresses() {
         return this.servers.stream().flatMap(server -> server.getIpAddresses().stream()).toList();
+    }
+
+    /**
+     * Gets the host name of each server address of this route, which the certificate of the server names.
+     *
+     * @return Host names by IP address, without the servers that are IP addresses themselves. An address of
+     * several servers has the name of the first.
+     */
+    public Map<String, String> getHostnames() {
+        Map<String, String> hostnames = new LinkedHashMap<>();
+        for (MXServer server : servers) {
+            String host = server.getHost().replaceFirst("\\.$", "");
+            for (String address : server.getIpAddresses()) {
+                if (!address.equals(host)) {
+                    hostnames.putIfAbsent(address, host);
+                }
+            }
+        }
+        return hostnames;
     }
 
     /**

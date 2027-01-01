@@ -123,6 +123,59 @@ class S3RelayDequeueTest {
     }
 
     @Test
+    void theBounceSettingOfS3DecidesAloneWhetherTheSenderIsNotified() throws Exception {
+        var config = Config.getServer().getMap();
+        Object relay = config.put("relay", new HashMap<>(Map.of("bounce", false)));
+        s3.put("maxRetryCount", 0L);
+        s3.put("bounce", true);
+        server.enqueue(new MockResponse().setResponseCode(503));
+        List<RelaySession> notifications = new ArrayList<>();
+        try {
+            RelayQueueWorkResult notified = process(session("copies/uid-1.eml"));
+            notifications.addAll(notified.newItems());
+
+            assertEquals(QueueMutationType.DEAD, notified.mutation().type());
+            assertEquals(1, notified.newItems().size(), "The relay's bounce: false is for mail it delivers");
+        } finally {
+            if (relay == null) config.remove("relay"); else config.put("relay", relay);
+            deleteFiles(notifications);
+        }
+    }
+
+    @Test
+    void anAdministratorBounceNotifiesAsTheBounceSettingOfS3Says() throws Exception {
+        List<RelaySession> notifications = new ArrayList<>();
+        try {
+            // The relay notifies by default, which is not for a copy its recipients may have got.
+            RelaySession silent = session("copies/uid-1.eml");
+            RelayQueueWorkResult result = new RelayDequeue(queue).bounceClaimedItem(QueueItem.ready(silent),
+                    "554 5.7.1 Bounced by administrator");
+            notifications.addAll(result.newItems());
+            assertEquals(QueueMutationType.DEAD, result.mutation().type());
+            assertTrue(result.newItems().isEmpty());
+
+            s3.put("bounce", true);
+            result = new RelayDequeue(queue).bounceClaimedItem(QueueItem.ready(session("copies/uid-2.eml")),
+                    "554 5.7.1 Bounced by administrator");
+            notifications.addAll(result.newItems());
+            assertEquals(QueueMutationType.DEAD, result.mutation().type());
+            assertEquals(1, result.newItems().size());
+            assertEquals(List.of("sender@example.com"),
+                    result.newItems().getFirst().getSession().getEnvelopes().getFirst().getRcpts());
+        } finally {
+            deleteFiles(notifications);
+        }
+    }
+
+    private static void deleteFiles(List<RelaySession> notifications) throws IOException {
+        for (RelaySession notification : notifications) {
+            for (MessageEnvelope envelope : notification.getSession().getEnvelopes()) {
+                if (envelope.getFile() != null) Files.deleteIfExists(Path.of(envelope.getFile()));
+            }
+        }
+    }
+
+    @Test
     void aMessageTooOldToRetryIsGivenUpWithoutANotificationUnlessBounceIsSet() throws Exception {
         var config = Config.getServer().getMap();
         Object queueSettings = config.put("queue", Map.of("retry", Map.of("maxAgeSeconds", 60L)));

@@ -40,12 +40,12 @@ class ScannerAvailabilityTest {
 
     @Test
     void failsAtOnceWhileAStageDoesNotAnswer() throws IOException {
-        timeOut();
-        assertEquals(1, asked.get());
+        stopAnswering();
+        assertEquals(2, asked.get());
         assertThrows(ScannerAvailability.Unavailable.class, this::scan);
         after(29);
         assertThrows(ScannerAvailability.Unavailable.class, this::scan);
-        assertEquals(1, asked.get());
+        assertEquals(2, asked.get());
         assertSame(ANSWER, availability.scan(stage("second", 30), null));
 
         // One scan tries the stage while the others go on failing at once.
@@ -55,16 +55,54 @@ class ScannerAvailabilityTest {
             throw new InterruptedIOException("timeout");
         };
         assertThrows(InterruptedIOException.class, this::scan);
-        assertEquals(3, asked.get());
+        assertEquals(4, asked.get());
         scanner = (ignoredStage, ignoredRequest) -> ANSWER;
         after(29);
         assertThrows(ScannerAvailability.Unavailable.class, this::scan);
-        assertEquals(3, asked.get());
+        assertEquals(4, asked.get());
 
         after(1);
         assertSame(ANSWER, scan());
         assertSame(ANSWER, scan());
-        assertEquals(5, asked.get());
+        assertEquals(6, asked.get());
+    }
+
+    @Test
+    void oneScanThatTimesOutLeavesTheStageAvailable() throws IOException {
+        timeOut();
+        assertSame(ANSWER, scan());
+
+        // Not in a row: the answer in between starts the count again.
+        timeOut();
+        assertSame(ANSWER, scan());
+        assertEquals(4, asked.get());
+    }
+
+    @Test
+    void anAnswerAfterAnOutageStartsTheCountAgain() throws IOException {
+        stopAnswering();
+        after(30);
+        assertSame(ANSWER, scan());
+
+        timeOut();
+        assertSame(ANSWER, scan());
+        stopAnswering();
+        assertThrows(ScannerAvailability.Unavailable.class, this::scan);
+        assertEquals(7, asked.get());
+    }
+
+    @Test
+    void stagesAreCountedApart() throws IOException {
+        Stage second = stage("second", 30);
+        timeOut();
+        scanner = (ignoredStage, ignoredRequest) -> {
+            throw new InterruptedIOException("timeout");
+        };
+        assertThrows(InterruptedIOException.class, () -> availability.scan(second, null));
+        scanner = (ignoredStage, ignoredRequest) -> ANSWER;
+
+        assertSame(ANSWER, scan());
+        assertSame(ANSWER, availability.scan(second, null));
     }
 
     @Test
@@ -88,7 +126,7 @@ class ScannerAvailabilityTest {
         assertThrows(ConnectException.class, this::scan);
         assertEquals(2, asked.get());
 
-        timeOut();
+        stopAnswering();
         after(30);
         scanner = (ignoredStage, ignoredRequest) -> {
             throw new ConnectException("Connection refused");
@@ -101,7 +139,7 @@ class ScannerAvailabilityTest {
         assertThrows(ExternalScannerClient.HttpStatusException.class, this::scan);
         scanner = (ignoredStage, ignoredRequest) -> ANSWER;
         assertSame(ANSWER, scan());
-        assertEquals(6, asked.get());
+        assertEquals(7, asked.get());
     }
 
     @Test
@@ -166,11 +204,13 @@ class ScannerAvailabilityTest {
     void scannerThatAcceptsARequestAndSendsNothingIsNotAnswering(@TempDir Path dir) throws Exception {
         try (ScannerFixture fixture = new ScannerFixture(dir)) {
             fixture.server().enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+            fixture.server().enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
             Stage silent = new Stage("first", URI.create("https://localhost:" + fixture.server().getPort()),
                     "synthetic-token", 1, 1024, 1024, null, 30);
             ScanRequest request = new ScanRequest("opaque", new InMemoryMessageSource(new byte[]{0}),
                     new Gson().toJsonTree(Map.of("request_id", "synthetic", "mode", "inline")).getAsJsonObject());
             ScannerAvailability client = new ScannerAvailability(fixture.transport());
+            assertThrows(InterruptedIOException.class, () -> client.scan(silent, request));
             assertThrows(InterruptedIOException.class, () -> client.scan(silent, request));
             assertThrows(ScannerAvailability.Unavailable.class, () -> client.scan(silent, request));
         }
@@ -206,6 +246,14 @@ class ScannerAvailabilityTest {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("interrupted");
         }
+    }
+
+    /**
+     * Two scans in a row get no answer, which makes the stage unavailable.
+     */
+    private void stopAnswering() {
+        timeOut();
+        timeOut();
     }
 
     private void timeOut() {

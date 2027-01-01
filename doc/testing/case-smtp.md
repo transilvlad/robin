@@ -26,7 +26,7 @@ Glossary
 
 
 #### Authentication
-- `auth` - _(Boolean)_ [default: false] SMTP authentication.
+- `auth` - _(Boolean)_ [default: false] SMTP authentication. With `tls: true` the credentials are only sent once TLS is active: if the server does not offer STARTTLS the session ends with the error `TLS is configured but the server does not offer STARTTLS, so AUTH is not sent`, unless `authBeforeTls` is set.
 - `user` - _(String)_ Authentication username.
 - `pass` - _(String)_ Authentication password.
 

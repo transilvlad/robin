@@ -155,6 +155,32 @@ class QueuePayloadCodecTest {
     }
 
     @Test
+    void theHostNamesOfServersListedByAddressAreKeptInTheQueue() {
+        Map<String, String> hostnames = Map.of("192.0.2.25", "mx1.example.com", "2001:db8::25", "mx2.example.com");
+        for (boolean required : new boolean[]{false, true}) {
+            RelaySession relaySession = new RelaySession(new Session().setMx(List.of("192.0.2.25", "2001:db8::25"))
+                    .setMxHostnames(hostnames).setTlsRequired(required));
+
+            RelaySession restored = QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(relaySession));
+
+            assertEquals(hostnames, restored.getSession().getMxHostnames());
+            assertEquals(required, restored.getSession().isTlsRequired());
+            assertNull(restored.getOwedNotificationError());
+
+            relaySession.owesNotifications("550 5.1.1 Refused", 2, List.of(new RelaySession.OwedRecipient(0, "a@example.com", "Refused")));
+            restored = QueuePayloadCodec.deserialize(QueuePayloadCodec.serialize(relaySession));
+
+            assertEquals(hostnames, restored.getSession().getMxHostnames());
+            assertEquals(1, restored.getOwedRecipients().size());
+        }
+        // A session without any is written as before, for the nodes of an earlier version.
+        assertEquals(QueuePayloadCodec.serialize(new RelaySession(new Session().setUID("same"))).length,
+                QueuePayloadCodec.serialize(new RelaySession(new Session().setUID("same").setMxHostnames(Map.of()))).length);
+        assertEquals(Map.of(), QueuePayloadCodec.<RelaySession>deserialize(QueuePayloadCodec.serialize(
+                new RelaySession(new Session().setTlsRequired(true)))).getSession().getMxHostnames());
+    }
+
+    @Test
     void queueRetriesDoNotAddConnectionAttempts() {
         // Earlier versions stored the queue retry count as the session's connection attempts.
         Session session = new Session().setMx(List.of("lmtp1.example.com", "lmtp2.example.com")).setRetry(7);

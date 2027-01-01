@@ -184,6 +184,42 @@ class ConfiguredTlsTest {
     }
 
     @ParameterizedTest
+    @CsvSource({
+            // Host name the session has for the address, self-signed allowed, delivered.
+            "localhost, false, true",
+            "mx.example, false, false",
+            ", false, false",
+            "mx.example, true, true",
+            ", true, true"
+    })
+    void aServerFoundByNameAndConnectedToByAddressIsCheckedForItsName(String hostname, boolean allowSelfSigned,
+                                                                      boolean delivered) throws Exception {
+        Map<String, Object> server = Config.getServer().getMap();
+        Object originalAllowSelfSigned = server.put("allowSelfSigned", allowSelfSigned);
+        List<String> clear = new CopyOnWriteArrayList<>();
+        List<String> encrypted = new CopyOnWriteArrayList<>();
+        try (ServerSocket listener = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> serve(listener, StartTls.OFFERED, certificate, clear, encrypted));
+            // The certificate is trusted either way: only the name it is checked for differs.
+            Factories.setTrustManager(certificate::trustManager);
+            // As the reply of a bot is routed: to the address of the sender's MX host, with no policy.
+            Session session = new Session().setMx(List.of("127.0.0.1")).setPort(listener.getLocalPort())
+                    .setMxHostnames(hostname == null ? Map.of() : Map.of("127.0.0.1", hostname))
+                    .setEhlo("client.example").setTls(true)
+                    .addEnvelope(new MessageEnvelope().setMail("sender@example.com").addRcpt("user@example.com")
+                            .setBytes("Subject: Test\r\n\r\nBody\r\n".getBytes(StandardCharsets.UTF_8)));
+
+            new EmailDelivery(session).send();
+
+            assertTrue(clear.stream().noneMatch(line -> line.startsWith("MAIL")), clear.toString());
+            assertEquals(delivered, encrypted.stream().anyMatch(line -> line.startsWith("MAIL")), encrypted.toString());
+        } finally {
+            Factories.setTrustManager(null);
+            server.put("allowSelfSigned", originalAllowSelfSigned);
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void aCaseOrAnMxHostWithoutTlsStillGetsItsMail(boolean mx) throws Exception {
         List<String> clear = new CopyOnWriteArrayList<>();

@@ -183,4 +183,39 @@ class ServerRcptTest {
         assertTrue(new ServerRcpt().process(authenticated, verb));
         assertTrue(authenticated.getSession().getEnvelopes().getLast().isBotAddress("reportSpam@example.com"));
     }
+
+    @Test
+    void theSignInABotAsksForIsItsSettingAndOnlyByDefaultThatOfReporting() throws IOException {
+        Map<String, Object> server = Config.getServer().getMap();
+        Object original = server.put("bots", Map.of("bots", List.of(
+                Map.of("addressPattern", "^open@example\\.com$", "botName", "learnham", "requireAuth", false),
+                Map.of("addressPattern", "^closed@example\\.com$", "botName", "session", "requireAuth", true),
+                Map.of("addressPattern", "^ham@example\\.com$", "botName", "learnham"),
+                Map.of("addressPattern", "^session@example\\.com$", "botName", "session"))));
+        try {
+            // Address, signed in, taken as a bot address.
+            for (Object[] expected : new Object[][]{
+                    {"open@example.com", false, true}, {"open@example.com", true, true},
+                    {"closed@example.com", false, false}, {"closed@example.com", true, true},
+                    {"ham@example.com", false, false}, {"ham@example.com", true, true},
+                    {"session@example.com", false, true}, {"session@example.com", true, true}}) {
+                String address = (String) expected[0];
+                ConnectionMock connection = new ConnectionMock(new StringBuilder());
+                connection.getSession().setAuth((boolean) expected[1]).addEnvelope(new MessageEnvelope());
+
+                assertTrue(new ServerRcpt().process(connection, new Verb("RCPT TO:<" + address + ">")));
+
+                MessageEnvelope envelope = connection.getSession().getEnvelopes().getLast();
+                assertEquals(expected[2], envelope.isBotAddress(address), address + " signed in: " + expected[1]);
+                // Mail for the address of a bot that did not take it is mail like any other.
+                assertEquals(List.of(address), envelope.getRcpts());
+            }
+        } finally {
+            if (original != null) {
+                server.put("bots", original);
+            } else {
+                server.remove("bots");
+            }
+        }
+    }
 }

@@ -40,7 +40,8 @@ with the configured `truststorepassword`. Keep `allowSelfSigned` disabled outsid
 isolated testing. Both settings also apply to relay, proxy and LMTP servers
 configured with `tls: true`, to HTTPS webhooks and to a Stalwart whose `baseUrl` (`stalwart.json5`) is
 `https://`, whose certificates must name the
-host configured for them. A configuration reload applies both to new connections.
+host configured for them. A configuration reload applies both to new connections, as it does a truststore
+file that was replaced; a reload that changes none of them keeps the connections that are open.
 
 `tls: true` on a server Robin is configured to send mail to (`relay.json5`, a rule of
 `proxy.json5`, `saveLmtp` in `dovecot.json5`) means that mail only goes to it encrypted, by STARTTLS, and to a
@@ -71,7 +72,28 @@ passed over the same way.
 > node of an earlier version sharing the queue database tries and queues again during a rolling
 > upgrade, as it drops the requirement: upgrade every node before you rely on it.
 > Robin also no longer starts with `inboundEnabled`, `tls: true` and `protocol: "smtp"` in `relay.json5`,
-> which sent the mail in clear text.
+> which sent the mail in clear text: set `protocol: "esmtp"`, or `tls: false` to keep sending in clear text.
+> When it loads its configuration, Robin logs one warning for each of these settings that is on, naming the
+> servers it applies to: a relay, proxy rules or `saveLmtp` with `tls: true`, and, unless `allowSelfSigned`
+> is on, webhooks and a Stalwart reached over `https://`. A warning is logged once, not on every reload.
+
+> **Upgrading with HTTPS webhooks:** earlier versions accepted any certificate from a webhook endpoint. Its
+> certificate must now be trusted and name the host in the `url`; see
+> [HTTPS Endpoints](../features/webhooks.md#https-endpoints). A call to an endpoint that does not pass fails
+> as if the endpoint was down, so a webhook with `waitForResponse: true` and `ignoreErrors: false` then
+> answers its command with a temporary error. The response of the RAW webhook no longer changes the reply
+> to the client, which has the message accepted by the time it is called.
+
+> **Replies of bots:** the session and email analysis bots reply to the MX hosts of the address replied to,
+> without MTA-STS or DANE. Unless `allowSelfSigned` is on, the certificate of such a host must be trusted,
+> as before, and must now also name the host: the reply connects to the address of the MX host and checks
+> the certificate for its name. A reply to a host that does not pass stays queued for a retry.
+
+> **Client AUTH needs TLS:** a client session with `tls` and `auth`, such as a test case, no longer sends
+> its credentials when the server does not offer STARTTLS. The session
+> ends with the error `TLS is configured but the server does not offer STARTTLS, so AUTH is not sent`. Set
+> `tls: false` for a server that is meant to get them in clear text, or `authBeforeTls: true` in a test
+> case that tests this.
 
 > **Upgrading with Stalwart over `https://`:** earlier versions checked its certificate against the JVM's
 > CA roots, whatever `truststore` was set to. Before upgrading, check that the `truststore` can be read and holds the

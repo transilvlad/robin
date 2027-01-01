@@ -834,8 +834,10 @@ consistent.
    applied: Robin refuses a configuration that names a secret it was not given.
    From then on every start of Robin needs the overlay. Add it to any command
    that lists its Compose files itself, such as those of
-   [Fresh-host restore](#fresh-host-restore), and to `COMPOSE_FILE` in the
-   Ansible example's `env.j2`, which a rerun of the playbook writes back.
+   [Fresh-host restore](#fresh-host-restore), and to the include list of
+   `examples/docker-compose/compose.yaml` if you start the suite through it.
+   With the Ansible example, add it to `COMPOSE_FILE` in `env.j2` as well: a
+   rerun of the playbook refuses a `.env` that differs from its template.
 5. Send a message and check that it arrived:
 
    ```bash
@@ -931,7 +933,10 @@ running JVM and mail/TLS flows after deployment.
 This release needs Docker Compose 2.38.2 or later; `docker compose version` shows
 yours. [How to install it](robin-suite.md#host-requirements).
 
-Upgrading to this release recreates five containers whose definition changed:
+Upgrading to this release recreates the containers whose definition changed.
+From 2.2.0 those are `suite-admin`, `suite-clamav`, `suite-robin`, the demo's
+`suite-rspamd` and production's `suite-roundcube`; from an earlier release, also
+`suite-postgres`, `suite-dovecot` and `suite-admin-gateway`:
 
 - `suite-postgres` runs the suite's entrypoint in the demo profile too, which
   gives it its log folder. An existing database starts as before.
@@ -948,13 +953,46 @@ Upgrading to this release recreates five containers whose definition changed:
   `FLEET_SERVICES_BOOTSTRAP_JSON`.
 - `suite-clamav` starts through `.suite/etc/clamav/start.sh`, which updates the
   signatures before clamd loads them.
+- `suite-robin` and `suite-admin` mount the key Robin's bots post reports with,
+  and `suite-admin` the two Rspamd controller passwords. Rerun
+  `sudo bash .suite/init-secrets.sh` first, which makes the key and changes no
+  existing value: Compose refuses to start a service whose secret file is missing.
+- The demo's `suite-rspamd` mounts its generated controller passwords, and
+  production's `suite-roundcube` the mail certificate's CA file.
+
+The gateway's `Caddyfile` changed, but not its container's definition, so
+Compose leaves a gateway made by 2.2.0 running with the old file: a container
+keeps the file it was started with when Git replaces it. Restart it once after
+the upgrade, or Robin's report bots fail their TLS handshake with it:
+
+```bash
+docker compose restart suite-admin-gateway
+```
+
+Robin itself is stricter about outbound TLS in this release, and says so:
+
+- At start it logs a warning for each setting that now sends only over
+  verified TLS: relay, proxy rules and `saveLmtp` with `tls: true`, and HTTPS
+  webhooks and Stalwart unless `allowSelfSigned` is on. Check Robin's log after
+  the first start: mail for a server named there waits in the queue until that
+  server offers STARTTLS with a certificate that is trusted and names the
+  configured host. [Upgrading with `tls: true`](../user/server.md) has the list.
+- Replies of the session and email analysis bots are checked for the name of
+  the recipient's MX host as well as for a trusted chain; a reply that does
+  not pass stays queued.
+- An external scanner stage is passed over after two scans in a row get no
+  answer, not after one.
+- For a message queued for S3 storage, `bounce` in `s3.json5` alone decides
+  whether the sender is notified, also when an administrator bounces it.
+- With `service` or `api` naming a Vault secret, Robin does not start until
+  Vault gives it: start Vault before Robin.
 
 Moving between Docker Compose 2.x and 5.x recreates containers by itself, even
 with unchanged files.
 
 `recovery.py backup` compares every container with the files. Take the backup with
 the old files, before the upgrade, or with the new ones once a complete
-`docker compose up -d` has recreated all five containers. In between, for example
+`docker compose up -d` has recreated all of them. In between, for example
 after recreating `suite-dovecot` alone, it refuses with "differs from current
 Compose inputs".
 

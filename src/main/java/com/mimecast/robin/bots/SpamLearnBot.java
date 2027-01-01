@@ -17,6 +17,7 @@ import org.apache.logging.log4j.Logger;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -139,6 +140,8 @@ public class SpamLearnBot implements BotProcessor {
 
     /**
      * Collects the messages enclosed in a report.
+     * <p>The parser also lists the parts of an attached message, so a message attached to that one is left out:
+     * it is learned as part of the message reported, not as a report of its own.
      *
      * @param emailParser Parsed report.
      * @param limit       Most messages to take.
@@ -152,16 +155,25 @@ public class SpamLearnBot implements BotProcessor {
             if (type == null || !"message/rfc822".equals(type.getCleanValue().toLowerCase(Locale.ROOT))) {
                 continue;
             }
+            byte[] content = content(part);
+            if (content.length == 0 || isEnclosed(content, messages)) {
+                continue;
+            }
             if (messages.size() >= limit) {
                 log.warn("{} bot takes the first {} attached messages of a report and leaves the rest", getName(), limit);
                 break;
             }
-            byte[] content = content(part);
-            if (content.length > 0) {
-                messages.add(content);
-            }
+            messages.add(content);
         }
         return messages;
+    }
+
+    /**
+     * Checks whether a message is within one already taken, which comes before its own parts.
+     */
+    private static boolean isEnclosed(byte[] content, List<byte[]> messages) {
+        String text = new String(content, StandardCharsets.ISO_8859_1);
+        return messages.stream().anyMatch(message -> new String(message, StandardCharsets.ISO_8859_1).contains(text));
     }
 
     /**

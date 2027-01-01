@@ -15,15 +15,16 @@ import java.util.function.LongSupplier;
 /**
  * Scanner transport that stops waiting on a stage that has stopped answering.
  *
- * <p>A stage that gives a scan no answer within its {@code timeoutSeconds}, and answered no other
- * scan in that time, is unavailable: its scans fail at once for {@code retrySeconds}, so a scanner
- * that hangs costs a message nothing rather than the whole timeout. Then a single scan tries it
- * again, and the others keep failing at once until the stage answers one. Any HTTP response is an
+ * <p>A stage that gives two scans in a row no answer within its {@code timeoutSeconds}, and answered
+ * no other scan in that time, is unavailable: its scans fail at once for {@code retrySeconds}, so a
+ * scanner that hangs costs a message nothing rather than the whole timeout. Then a single scan tries
+ * it again, and the others keep failing at once until the stage answers one. Any HTTP response is an
  * answer, also one other than 200.
  *
- * <p>A scan that times out while the stage answers others changes nothing: the scanner is slow
- * with one message, not hung. Neither does a scan that fails without waiting, such as one whose
- * connection is refused.
+ * <p>A single scan that times out changes nothing: the scanner may be slow with one message, not
+ * hung, and messages of a stage that continues on failure would go unscanned while it is unavailable.
+ * Neither does a scan that times out while the stage answers others, nor one that fails without
+ * waiting, such as one whose connection is refused.
  *
  * <p>An outage is logged when it starts and when it ends, not on every scan. A stage with
  * {@code retrySeconds} 0 is asked every time.
@@ -40,8 +41,14 @@ public final class ScannerAvailability implements ExternalScannerClient.Transpor
         }
     }
 
+    /**
+     * Scans in a row a stage must leave without an answer to be unavailable.
+     */
+    private static final int TIMEOUTS_TO_UNAVAILABLE = 2;
+
     private static final class State {
         private boolean unavailable;
+        private int timeouts;
         private boolean probing;
         private long retryAt;
         private long answers;
@@ -105,6 +112,7 @@ public final class ScannerAvailability implements ExternalScannerClient.Transpor
     private static void answered(Stage stage, State state) {
         synchronized (state) {
             state.answers++;
+            state.timeouts = 0;
             if (state.unavailable) {
                 state.unavailable = false;
                 log.info("External scanner {} answers again; messages wait for its scans", stage.id());
@@ -117,14 +125,16 @@ public final class ScannerAvailability implements ExternalScannerClient.Transpor
      */
     private void timedOut(Stage stage, State state, long answers) {
         synchronized (state) {
-            if (state.answers != answers) {
+            if (state.answers != answers
+                    || ++state.timeouts < TIMEOUTS_TO_UNAVAILABLE && !state.unavailable) {
                 return;
             }
             state.retryAt = clock.getAsLong() + TimeUnit.SECONDS.toNanos(stage.retrySeconds());
             if (!state.unavailable) {
                 state.unavailable = true;
-                log.warn("External scanner {} gave no answer within {} seconds; its scans fail at once, with one "
-                        + "trying it every {} seconds", stage.id(), stage.timeoutSeconds(), stage.retrySeconds());
+                log.warn("External scanner {} gave {} scans in a row no answer within {} seconds; its scans fail at "
+                                + "once, with one trying it every {} seconds", stage.id(), state.timeouts,
+                        stage.timeoutSeconds(), stage.retrySeconds());
             }
         }
     }

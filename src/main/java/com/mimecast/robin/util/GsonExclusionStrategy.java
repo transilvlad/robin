@@ -9,7 +9,7 @@ import java.util.List;
 
 public class GsonExclusionStrategy implements ExclusionStrategy {
     private final List<String> sessionExclude = List.of("timeout", "extendedtimeout", "connectTimeout",
-            "bind", "ehloLog", "securePort", "password", "assertConfig", "magic", "savedResults");
+            "bind", "ehloLog", "securePort", "password", "assertConfig", "magic", "savedResults", "mxHostnames");
     private final List<String> envelopeExclude = List.of("rcpt", "stream", "bytes", "assertConfig");
     private final List<String> transactionExclude = List.of("repeatable");
 

@@ -3,6 +3,7 @@ package com.mimecast.robin.smtp.extension.client;
 import com.mimecast.robin.main.Foundation;
 import com.mimecast.robin.smtp.MessageEnvelope;
 import com.mimecast.robin.smtp.connection.ConnectionMock;
+import com.mimecast.robin.smtp.connection.SmtpException;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -11,6 +12,9 @@ import java.io.IOException;
 import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DefaultBehaviourTest {
 
@@ -60,5 +64,45 @@ class DefaultBehaviourTest {
         assertEquals("Rescue me!\r\n", connection.getLine(15));
         assertEquals(".\r\n", connection.getLine(16));
         assertEquals("QUIT\r\n", connection.getLine(17));
+    }
+
+    @Test
+    void credentialsAreNotSentInClearTextToAServerThatDoesNotOfferTheTlsConfigured() {
+        ConnectionMock connection = connection("250-smtp.example.com at your service\r\n250 AUTH PLAIN\r\n"
+                + "235 2.7.0 Authorized\r\n");
+        connection.getSession().setTls(true);
+
+        SmtpException refused = assertThrows(SmtpException.class, () -> new DefaultBehaviour().process(connection));
+
+        assertEquals("TLS is configured but the server does not offer STARTTLS, so AUTH is not sent", refused.getMessage());
+        assertFalse(connection.getOutput().contains("AUTH"), connection.getOutput());
+        assertFalse(connection.getOutput().contains("MAIL"), connection.getOutput());
+        // Recorded without a reply code, so a queue tries again later and does not bounce.
+        var error = connection.getSession().getSessionTransactionList().getErrors().getLast();
+        assertEquals("AUTH", error.getCommand());
+        assertEquals(refused.getMessage(), error.getResponse());
+    }
+
+    @Test
+    void credentialsAreSentInClearTextOnlyWhereTlsIsNotConfiguredOrAuthIsSetToComeFirst() throws IOException {
+        for (boolean authBeforeTls : new boolean[]{false, true}) {
+            ConnectionMock connection = connection("250-smtp.example.com at your service\r\n250 AUTH PLAIN\r\n"
+                    + "235 2.7.0 Authorized\r\n221 2.0.0 Closing connection\r\n");
+            connection.getSession().setTls(authBeforeTls).setAuthBeforeTls(authBeforeTls);
+
+            new DefaultBehaviour().process(connection);
+
+            assertTrue(connection.getOutput().contains("AUTH PLAIN "), connection.getOutput());
+            assertTrue(connection.getSession().getSessionTransactionList().getErrors().isEmpty());
+        }
+    }
+
+    private static ConnectionMock connection(String replies) {
+        ConnectionMock connection = new ConnectionMock(new StringBuilder(replies));
+        connection.getSession().setEhlo("example.com");
+        connection.getSession().setAuth(true);
+        connection.getSession().setUsername("tony@example.com");
+        connection.getSession().setPassword("stark");
+        return connection;
     }
 }

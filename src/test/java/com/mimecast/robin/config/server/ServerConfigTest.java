@@ -2,7 +2,9 @@ package com.mimecast.robin.config.server;
 
 import com.mimecast.robin.main.Config;
 import com.mimecast.robin.main.Foundation;
+import com.mimecast.robin.config.ConfigFoundation;
 import com.mimecast.robin.config.StalwartConfig;
+import com.mimecast.robin.smtp.connection.LogCapture;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -93,6 +95,78 @@ class ServerConfigTest {
                 // The host and its protocol are only used for incoming mail.
                 relay(false, "smtp", true))) {
             assertDoesNotThrow(valid::validate, valid.getMap().toString());
+        }
+    }
+
+    @Test
+    void everySettingThatRequiresTlsIsNamedOnce() {
+        Map<String, Object> settings = new HashMap<>(Map.of(
+                "relay", new HashMap<>(Map.of("inboundEnabled", true, "protocol", "esmtp", "tls", true,
+                        "host", "relay.example")),
+                "proxy", new HashMap<>(Map.of("enabled", true, "rules", List.of(
+                        Map.of("rcpt", ".*@one\\.example", "hosts", List.of("one.example", "two.example"), "tls", true),
+                        Map.of("rcpt", ".*@two\\.example", "hosts", List.of("two.example"), "tls", true),
+                        Map.of("rcpt", ".*@clear\\.example", "hosts", List.of("clear.example"))))),
+                "dovecot", new HashMap<>(Map.of("saveLmtp", Map.of("enabled", true, "tls", true,
+                        "servers", List.of("lmtp.example")))),
+                "webhooks", new HashMap<>(Map.of(
+                        "rcpt", Map.of("enabled", true, "url", "HTTPS://hooks.example/rcpt"),
+                        "mail", Map.of("enabled", true, "url", "http://hooks.example/mail"),
+                        "data", Map.of("enabled", false, "url", "https://hooks.example/data"))),
+                "stalwart", new HashMap<>(Map.of("enabled", true, "baseUrl", "https://stalwart.example"))));
+
+        List<String> warnings = new ServerConfig(new HashMap<>(settings)).tlsWarnings();
+
+        String starttls = " must offer STARTTLS with a certificate the truststore trusts for the configured host,"
+                + " or its mail is deferred";
+        String https = " must have a certificate the truststore trusts for the host of its URL, or the call fails";
+        assertEquals(List.of("relay tls is on: relay.example" + starttls,
+                "proxy rules have tls on: each of one.example, two.example" + starttls,
+                "dovecot saveLmtp.tls is on: each of lmtp.example" + starttls,
+                "webhooks call HTTPS endpoints (rcpt): each" + https,
+                "stalwart baseUrl is HTTPS: it" + https + " and its mail is deferred"), warnings);
+
+        // No certificate is checked then, but STARTTLS is still required.
+        settings.put("allowSelfSigned", true);
+        assertEquals(List.of("relay tls is on: relay.example must offer STARTTLS, or its mail is deferred",
+                "proxy rules have tls on: each of one.example, two.example must offer STARTTLS, or its mail is deferred",
+                "dovecot saveLmtp.tls is on: each of lmtp.example must offer STARTTLS, or its mail is deferred"),
+                new ServerConfig(new HashMap<>(settings)).tlsWarnings());
+    }
+
+    @Test
+    void settingsThatAreOffOrSendInClearTextAreNotNamed() {
+        assertEquals(List.of(), new ServerConfig(new HashMap<>()).tlsWarnings());
+        assertEquals(List.of(), new ServerConfig(new HashMap<>(Map.of(
+                // The relay host is only used for incoming mail.
+                "relay", new HashMap<>(Map.of("inboundEnabled", false, "tls", true, "host", "relay.example")),
+                "proxy", new HashMap<>(Map.of("enabled", false, "rules", List.of(
+                        Map.of("rcpt", ".*", "hosts", List.of("one.example"), "tls", true)))),
+                "dovecot", new HashMap<>(Map.of("saveLmtp", Map.of("enabled", false, "tls", true))),
+                "webhooks", new HashMap<>(Map.of("rcpt", Map.of("enabled", true, "url", "http://hooks.example"))),
+                "stalwart", new HashMap<>(Map.of("enabled", false, "baseUrl", "https://stalwart.example"))))).tlsWarnings());
+    }
+
+    @Test
+    void aWarningIsLoggedOnceHoweverOftenItsConfigurationIsLoaded() {
+        assertEquals(List.of("warning test one", "warning test two"),
+                ServerConfig.logNew(List.of("warning test one", "warning test two")));
+        // As a reload of the same configuration.
+        assertEquals(List.of(), ServerConfig.logNew(List.of("warning test one", "warning test two")));
+        assertEquals(List.of("warning test three"), ServerConfig.logNew(List.of("warning test two", "warning test three")));
+    }
+
+    @Test
+    void validatingAConfigurationLogsItsWarningsOnce() {
+        ServerConfig config = relay(true, "esmtp", true);
+        config.getRelay().getMap().put("host", "logged-once.example");
+        // The logger is the one the configuration classes share.
+        try (LogCapture capture = new LogCapture(ConfigFoundation.class)) {
+            config.validate();
+            config.validate();
+
+            assertEquals(1, capture.getLog().lines().filter(line -> line.startsWith("relay tls is on: logged-once.example "))
+                    .count(), capture.getLog());
         }
     }
 

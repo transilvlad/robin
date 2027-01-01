@@ -69,13 +69,15 @@ public class SessionRouting {
         // Create relay sessions for each unique resolved MX.
         for (MXRoute route : routes) {
             // Get the primary MX server (lowest priority).
-            if (route.getServers().isEmpty() || route.getIpAddresses().isEmpty()) {
+            List<String> addresses = route.getServers().isEmpty() ? List.of() : route.getIpAddresses();
+            if (addresses.isEmpty()) {
                 throw new MailRoutingException("No MX addresses for route " + route.getHash(), false);
             }
 
-            // Create a new session for this route.
+            // Create a new session for this route, which connects by address and checks certificates by name.
             Session routeSession = newOutboundSession()
-                    .setMx(route.getIpAddresses())
+                    .setMx(addresses)
+                    .setMxHostnames(route.getHostnames())
                     .setPort(25);
 
             // Iterate through all envelopes and split by recipients for this route.

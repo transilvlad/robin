@@ -548,6 +548,8 @@ class ComposeModelTest(unittest.TestCase):
                     name for name, service in model["services"].items() if "suite-s3" in service.get("networks", {})})
                 self.assertNotIn("ports", store)
                 self.assertTrue(store["read_only"])
+                # The only places it writes besides its data: its configuration and SQLite's temporary files.
+                self.assertEqual({"/run/garage", "/tmp"}, {mount.split(":")[0] for mount in store["tmpfs"]})
                 self.assertEqual(["ALL"], store["cap_drop"])
                 self.assertIn("no-new-privileges:true", store["security_opt"])
                 self.assertEqual("robin-mail", store["environment"]["S3_BUCKET"])

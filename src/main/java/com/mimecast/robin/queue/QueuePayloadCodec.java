@@ -17,6 +17,7 @@ import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -88,7 +89,9 @@ final class QueuePayloadCodec {
             writeSession(output, relaySession.getSession());
             // Optional, so earlier versions, which ignore what follows the session, still read it.
             boolean tlsRequired = relaySession.getSession() != null && relaySession.getSession().isTlsRequired();
-            if (relaySession.getOwedNotificationError() != null || tlsRequired) {
+            Map<String, String> mxHostnames = relaySession.getSession() != null
+                    ? relaySession.getSession().getMxHostnames() : Map.of();
+            if (relaySession.getOwedNotificationError() != null || tlsRequired || !mxHostnames.isEmpty()) {
                 writeString(output, relaySession.getOwedNotificationError());
                 output.writeInt(relaySession.getNotificationAttempts());
                 output.writeInt(relaySession.getOwedRecipients().size());
@@ -98,6 +101,10 @@ final class QueuePayloadCodec {
                     writeString(output, owed.reason());
                 }
                 output.writeBoolean(tlsRequired);
+                if (!mxHostnames.isEmpty()) {
+                    writeStringList(output, new ArrayList<>(mxHostnames.keySet()));
+                    writeStringList(output, new ArrayList<>(mxHostnames.values()));
+                }
             }
             output.flush();
             return bos.toByteArray();
@@ -126,6 +133,15 @@ final class QueuePayloadCodec {
             relaySession.owesNotifications(error, attempts, owed);
             if (session != null && input.available() > 0) {
                 session.setTlsRequired(input.readBoolean());
+            }
+            if (session != null && input.available() > 0) {
+                List<String> addresses = readStringList(input);
+                List<String> hostnames = readStringList(input);
+                Map<String, String> mxHostnames = new LinkedHashMap<>();
+                for (int i = 0; addresses != null && hostnames != null && i < addresses.size() && i < hostnames.size(); i++) {
+                    mxHostnames.put(addresses.get(i), hostnames.get(i));
+                }
+                session.setMxHostnames(mxHostnames);
             }
         }
         return relaySession;
